@@ -7,11 +7,32 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { type DiscoveredModel } from "./discovery.js";
+import {
+  calculateOptimalConfig,
+  classifyGgufModel,
+  type DiscoveredModel,
+} from "./discovery.js";
 import { BUNDLED_BENCH_SCRIPT } from "./process.js";
 import { runBenchmark, type BenchReport } from "./benchmark.js";
 import type { RealOffloadTelemetry } from "./telemetry.js";
 import type { ExecFn, ExistsFn, MkdirFn, ReadFileFn, WriteFileFn } from "./types.js";
+
+export type QualifyObjective = "balanced" | "decode" | "prefill";
+
+export interface CandidateProfile {
+  device: string;
+  tensorSplit?: string;
+  reason: string;
+}
+
+export interface CandidateTrialResult {
+  device: string;
+  tensorSplit?: string;
+  reason?: string;
+  status: "passed" | "failed";
+  metrics?: BenchmarkMetrics;
+  error?: string;
+}
 
 export interface BenchmarkMetrics {
   prefillTokPerSec: number;
@@ -37,6 +58,8 @@ export interface QualificationProfile {
   tensorSplit?: string;
   contextWindow: number;
   metrics?: BenchmarkMetrics;
+  candidates?: CandidateTrialResult[];
+  objective?: QualifyObjective;
   error?: string;
   timestamp: string;
 }
@@ -106,6 +129,8 @@ export interface QualifyOptions {
   mkdir?: MkdirFn;
   registryPath?: string;
   benchScript?: string;
+  autoTune?: boolean;
+  objective?: QualifyObjective;
 }
 
 function normalizeDeviceList(value: string): string {
@@ -157,124 +182,425 @@ export function matchesConfiguredProfile(
   return rowSplit === null;
 }
 
+function candidateKey(device: string, tensorSplit?: string): string {
+  const devNorm = normalizeDeviceList(device);
+  const splitVals = tensorSplit ? parseNumericSplit(tensorSplit) : null;
+  const splitNorm = splitVals ? splitVals.map((v) => String(v)).join(",") : "";
+  return `${devNorm}|${splitNorm}`;
+}
+
+function pushUniqueCandidate(list: CandidateProfile[], candidate: CandidateProfile): void {
+  if (list.length >= 3) return;
+  const key = candidateKey(candidate.device, candidate.tensorSplit);
+  if (list.some((existing) => candidateKey(existing.device, existing.tensorSplit) === key)) {
+    return;
+  }
+  list.push(candidate);
+}
+
+/**
+ * Genera da 1 a 3 profili candidati sicuri per l'auto-tuner empirico.
+ * Rispetta sempre le invarianti di sicurezza hardware:
+ * - `arch === "lfm2moe"` -> solo `HTP0` (evita crash 0xC0000005 su ibrido GPUOpenCL);
+ * - `IQ-Quants` diversi da `IQ4_NL` -> solo `GPUOpenCL`;
+ * - Dense `K-Quants` (e `Type_36+` non-MXFP4) > 13.5 GB -> solo `HTP0` (evita overflow buffer OpenCL 2 GB).
+ */
+export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile[] {
+  const meta = model.metadata;
+
+  if (meta && typeof meta.architecture === "string" && meta.architecture.trim().length > 0) {
+    const cls = classifyGgufModel(meta);
+    const heuristic = calculateOptimalConfig(meta);
+    const effectiveSizeGb = cls.sizeGb > 0 ? cls.sizeGb : model.sizeGb;
+
+    if (cls.archLower === "lfm2moe") {
+      return [
+        {
+          device: "HTP0",
+          reason:
+            "Invariante architettura lfm2moe: solo HTP0 (l'ibrido GPUOpenCL causa crash 0xC0000005)",
+        },
+      ];
+    }
+
+    if (cls.isIQQuant && !cls.isIQ4NL) {
+      return [
+        {
+          device: "GPUOpenCL",
+          reason:
+            "Invariante IQ-Quants (diverso da IQ4_NL): solo GPUOpenCL (kernel IQ nativi su Adreno)",
+        },
+      ];
+    }
+
+    if (!cls.isMoE && (cls.isKQuant || cls.isType36PlusOther) && effectiveSizeGb > 13.5) {
+      return [
+        {
+          device: "HTP0",
+          reason:
+            "Invariante Dense K-Quants/Type_36+ > 13.5 GB: solo HTP0 (evita overflow buffer OpenCL 2 GB)",
+        },
+      ];
+    }
+
+    const candidates: CandidateProfile[] = [];
+    pushUniqueCandidate(candidates, {
+      device: heuristic.device,
+      ...(heuristic.tensorSplit ? { tensorSplit: heuristic.tensorSplit } : {}),
+      reason: `Profilo euristico: ${heuristic.strategy}`,
+    });
+
+    if (cls.isMoE) {
+      if (effectiveSizeGb <= 13.5) {
+        pushUniqueCandidate(candidates, {
+          device: "HTP0",
+          reason: "Alternativa 100% NPU HTP0 per confronto banda crossbar MoE",
+        });
+        pushUniqueCandidate(candidates, {
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "50,50",
+          reason: "Alternativa ibrida 50/50 per bilanciamento prefill/decode",
+        });
+      } else {
+        pushUniqueCandidate(candidates, {
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "75,25",
+          reason: "Alternativa ibrida 75/25 per confronto split su MoE > 13.5 GB",
+        });
+        pushUniqueCandidate(candidates, {
+          device: "HTP0",
+          reason: "Alternativa 100% NPU HTP0 di baseline",
+        });
+      }
+      return candidates;
+    }
+
+    if (effectiveSizeGb <= 6.0) {
+      pushUniqueCandidate(candidates, {
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: cls.isType36PlusOther ? "85,15" : "75,25",
+        reason: "Alternativa ibrida NPU+GPU per confronto empirico soglia 6 GB",
+      });
+      if (effectiveSizeGb >= 2.0) {
+        pushUniqueCandidate(candidates, {
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "50,50",
+          reason: "Alternativa ibrida 50/50 per confronto prefill/decode",
+        });
+      }
+    } else if (effectiveSizeGb <= 13.5) {
+      pushUniqueCandidate(candidates, {
+        device: "HTP0",
+        reason: "Alternativa 100% NPU HTP0 per verifica empirica soglia 6 GB",
+      });
+      pushUniqueCandidate(candidates, {
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: cls.isType36PlusOther ? "75,25" : "50,50",
+        reason: cls.isType36PlusOther
+          ? "Alternativa ibrida 75/25 per confronto buffer sub-byte"
+          : "Alternativa ibrida 50/50 per confronto scarico GPU",
+      });
+    } else {
+      pushUniqueCandidate(candidates, {
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: "75,25",
+        reason: "Alternativa ibrida 75/25 per confronto split Dense > 13.5 GB",
+      });
+      pushUniqueCandidate(candidates, {
+        device: "HTP0",
+        reason: "Alternativa 100% NPU HTP0 di baseline",
+      });
+    }
+
+    return candidates;
+  }
+
+  // Fallback quando GgufMetadata non e' disponibile su DiscoveredModel
+  if (/lfm2moe/i.test(model.strategy) || /lfm2moe/i.test(model.id)) {
+    return [
+      {
+        device: "HTP0",
+        reason: "Invariante conservativa lfm2moe (metadati assenti): solo HTP0",
+      },
+    ];
+  }
+  if (
+    (model.device === "GPUOpenCL" && !model.tensorSplit) ||
+    /\bIQ[1-3](?:_|\b)|\bIQ4_XS\b/i.test(model.id)
+  ) {
+    return [
+      {
+        device: "GPUOpenCL",
+        reason: "Invariante conservativa IQ-Quants/GPUOpenCL (metadati assenti): solo GPUOpenCL",
+      },
+    ];
+  }
+  if (model.sizeGb > 13.5 && model.device === "HTP0") {
+    return [
+      {
+        device: "HTP0",
+        reason: "Invariante conservativa HTP0 > 13.5 GB (metadati assenti): solo HTP0",
+      },
+    ];
+  }
+
+  const fallbackCandidates: CandidateProfile[] = [];
+  pushUniqueCandidate(fallbackCandidates, {
+    device: model.device || "HTP0",
+    ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
+    reason: "Profilo euristico iniziale",
+  });
+  pushUniqueCandidate(fallbackCandidates, {
+    device: "HTP0",
+    reason: "Alternativa 100% NPU HTP0",
+  });
+  pushUniqueCandidate(fallbackCandidates, {
+    device: "HTP0,GPUOpenCL",
+    tensorSplit: "75,25",
+    reason: "Alternativa ibrida 75/25",
+  });
+  pushUniqueCandidate(fallbackCandidates, {
+    device: "HTP0,GPUOpenCL",
+    tensorSplit: "50,50",
+    reason: "Alternativa ibrida 50/50",
+  });
+  return fallbackCandidates;
+}
+
+interface PassedCandidate {
+  candidate: CandidateProfile;
+  metrics: BenchmarkMetrics;
+  index: number;
+}
+
+function hasCpuFallback(metrics: BenchmarkMetrics): boolean {
+  if (metrics.offload?.cpuFallback === true) return true;
+  if (
+    typeof metrics.offload?.offloadPercent === "number" &&
+    metrics.offload.offloadPercent < 100
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Seleziona il candidato vincitore secondo l'obiettivo (`balanced`, `decode`, `prefill`),
+ * penalizzando `cpuFallback === true` (o offload parziale) quando esiste un candidato
+ * con offload pieno su acceleratori.
+ */
+export function selectWinningCandidate(
+  passed: PassedCandidate[],
+  objective: QualifyObjective = "balanced",
+): PassedCandidate {
+  if (passed.length === 0) {
+    throw new Error("Nessun candidato valido da selezionare.");
+  }
+  const fullOffload = passed.filter((entry) => !hasCpuFallback(entry.metrics));
+  const pool = fullOffload.length > 0 ? fullOffload : passed;
+  if (pool.length === 1) {
+    return pool[0];
+  }
+
+  const maxPrefill = Math.max(...pool.map((p) => p.metrics.prefillTokPerSec), 0);
+  const maxDecode = Math.max(...pool.map((p) => p.metrics.genTokPerSec), 0);
+
+  const scoreFor = (entry: PassedCandidate): number => {
+    const pp = entry.metrics.prefillTokPerSec;
+    const tg = entry.metrics.genTokPerSec;
+    if (objective === "decode") return tg;
+    if (objective === "prefill") return pp;
+    const normPp = maxPrefill > 0 ? pp / maxPrefill : 0;
+    const normTg = maxDecode > 0 ? tg / maxDecode : 0;
+    if (maxPrefill > 0 && maxDecode > 0) {
+      return 0.5 * normTg + 0.5 * normPp;
+    }
+    return maxDecode > 0 ? normTg : normPp;
+  };
+
+  return [...pool].sort((a, b) => {
+    const offloadA = a.metrics.offload?.offloadPercent ?? 100;
+    const offloadB = b.metrics.offload?.offloadPercent ?? 100;
+    if (fullOffload.length === 0 && offloadB !== offloadA) {
+      return offloadB - offloadA;
+    }
+    const diff = scoreFor(b) - scoreFor(a);
+    if (Math.abs(diff) > 1e-9) return diff;
+    if (b.metrics.genTokPerSec !== a.metrics.genTokPerSec) {
+      return b.metrics.genTokPerSec - a.metrics.genTokPerSec;
+    }
+    if (b.metrics.prefillTokPerSec !== a.metrics.prefillTokPerSec) {
+      return b.metrics.prefillTokPerSec - a.metrics.prefillTokPerSec;
+    }
+    return a.index - b.index;
+  })[0];
+}
+
+async function runCandidateQualification(
+  options: QualifyOptions,
+  modelArg: string,
+  candidate: CandidateProfile,
+): Promise<BenchmarkMetrics> {
+  const { model, workspaceDir, exec, readFile } = options;
+  const report: BenchReport = await runBenchmark({
+    exec,
+    readFile,
+    workspaceDir,
+    binPath: options.binPath,
+    model: modelArg,
+    device: candidate.device,
+    tensorSplit: candidate.tensorSplit,
+    benchScript: options.benchScript ?? BUNDLED_BENCH_SCRIPT,
+    repetitions: 1,
+  });
+
+  const allRows = report.results;
+  const modelMatches = allRows.filter(
+    (r) =>
+      r.model === model.fileName ||
+      r.model === model.id ||
+      r.model === `${model.id}.gguf` ||
+      r.model === modelArg ||
+      basename(r.model) === model.fileName,
+  );
+  const candidateRows = modelMatches.length > 0 ? modelMatches : allRows;
+  const matchingRows = candidateRows.filter((r) =>
+    matchesConfiguredProfile(r.profile, candidate.device, candidate.tensorSplit),
+  );
+
+  const ppRow = matchingRows.find((r) => /^pp/i.test(r.test));
+  const tgRow = matchingRows.find((r) => /^tg/i.test(r.test));
+
+  if (matchingRows.length === 0 || (!ppRow && !tgRow)) {
+    const splitLabel = candidate.tensorSplit ? ` (${candidate.tensorSplit})` : "";
+    throw new Error(
+      `Nessuna metrica benchmark trovata per il profilo configurato ${candidate.device}${splitLabel}`,
+    );
+  }
+
+  const offload = tgRow?.offload ?? ppRow?.offload ?? report.offload;
+  const rawWarmUpMs = tgRow?.warmUpMs ?? ppRow?.warmUpMs ?? report.warmUpMs;
+  const rawLoadTimeMs = tgRow?.loadTimeMs ?? ppRow?.loadTimeMs ?? report.loadTimeMs;
+
+  return {
+    prefillTokPerSec: ppRow ? ppRow.tokPerSec : 0,
+    genTokPerSec: tgRow ? tgRow.tokPerSec : 0,
+    device: candidate.device,
+    ...(candidate.tensorSplit ? { tensorSplit: candidate.tensorSplit } : {}),
+    ...(offload?.layersOffloaded !== undefined ? { layersOffloaded: offload.layersOffloaded } : {}),
+    ...(offload?.layersTotal !== undefined ? { layersTotal: offload.layersTotal } : {}),
+    ...(offload?.offloadPercent !== undefined ? { offloadPercent: offload.offloadPercent } : {}),
+    ...(typeof rawWarmUpMs === "number" ? { warmUpMs: rawWarmUpMs, htpWarmUpMs: rawWarmUpMs } : {}),
+    ...(typeof rawLoadTimeMs === "number" ? { loadTimeMs: rawLoadTimeMs } : {}),
+    ...(offload ? { offload } : {}),
+    npuWatts: ppRow?.npuW ?? tgRow?.npuW ?? undefined,
+    gpuWatts: ppRow?.gpuW ?? tgRow?.gpuW ?? undefined,
+    socWatts: ppRow?.socW ?? tgRow?.socW ?? undefined,
+  };
+}
+
 /**
  * Esegue il Qualification Gate hardware per un modello:
- * 1. Lancia il benchmark esclusivamente con il profilo configurato (-Device / -TensorSplit).
- * 2. Estrae unicamente le righe corrispondenti a quel profilo; se assenti, marca INCOMPATIBLE.
- * 3. Persiste il risultato nel registro locale (models-registry.json).
+ * - Se `autoTune` e' false/omesso, testa esclusivamente il profilo configurato (-Device / -TensorSplit).
+ * - Se `autoTune` e' true, esegue rigorosamente in sequenza i profili candidati sicuri
+ *   generati da `buildCandidateProfiles`, seleziona il vincitore secondo `objective`
+ *   e persiste sia il vincitore sia i risultati per-candidato in `models-registry.json`.
  */
 export async function qualifyModel(options: QualifyOptions): Promise<QualificationProfile> {
-  const { model, workspaceDir, exec, readFile } = options;
+  const { model } = options;
   const timestamp = new Date().toISOString();
+  const objective: QualifyObjective = options.objective ?? "balanced";
+  const autoTune = options.autoTune === true;
 
-  try {
-    let modelArg = model.fileName || model.id;
-    if (options.modelsDir && model.filePath) {
-      const rel = relative(options.modelsDir, model.filePath);
-      if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
-        modelArg = rel;
-      }
+  let modelArg = model.fileName || model.id;
+  if (options.modelsDir && model.filePath) {
+    const rel = relative(options.modelsDir, model.filePath);
+    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+      modelArg = rel;
     }
+  }
 
-    const report: BenchReport = await runBenchmark({
-      exec,
-      readFile,
-      workspaceDir,
-      binPath: options.binPath,
-      model: modelArg,
-      device: model.device,
-      tensorSplit: model.tensorSplit,
-      benchScript: options.benchScript ?? BUNDLED_BENCH_SCRIPT,
-      repetitions: 1,
-    });
+  const candidates: CandidateProfile[] = autoTune
+    ? buildCandidateProfiles(model)
+    : [
+        {
+          device: model.device,
+          ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
+          reason: "Profilo configurato",
+        },
+      ];
 
-    const allRows = report.results;
-    const modelMatches = allRows.filter(
-      (r) =>
-        r.model === model.fileName ||
-        r.model === model.id ||
-        r.model === `${model.id}.gguf` ||
-        r.model === modelArg ||
-        basename(r.model) === model.fileName,
-    );
-    const candidateRows = modelMatches.length > 0 ? modelMatches : allRows;
-    const matchingRows = candidateRows.filter((r) =>
-      matchesConfiguredProfile(r.profile, model.device, model.tensorSplit),
-    );
+  const trials: CandidateTrialResult[] = [];
+  const passed: PassedCandidate[] = [];
 
-    const ppRow = matchingRows.find((r) => /^pp/i.test(r.test));
-    const tgRow = matchingRows.find((r) => /^tg/i.test(r.test));
-
-    if (matchingRows.length === 0 || (!ppRow && !tgRow)) {
-      const splitLabel = model.tensorSplit ? ` (${model.tensorSplit})` : "";
-      throw new Error(
-        `Nessuna metrica benchmark trovata per il profilo configurato ${model.device}${splitLabel}`,
-      );
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const candidate = candidates[idx];
+    try {
+      const metrics = await runCandidateQualification(options, modelArg, candidate);
+      trials.push({
+        device: candidate.device,
+        ...(candidate.tensorSplit ? { tensorSplit: candidate.tensorSplit } : {}),
+        reason: candidate.reason,
+        status: "passed",
+        metrics,
+      });
+      passed.push({ candidate, metrics, index: idx });
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      trials.push({
+        device: candidate.device,
+        ...(candidate.tensorSplit ? { tensorSplit: candidate.tensorSplit } : {}),
+        reason: candidate.reason,
+        status: "failed",
+        error: errMsg,
+      });
     }
+  }
 
-    const offload = tgRow?.offload ?? ppRow?.offload ?? report.offload;
-    const rawWarmUpMs = tgRow?.warmUpMs ?? ppRow?.warmUpMs ?? report.warmUpMs;
-    const rawLoadTimeMs = tgRow?.loadTimeMs ?? ppRow?.loadTimeMs ?? report.loadTimeMs;
-
-    const metrics: BenchmarkMetrics = {
-      prefillTokPerSec: ppRow ? ppRow.tokPerSec : 0,
-      genTokPerSec: tgRow ? tgRow.tokPerSec : 0,
-      device: model.device,
-      ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
-      ...(offload?.layersOffloaded !== undefined ? { layersOffloaded: offload.layersOffloaded } : {}),
-      ...(offload?.layersTotal !== undefined ? { layersTotal: offload.layersTotal } : {}),
-      ...(offload?.offloadPercent !== undefined ? { offloadPercent: offload.offloadPercent } : {}),
-      ...(typeof rawWarmUpMs === "number" ? { warmUpMs: rawWarmUpMs, htpWarmUpMs: rawWarmUpMs } : {}),
-      ...(typeof rawLoadTimeMs === "number" ? { loadTimeMs: rawLoadTimeMs } : {}),
-      ...(offload ? { offload } : {}),
-      npuWatts: ppRow?.npuW ?? tgRow?.npuW ?? undefined,
-      gpuWatts: ppRow?.gpuW ?? tgRow?.gpuW ?? undefined,
-      socWatts: ppRow?.socW ?? tgRow?.socW ?? undefined,
-    };
-
-    const profile: QualificationProfile = {
+  let profile: QualificationProfile;
+  if (passed.length > 0) {
+    const winner = selectWinningCandidate(passed, objective);
+    profile = {
       modelId: model.id,
       status: "certified",
-      device: model.device,
-      tensorSplit: model.tensorSplit,
+      device: winner.candidate.device,
+      ...(winner.candidate.tensorSplit ? { tensorSplit: winner.candidate.tensorSplit } : {}),
       contextWindow: model.contextWindow,
-      metrics,
+      metrics: winner.metrics,
+      ...(autoTune ? { candidates: trials, objective } : {}),
       timestamp,
     };
-
-    // Aggiorna registro locale
-    const regPath = options.registryPath ?? defaultRegistryPath();
-    const registry = await loadRegistry(regPath, { readFile: options.readFile });
-    registry[model.id] = profile;
-    await saveRegistry(registry, regPath, {
-      writeFile: options.writeFile,
-      exists: options.exists,
-      mkdir: options.mkdir,
-    });
-
-    return profile;
-  } catch (error) {
-    const errMsg = error instanceof Error ? error.message : String(error);
-    const profile: QualificationProfile = {
-      modelId: model.id,
-      status: "incompatible",
+  } else {
+    const fallbackCandidate = candidates[0] ?? {
       device: model.device,
       ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
+    };
+    const aggregatedError =
+      trials.length === 1
+        ? (trials[0].error ?? "Errore benchmark sconosciuto")
+        : trials
+            .map((t) => `${t.device}${t.tensorSplit ? ` (${t.tensorSplit})` : ""}: ${t.error ?? "fallito"}`)
+            .join("; ");
+    profile = {
+      modelId: model.id,
+      status: "incompatible",
+      device: fallbackCandidate.device,
+      ...(fallbackCandidate.tensorSplit ? { tensorSplit: fallbackCandidate.tensorSplit } : {}),
       contextWindow: model.contextWindow,
-      error: errMsg,
+      ...(autoTune ? { candidates: trials, objective } : {}),
+      error: aggregatedError,
       timestamp,
     };
-
-    // Registra comunque l'errore per evitare retry infiniti
-    const regPath = options.registryPath ?? defaultRegistryPath();
-    const registry = await loadRegistry(regPath, { readFile: options.readFile });
-    registry[model.id] = profile;
-    await saveRegistry(registry, regPath, {
-      writeFile: options.writeFile,
-      exists: options.exists,
-      mkdir: options.mkdir,
-    });
-
-    return profile;
   }
+
+  const regPath = options.registryPath ?? defaultRegistryPath();
+  const registry = await loadRegistry(regPath, { readFile: options.readFile });
+  registry[model.id] = profile;
+  await saveRegistry(registry, regPath, {
+    writeFile: options.writeFile,
+    exists: options.exists,
+    mkdir: options.mkdir,
+  });
+
+  return profile;
 }

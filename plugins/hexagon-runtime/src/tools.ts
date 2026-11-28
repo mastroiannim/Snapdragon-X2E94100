@@ -37,6 +37,7 @@ import {
 import { collectStatus, type StatusOptions, type StatusReport, type OffloadInfo, type WarmUpInfo } from "./health.js";
 import { qualifyModel } from "./qualify.js";
 import type { RuntimeCheck, SyncOutcome } from "./sync.js";
+import type { RuntimeTuningConfig } from "./tuning.js";
 import type {
   ExecFn,
   ExistsFn,
@@ -93,6 +94,7 @@ export interface HexagonToolDeps {
   binPath?: string;
   host?: string;
   port?: number;
+  tuning?: RuntimeTuningConfig;
   sync?: (options: { force?: boolean; stopServer?: boolean }) => Promise<SyncOutcome>;
   checkRuntime?: () => Promise<RuntimeCheck>;
 }
@@ -221,6 +223,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           logFile: deps.logPath,
           host,
           port,
+          tuning: deps.tuning,
           forceSync: true,
           ignoreIniErrors: true,
           ignoreCatalogErrors: true,
@@ -270,6 +273,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           iniPath: deps.iniPath ?? paths.iniPath,
           modelsDir: deps.modelsDir ?? paths.modelsDir,
           logFile: deps.logPath ?? defaultServerLogPath(),
+          tuning: deps.tuning,
         });
         return JSON.stringify({ backend: backend.kind, ...res }, null, 2);
       },
@@ -380,12 +384,22 @@ export function createHexagonTools(deps: HexagonToolDeps) {
     hexagon_qualify: tool({
       description:
         "Esegue il Qualification Gate hardware (benchmark e calibrazione) su un modello locale " +
-        "per promuoverlo a CERTIFIED. L'output include offload reale (device, layer offloaded/totali, " +
-        "tensor-split), tempi di warm-up HTP separati dal throughput steady-state, e metriche PMIC.",
+        "per promuoverlo a CERTIFIED. Con autoTune=true confronta in sequenza fino a 3 profili " +
+        "candidati sicuri secondo objective (balanced|decode|prefill). L'output include offload reale " +
+        "(device, layer offloaded/totali, tensor-split), tempi di warm-up HTP separati dal throughput " +
+        "steady-state, e metriche PMIC.",
       args: {
         model: tool.schema
           .string()
           .describe("Alias del modello da qualificare (es. Ornith-1.5-9B-Q4_0 o nome file .gguf)"),
+        autoTune: tool.schema
+          .boolean()
+          .optional()
+          .describe("Se true esegue in sequenza i profili candidati sicuri e seleziona il vincitore"),
+        objective: tool.schema
+          .enum(["balanced", "decode", "prefill"])
+          .optional()
+          .describe("Obiettivo di ottimizzazione autoTune: balanced (default), decode o prefill"),
       },
       async execute(args) {
         const { backend, configuredBinPath } = await resolveToolContext();
@@ -430,6 +444,8 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           exists: deps.exists,
           mkdir: deps.mkdir,
           registryPath: deps.registryPath,
+          autoTune: args.autoTune,
+          objective: args.objective,
         });
         return JSON.stringify(profile, null, 2);
       },

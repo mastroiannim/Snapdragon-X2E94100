@@ -60,6 +60,7 @@ import {
 } from "./qualify.js";
 import { type SyncOutcome } from "./sync.js";
 import { createHexagonTools } from "./tools.js";
+import type { RuntimeTuningConfig } from "./tuning.js";
 import type { MkdirFn, OsDeps } from "./types.js";
 import {
   startWatchdog,
@@ -71,6 +72,204 @@ import {
   type ModelWatcher,
   type ModelWatcherOptions,
 } from "./watcher.js";
+
+export const REASONING_EFFORT_VALUES = [
+  "none",
+  "low",
+  "medium",
+  "high",
+  "preserve",
+] as const;
+
+export type ReasoningEffortValue = (typeof REASONING_EFFORT_VALUES)[number];
+
+export interface ReasoningEffortPolicy {
+  /** Default globale per i modelli del provider locale hexagon (default: "none"). */
+  default?: ReasoningEffortValue;
+  /** Override per agente (es. { plan: "medium", debug: "low" }). */
+  agents?: Record<string, ReasoningEffortValue>;
+  /** Override per modelID (es. { "Qwen3.8-27B-Q4_0": "medium" }). */
+  models?: Record<string, ReasoningEffortValue>;
+}
+
+export type ReasoningEffortPolicyInput = ReasoningEffortValue | ReasoningEffortPolicy;
+
+function parseReasoningEffortValue(raw: unknown, sourceLabel: string): ReasoningEffortValue {
+  const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if ((REASONING_EFFORT_VALUES as readonly string[]).includes(normalized)) {
+    return normalized as ReasoningEffortValue;
+  }
+  throw new Error(
+    `Valore reasoning_effort non valido '${String(raw)}' (${sourceLabel}): valori ammessi: ${REASONING_EFFORT_VALUES.join(", ")}.`,
+  );
+}
+
+function parseJsonObject(raw: string, label: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`${label} JSON non valido: ${msg}`);
+  }
+}
+
+function parseReasoningEffortMap(
+  raw: unknown,
+  sourceLabel: string,
+): Record<string, ReasoningEffortValue> {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    if (trimmed.startsWith("{")) {
+      obj = parseJsonObject(trimmed, `Mappa ${sourceLabel}`);
+    } else {
+      const parsedMap: Record<string, ReasoningEffortValue> = {};
+      for (const pair of trimmed.split(/[;,]/)) {
+        const cleanPair = pair.trim();
+        if (!cleanPair) continue;
+        const eqIdx = cleanPair.indexOf("=");
+        if (eqIdx <= 0) {
+          throw new Error(
+            `Coppia '${cleanPair}' non valida in ${sourceLabel} (atteso 'chiave=valore').`,
+          );
+        }
+        const key = cleanPair.slice(0, eqIdx).trim();
+        const val = cleanPair.slice(eqIdx + 1).trim();
+        parsedMap[key] = parseReasoningEffortValue(val, `${sourceLabel}[${key}]`);
+      }
+      return parsedMap;
+    }
+  }
+
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new Error(`Mappa ${sourceLabel} non valida: atteso oggetto chiave -> reasoning_effort.`);
+  }
+  const out: Record<string, ReasoningEffortValue> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const cleanKey = k.trim();
+    if (cleanKey) {
+      out[cleanKey] = parseReasoningEffortValue(v, `${sourceLabel}.${cleanKey}`);
+    }
+  }
+  return out;
+}
+
+function normalizeReasoningEffortPolicy(
+  input: unknown,
+  sourceLabel: string,
+): ReasoningEffortPolicy | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith("{")) {
+      return normalizeReasoningEffortPolicy(
+        parseJsonObject(trimmed, `Policy ${sourceLabel}`),
+        sourceLabel,
+      );
+    }
+    return { default: parseReasoningEffortValue(trimmed, sourceLabel) };
+  }
+  if (typeof input !== "object" || Array.isArray(input)) {
+    throw new Error(
+      `Policy ${sourceLabel} non valida: attesa stringa (${REASONING_EFFORT_VALUES.join("|")}) o oggetto { default, agents, models }.`,
+    );
+  }
+  const rec = input as Record<string, unknown>;
+  const policy: ReasoningEffortPolicy = {};
+  if (rec.default !== undefined) {
+    policy.default = parseReasoningEffortValue(rec.default, `${sourceLabel}.default`);
+  }
+  if (rec.agents !== undefined) {
+    policy.agents = parseReasoningEffortMap(rec.agents, `${sourceLabel}.agents`);
+  }
+  if (rec.models !== undefined) {
+    policy.models = parseReasoningEffortMap(rec.models, `${sourceLabel}.models`);
+  }
+  return policy;
+}
+
+function readEnvReasoningEffortPolicy(env: NodeJS.ProcessEnv): ReasoningEffortPolicy | undefined {
+  const basePolicy = normalizeReasoningEffortPolicy(
+    env.HEXAGON_REASONING_EFFORT,
+    "HEXAGON_REASONING_EFFORT",
+  );
+  const envAgents = env.HEXAGON_REASONING_EFFORT_AGENTS?.trim()
+    ? parseReasoningEffortMap(
+        env.HEXAGON_REASONING_EFFORT_AGENTS,
+        "HEXAGON_REASONING_EFFORT_AGENTS",
+      )
+    : undefined;
+  const envModels = env.HEXAGON_REASONING_EFFORT_MODELS?.trim()
+    ? parseReasoningEffortMap(
+        env.HEXAGON_REASONING_EFFORT_MODELS,
+        "HEXAGON_REASONING_EFFORT_MODELS",
+      )
+    : undefined;
+
+  if (!basePolicy && !envAgents && !envModels) return undefined;
+  return {
+    ...(basePolicy?.default !== undefined ? { default: basePolicy.default } : {}),
+    ...((basePolicy?.agents || envAgents)
+      ? { agents: { ...basePolicy?.agents, ...envAgents } }
+      : {}),
+    ...((basePolicy?.models || envModels)
+      ? { models: { ...basePolicy?.models, ...envModels } }
+      : {}),
+  };
+}
+
+/**
+ * Risolve la policy effettiva di `reasoning_effort` con precedenza:
+ * `options.policy` > env `HEXAGON_REASONING_EFFORT*` > `providerOptions.reasoningEffort` > `"none"`.
+ * All'interno della policy: override `agents[agent]` > `models[modelId]` > `default` > `"none"`.
+ */
+export function resolveReasoningEffort(options: {
+  policy?: ReasoningEffortPolicyInput;
+  providerOptions?: Record<string, unknown>;
+  agent?: string;
+  modelId?: string;
+  env?: NodeJS.ProcessEnv;
+} = {}): ReasoningEffortValue {
+  const optionPolicy = normalizeReasoningEffortPolicy(
+    options.policy,
+    "opzione reasoningEffort",
+  );
+  const envPolicy = readEnvReasoningEffortPolicy(options.env ?? process.env);
+  const providerPolicy = normalizeReasoningEffortPolicy(
+    options.providerOptions?.reasoningEffort,
+    "provider.hexagon.options.reasoningEffort",
+  );
+
+  const defaultEffort =
+    optionPolicy?.default ??
+    envPolicy?.default ??
+    providerPolicy?.default ??
+    "none";
+  const agentsMap: Record<string, ReasoningEffortValue> = {
+    ...providerPolicy?.agents,
+    ...envPolicy?.agents,
+    ...optionPolicy?.agents,
+  };
+  const modelsMap: Record<string, ReasoningEffortValue> = {
+    ...providerPolicy?.models,
+    ...envPolicy?.models,
+    ...optionPolicy?.models,
+  };
+
+  const agentKey = options.agent?.trim();
+  if (agentKey && agentKey in agentsMap) {
+    return agentsMap[agentKey];
+  }
+  const modelKey = options.modelId?.trim();
+  if (modelKey) {
+    if (modelKey in modelsMap) return modelsMap[modelKey];
+    const stripped = modelKey.replace(/^hexagon\//i, "");
+    if (stripped in modelsMap) return modelsMap[stripped];
+  }
+  return defaultEffort;
+}
 
 export interface BootstrapResult {
   backend?: RuntimeBackendKind;
@@ -94,6 +293,7 @@ export interface RuntimeOptions {
   binPath?: string;
   host?: string;
   port?: number;
+  tuning?: RuntimeTuningConfig;
 }
 
 /**
@@ -130,6 +330,7 @@ export async function bootstrapRuntime(
     configDir: options.configDir,
     host: resolved.host,
     port: resolved.port,
+    tuning: options.tuning,
     forceSync: false,
     ignoreIniErrors: false,
     ignoreCatalogErrors: true,
@@ -176,9 +377,18 @@ export interface HookOptions extends RuntimeOptions {
   enableAutoBenchmark?: boolean;
   /** Factory iniettabile del model watcher (test del wiring). */
   startModelWatcherFn?: (options: ModelWatcherOptions) => ModelWatcher;
+  /**
+   * Policy `reasoning_effort` per i modelli locali `hexagon/*`.
+   * Default retrocompatibile: `"none"`. Usa `"preserve"` per non alterare `output.options.reasoning_effort`
+   * o una mappa `{ default, agents, models }` per abilitare il reasoning selettivamente (es. `plan`, `debug`).
+   */
+  reasoningEffort?: ReasoningEffortPolicyInput;
 }
 
 export function createHexagonHooks(options: HookOptions): Hooks {
+  if (options.reasoningEffort !== undefined) {
+    normalizeReasoningEffortPolicy(options.reasoningEffort, "opzione reasoningEffort");
+  }
   const workspaceDir = options.workspaceDir || process.cwd();
   const deps: OsDeps = { ...nodeDeps, ...options.deps };
   const paths = defaultPaths(workspaceDir);
@@ -226,6 +436,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       geniexExe: paths.geniexExe,
       host: resolved.host,
       port: resolved.port,
+      tuning: options.tuning,
       deps: {
         exec: deps.exec,
         fetch: deps.fetch,
@@ -249,6 +460,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       iniPath,
       logFile: defaultServerLogPath(),
       ignoreServerErrors: false,
+      tuning: options.tuning,
     });
   };
 
@@ -497,9 +709,22 @@ export function createHexagonHooks(options: HookOptions): Hooks {
   };
 
   const chatParams: NonNullable<Hooks["chat.params"]> = async (input, output) => {
-    if (isLocalModel(input.model.providerID)) {
-      // Tool-calling deterministico sui modelli locali: niente reasoning libero.
-      output.options.reasoning_effort = "none";
+    if (!isLocalModel(input.model.providerID)) {
+      return;
+    }
+    const modelId =
+      input.model.id ||
+      (input.model as unknown as { modelID?: string }).modelID ||
+      "";
+    const effort = resolveReasoningEffort({
+      policy: options.reasoningEffort,
+      providerOptions: input.provider?.options as Record<string, unknown> | undefined,
+      agent: input.agent,
+      modelId,
+      env: process.env,
+    });
+    if (effort !== "preserve") {
+      output.options.reasoning_effort = effort;
     }
   };
 
@@ -530,6 +755,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       binPath: options.binPath,
       host: options.host,
       port: options.port,
+      tuning: options.tuning,
     }),
   };
 }

@@ -60,6 +60,7 @@ import {
   type SpawnFn,
 } from "./types.js";
 import { isLoopbackUrl } from "./validate.js";
+import type { RuntimeTuningConfig } from "./tuning.js";
 
 export { DEFAULT_BACKEND_KIND, RUNTIME_BACKEND_KINDS, type RuntimeBackendKind };
 
@@ -83,6 +84,7 @@ export interface BackendReadyContext {
   logFile?: string;
   modelsMax?: number;
   ignoreServerErrors?: boolean;
+  tuning?: RuntimeTuningConfig;
 }
 
 export interface BackendReadyResult {
@@ -99,6 +101,7 @@ export interface BackendRestartContext {
   logFile?: string;
   modelsMax?: number;
   platform?: NodeJS.Platform;
+  tuning?: RuntimeTuningConfig;
 }
 
 export interface RuntimeBackend {
@@ -151,6 +154,7 @@ export interface CreateRuntimeBackendOptions {
   modelsMax?: number;
   resolveFromPath?: boolean;
   platform?: NodeJS.Platform;
+  tuning?: RuntimeTuningConfig;
   deps: BackendDeps;
 }
 
@@ -351,6 +355,7 @@ interface SharedLlamaServerParams {
   logFile?: string;
   modelsMax?: number;
   ignoreServerErrors?: boolean;
+  tuning?: RuntimeTuningConfig;
   verifyBeforeSpawn?: () => Promise<void>;
 }
 
@@ -387,6 +392,7 @@ async function ensureLlamaServerReady(
         modelsMax: params.modelsMax,
         logFile,
         mkdir: deps.mkdir,
+        tuning: params.tuning,
       });
     })();
     server = params.ignoreServerErrors
@@ -430,6 +436,7 @@ async function ensureLlamaServerReady(
       port,
       modelsMax: params.modelsMax,
       logFile,
+      tuning: params.tuning,
     });
     reload = params.ignoreServerErrors
       ? await reloadPromise.catch((err) => ({
@@ -473,6 +480,7 @@ export class GeniexGraftBackend implements RuntimeBackend {
   private readonly defaultPort: number;
   private readonly modelsMax?: number;
   private readonly resolveFromPath?: boolean;
+  private readonly tuning?: RuntimeTuningConfig;
   private readonly deps: BackendDeps;
 
   constructor(options: CreateRuntimeBackendOptions) {
@@ -489,6 +497,7 @@ export class GeniexGraftBackend implements RuntimeBackend {
     this.defaultPort = options.port ?? ROUTER_PORT;
     this.modelsMax = options.modelsMax;
     this.resolveFromPath = options.resolveFromPath;
+    this.tuning = options.tuning;
     this.deps = options.deps;
   }
 
@@ -545,6 +554,7 @@ export class GeniexGraftBackend implements RuntimeBackend {
       logFile: ctx.logFile,
       modelsMax: ctx.modelsMax ?? this.modelsMax,
       ignoreServerErrors: ctx.ignoreServerErrors,
+      tuning: ctx.tuning ?? this.tuning,
     });
   }
 
@@ -568,6 +578,7 @@ export class GeniexGraftBackend implements RuntimeBackend {
       logFile: ctx.logFile ?? defaultServerLogPath(),
       mkdir: this.deps.mkdir,
       platform: ctx.platform,
+      tuning: ctx.tuning ?? this.tuning,
     });
   }
 }
@@ -599,6 +610,7 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
   private readonly defaultPort: number;
   private readonly modelsMax?: number;
   private readonly platform: NodeJS.Platform;
+  private readonly tuning?: RuntimeTuningConfig;
   private readonly deps: BackendDeps;
 
   constructor(options: CreateRuntimeBackendOptions) {
@@ -610,6 +622,7 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
     this.defaultPort = options.port ?? ROUTER_PORT;
     this.modelsMax = options.modelsMax;
     this.platform = options.platform ?? process.platform;
+    this.tuning = options.tuning;
     this.deps = options.deps;
   }
 
@@ -734,6 +747,7 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
       logFile: ctx.logFile,
       modelsMax: ctx.modelsMax ?? this.modelsMax,
       ignoreServerErrors: ctx.ignoreServerErrors,
+      tuning: ctx.tuning ?? this.tuning,
       verifyBeforeSpawn: async () => {
         const serverBin = await this.resolveBinary(this.serverExe, "llama-server");
         if (!serverBin.found) {
@@ -765,6 +779,7 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
       logFile: ctx.logFile ?? defaultServerLogPath(),
       mkdir: this.deps.mkdir,
       platform: ctx.platform,
+      tuning: ctx.tuning ?? this.tuning,
     });
   }
 }

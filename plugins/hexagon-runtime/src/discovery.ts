@@ -17,6 +17,15 @@ import {
   type BenchmarkMetrics,
   type ModelsRegistry,
 } from "./qualify.js";
+import {
+  DEFAULT_RUNTIME_TUNING,
+  extractExplicitTuningOverrides,
+  resolveRuntimeTuningConfig,
+  type KvCacheType,
+  type LoadMode,
+  type ResolvedRuntimeTuningConfig,
+  type RuntimeTuningConfig,
+} from "./tuning.js";
 import type {
   ExecFn,
   ExistsFn,
@@ -29,7 +38,15 @@ import type {
   WriteFileFn,
 } from "./types.js";
 
-export type { GgufMetadata, ParseGgufFn };
+export type {
+  GgufMetadata,
+  KvCacheType,
+  LoadMode,
+  ParseGgufFn,
+  ResolvedRuntimeTuningConfig,
+  RuntimeTuningConfig,
+};
+export { DEFAULT_RUNTIME_TUNING, resolveRuntimeTuningConfig };
 
 export type ModelStatus = "certified" | "untested" | "incompatible";
 
@@ -96,26 +113,28 @@ export function isArchitectureSupported(architecture?: string): boolean {
   return lower !== "clip";
 }
 
-/**
- * Calcola l'allocazione hardware ottimale basata sui metadati GGUF
- * e sui vincoli hardware dello Snapdragon X2 Elite (allineato 1:1 a Get-HexagonOptimalConfig).
- */
-export function calculateOptimalConfig(meta: GgufMetadata): OptimalConfig {
-  if (!meta || typeof meta.architecture !== "string") {
-    return {
-      device: "HTP0",
-      contextSize: 65_536,
-      contextReason: "Fallback: metadati non validi o mancanti",
-      strategy: "Fallback: metadati non validi o mancanti",
-      isMoE: false,
-      activeParamsEst: "100% dense",
-      sizeGb: 0,
-      threads: 12,
-      threadsBatch: 12,
-      batchSize: 4096,
-      ubatchSize: 512,
-    };
-  }
+export interface GgufClassification {
+  sizeGb: number;
+  isMoE: boolean;
+  expertCount: number;
+  expertUsed: number;
+  hasSwa: boolean;
+  slidingWindow: number;
+  quantName: string;
+  fileType: number;
+  blockCount: number;
+  isKQuant: boolean;
+  isIQ4NL: boolean;
+  isIQQuant: boolean;
+  isMXFP4: boolean;
+  isType36PlusOther: boolean;
+  isSubByteCompact: boolean;
+  archLower: string;
+  metaCtxLen: number;
+}
+
+/** Classifica quantizzazione, MoE, dimensione e vincoli architetturali di un GGUF. */
+export function classifyGgufModel(meta: GgufMetadata): GgufClassification {
   const sizeGb =
     typeof meta.size_gb === "number" && Number.isFinite(meta.size_gb)
       ? meta.size_gb
@@ -146,6 +165,71 @@ export function calculateOptimalConfig(meta: GgufMetadata): OptimalConfig {
       meta.context_length > 0
       ? meta.context_length
       : 0;
+
+  return {
+    sizeGb,
+    isMoE,
+    expertCount,
+    expertUsed,
+    hasSwa,
+    slidingWindow,
+    quantName,
+    fileType,
+    blockCount,
+    isKQuant,
+    isIQ4NL,
+    isIQQuant,
+    isMXFP4,
+    isType36PlusOther,
+    isSubByteCompact,
+    archLower,
+    metaCtxLen,
+  };
+}
+
+/**
+ * Calcola l'allocazione hardware ottimale basata sui metadati GGUF
+ * e sui vincoli hardware dello Snapdragon X2 Elite (allineato 1:1 a Get-HexagonOptimalConfig).
+ */
+export function calculateOptimalConfig(
+  meta: GgufMetadata,
+  tuning?: RuntimeTuningConfig,
+): OptimalConfig {
+  const resolvedTuning = resolveRuntimeTuningConfig(tuning);
+  if (!meta || typeof meta.architecture !== "string") {
+    return {
+      device: "HTP0",
+      contextSize: 65_536,
+      contextReason: "Fallback: metadati non validi o mancanti",
+      strategy: "Fallback: metadati non validi o mancanti",
+      isMoE: false,
+      activeParamsEst: "100% dense",
+      sizeGb: 0,
+      threads: resolvedTuning.threads,
+      threadsBatch: resolvedTuning.threadsBatch,
+      batchSize: resolvedTuning.batchSize,
+      ubatchSize: resolvedTuning.ubatchSize,
+    };
+  }
+  const {
+    sizeGb,
+    isMoE,
+    expertCount,
+    expertUsed,
+    hasSwa,
+    slidingWindow,
+    quantName,
+    fileType,
+    blockCount,
+    isKQuant,
+    isIQ4NL,
+    isIQQuant,
+    isMXFP4,
+    isType36PlusOther,
+    isSubByteCompact,
+    archLower,
+    metaCtxLen,
+  } = classifyGgufModel(meta);
 
   let device = "HTP0";
   let tensorSplit: string | undefined;
@@ -277,10 +361,10 @@ export function calculateOptimalConfig(meta: GgufMetadata): OptimalConfig {
     isMoE,
     activeParamsEst: isMoE ? `${expertUsed} / ${expertCount} exp` : "100% dense",
     sizeGb,
-    threads: 12,
-    threadsBatch: 12,
-    batchSize: 4096,
-    ubatchSize: 512,
+    threads: resolvedTuning.threads,
+    threadsBatch: resolvedTuning.threadsBatch,
+    batchSize: resolvedTuning.batchSize,
+    ubatchSize: resolvedTuning.ubatchSize,
   };
 }
 
@@ -328,6 +412,7 @@ export interface ScanOptions {
   registryPath?: string;
   inspectScript?: string;
   skipInspection?: boolean;
+  tuning?: RuntimeTuningConfig;
 }
 
 interface CollectedGguf {
@@ -485,6 +570,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
   const entries = [...modelMap.entries()];
   const models: DiscoveredModel[] = new Array(entries.length);
 
+  const resolvedTuning = resolveRuntimeTuningConfig(options.tuning);
   const inspectOne = async ([id, info]: [
     string,
     { fileName: string; filePath: string; dirPaths: string[] },
@@ -508,7 +594,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
           exec: deps.exec,
           scriptPath: options.inspectScript,
         });
-        config = calculateOptimalConfig(meta);
+        config = calculateOptimalConfig(meta, options.tuning);
       } catch {
         config = {
           device: "HTP0",
@@ -518,10 +604,10 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
           isMoE: false,
           activeParamsEst: "100% dense",
           sizeGb: 0,
-          threads: 12,
-          threadsBatch: 12,
-          batchSize: 4096,
-          ubatchSize: 512,
+          threads: resolvedTuning.threads,
+          threadsBatch: resolvedTuning.threadsBatch,
+          batchSize: resolvedTuning.batchSize,
+          ubatchSize: resolvedTuning.ubatchSize,
         };
       }
     } else {
@@ -533,10 +619,10 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
         isMoE: false,
         activeParamsEst: "100% dense",
         sizeGb: 0,
-        threads: 12,
-        threadsBatch: 12,
-        batchSize: 4096,
-        ubatchSize: 512,
+        threads: resolvedTuning.threads,
+        threadsBatch: resolvedTuning.threadsBatch,
+        batchSize: resolvedTuning.batchSize,
+        ubatchSize: resolvedTuning.ubatchSize,
       };
     }
 
@@ -598,7 +684,11 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
   return models;
 }
 
-export function formatIniHeader(timestamp = new Date().toISOString()): string {
+export function formatIniHeader(
+  timestamp = new Date().toISOString(),
+  tuning?: RuntimeTuningConfig,
+): string {
+  const resolved = resolveRuntimeTuningConfig(tuning);
   return [
     "version = 1",
     "",
@@ -613,12 +703,14 @@ export function formatIniHeader(timestamp = new Date().toISOString()): string {
     "flash-attn = on",
     "n-gpu-layers = 999",
     "parallel = 1",
-    "load-mode = mlock",
+    `load-mode = ${resolved.loadMode}`,
     "fit = off",
-    "threads = 12",
-    "threads-batch = 12",
-    "batch-size = 4096",
-    "ubatch-size = 512",
+    `threads = ${resolved.threads}`,
+    `threads-batch = ${resolved.threadsBatch}`,
+    `batch-size = ${resolved.batchSize}`,
+    `ubatch-size = ${resolved.ubatchSize}`,
+    ...(resolved.cacheTypeK ? [`cache-type-k = ${resolved.cacheTypeK}`] : []),
+    ...(resolved.cacheTypeV ? [`cache-type-v = ${resolved.cacheTypeV}`] : []),
     "context-shift = true",
   ].join("\n");
 }
@@ -640,9 +732,13 @@ export function formatModelIniSection(model: DiscoveredModel): string[] {
   ];
 }
 
-export function renderModelsIni(models: DiscoveredModel[], timestamp?: string): string {
+export function renderModelsIni(
+  models: DiscoveredModel[],
+  timestamp?: string,
+  tuning?: RuntimeTuningConfig,
+): string {
   const sections = models.flatMap((model) => formatModelIniSection(model));
-  return `${formatIniHeader(timestamp)}\n\n${sections.join("\n")}`;
+  return `${formatIniHeader(timestamp, tuning)}\n\n${sections.join("\n")}`;
 }
 
 export interface GenerateIniOptions {
@@ -653,6 +749,7 @@ export interface GenerateIniOptions {
   timestamp?: string;
   registryPath?: string;
   registry?: ModelsRegistry;
+  tuning?: RuntimeTuningConfig;
 }
 
 export interface GenerateIniResult {
@@ -675,6 +772,7 @@ export async function generateModelsIni(
     skipInspection: options.skipInspection,
     registryPath: options.registryPath,
     registry: options.registry,
+    tuning: options.tuning,
   });
   const validModels = discovered.filter((m) => m.status !== "incompatible");
   if (validModels.length === 0) {
@@ -684,7 +782,7 @@ export async function generateModelsIni(
     );
   }
   return {
-    iniContent: renderModelsIni(validModels, options.timestamp),
+    iniContent: renderModelsIni(validModels, options.timestamp, options.tuning),
     models: validModels,
     modelCount: validModels.length,
   };
@@ -716,6 +814,7 @@ export interface SyncModelsOptions {
   deps: SyncModelsDeps;
   inspectScript?: string;
   skipInspection?: boolean;
+  tuning?: RuntimeTuningConfig;
 }
 
 export interface SyncModelsResult {
@@ -789,6 +888,51 @@ function hasModelMetadataChanged(
   return false;
 }
 
+function buildIniTuningEntries(overrides: RuntimeTuningConfig): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
+  if (overrides.loadMode !== undefined) entries.push(["load-mode", overrides.loadMode]);
+  if (overrides.threads !== undefined) entries.push(["threads", String(overrides.threads)]);
+  if (overrides.threadsBatch !== undefined) {
+    entries.push(["threads-batch", String(overrides.threadsBatch)]);
+  }
+  if (overrides.batchSize !== undefined) entries.push(["batch-size", String(overrides.batchSize)]);
+  if (overrides.ubatchSize !== undefined) entries.push(["ubatch-size", String(overrides.ubatchSize)]);
+  if (overrides.cacheTypeK !== undefined) entries.push(["cache-type-k", overrides.cacheTypeK]);
+  if (overrides.cacheTypeV !== undefined) entries.push(["cache-type-v", overrides.cacheTypeV]);
+  return entries;
+}
+
+function applyTuningToGlobalsBlock(
+  bodyLines: string[],
+  entries: Array<[string, string]>,
+): { bodyLines: string[]; changed: boolean } {
+  if (entries.length === 0) return { bodyLines, changed: false };
+
+  const next = [...bodyLines];
+  let changed = false;
+
+  for (const [key, val] of entries) {
+    const keyRegex = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`, "i");
+    const existingIdx = next.findIndex((line) => keyRegex.test(line));
+    if (existingIdx >= 0) {
+      const currentVal = keyRegex.exec(next[existingIdx])![1].trim();
+      if (currentVal !== val) {
+        next[existingIdx] = `${key} = ${val}`;
+        changed = true;
+      }
+    } else {
+      let insertIdx = next.length;
+      while (insertIdx > 0 && next[insertIdx - 1].trim() === "") {
+        insertIdx--;
+      }
+      next.splice(insertIdx, 0, `${key} = ${val}`);
+      changed = true;
+    }
+  }
+
+  return { bodyLines: next, changed };
+}
+
 /**
  * Sincronizza i modelli scoperti sul disco (.cache/geniex/models) con il file INI
  * e la configurazione Kilo (kilo.json/kilo.jsonc) calcolando l'allocazione hardware euristica
@@ -803,6 +947,9 @@ export async function syncDiscoveredModelsToIni(
   if (!(await deps.exists(modelsDir))) {
     return { addedModels: [], removedModels: [], totalModels: 0, iniUpdated: false };
   }
+
+  const tuningOverrides = extractExplicitTuningOverrides(options.tuning);
+  const iniTuningEntries = buildIniTuningEntries(tuningOverrides);
 
   const registry: ModelsRegistry =
     options.registry ??
@@ -823,6 +970,7 @@ export async function syncDiscoveredModelsToIni(
     registry,
     inspectScript: options.inspectScript,
     skipInspection: options.skipInspection,
+    tuning: options.tuning,
   });
   const discoveredById = new Map(discovered.map((m) => [m.id, m]));
 
@@ -836,10 +984,20 @@ export async function syncDiscoveredModelsToIni(
   const removedModels: string[] = [];
   const updatedModels: string[] = [];
   const keptBlocks: IniSectionBlock[] = [];
+  let globalsUpdated = false;
+  let sawGlobalsBlock = false;
 
   for (const block of blocks) {
     if (block.id === "*") {
-      keptBlocks.push(block);
+      sawGlobalsBlock = true;
+      const applied = applyTuningToGlobalsBlock(block.bodyLines, iniTuningEntries);
+      if (applied.changed) {
+        globalsUpdated = true;
+      }
+      keptBlocks.push({
+        ...block,
+        bodyLines: applied.bodyLines,
+      });
       continue;
     }
     const cfg = parsed.models[block.id];
@@ -869,6 +1027,16 @@ export async function syncDiscoveredModelsToIni(
     keptBlocks.push(block);
   }
 
+  if (!sawGlobalsBlock && blocks.length > 0 && iniTuningEntries.length > 0) {
+    keptBlocks.unshift({
+      id: "*",
+      leadingComments: [],
+      headerLine: "[*]",
+      bodyLines: [...iniTuningEntries.map(([k, v]) => `${k} = ${v}`), ""],
+    });
+    globalsUpdated = true;
+  }
+
   const remainingKeys = new Set(
     keptBlocks.filter((b) => b.id !== "*").map((b) => b.id),
   );
@@ -886,7 +1054,12 @@ export async function syncDiscoveredModelsToIni(
       !remainingFiles.has(m.fileName.toLowerCase()),
   );
 
-  if (missing.length === 0 && removedModels.length === 0 && updatedModels.length === 0) {
+  if (
+    missing.length === 0 &&
+    removedModels.length === 0 &&
+    updatedModels.length === 0 &&
+    !globalsUpdated
+  ) {
     return {
       addedModels: [],
       removedModels: [],
@@ -904,7 +1077,7 @@ export async function syncDiscoveredModelsToIni(
     preamble.some((line) => line.trim().length > 0) || renderedBlocks.length > 0;
   const baseLines = hasExistingContent
     ? [...preamble, ...renderedBlocks]
-    : [...formatIniHeader().split("\n"), ""];
+    : [...formatIniHeader(undefined, options.tuning).split("\n"), ""];
   const baseContent = baseLines.join("\n").trimEnd();
 
   const newSections: string[] = [];

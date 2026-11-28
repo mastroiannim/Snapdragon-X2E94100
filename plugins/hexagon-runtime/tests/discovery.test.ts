@@ -4,13 +4,16 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   calculateOptimalConfig,
+  formatIniHeader,
   generateModelsIni,
   inspectGguf,
   isMmprojFile,
+  renderModelsIni,
   scanModels,
   syncDiscoveredModelsToIni,
   type GgufMetadata,
 } from "../src/discovery.js";
+import { qualifyModel } from "../src/qualify.js";
 import { nodeExists, nodeListDir } from "../src/os.js";
 import { okExec, recordingExec, recordingWriteFile } from "./helpers.js";
 
@@ -1190,5 +1193,222 @@ ctx-size = 32768
       },
     });
     expect(res5.updatedModels).toEqual(["kept"]);
+  });
+
+  it("formatIniHeader, renderModelsIni e syncDiscoveredModelsToIni supportano RuntimeTuningConfig ed env HEXAGON_*", async () => {
+    const defaultIni = formatIniHeader("2026-11-28T00:00:00Z");
+    expect(defaultIni).toContain("load-mode = mlock");
+    expect(defaultIni).toContain("threads = 12");
+    expect(defaultIni).not.toContain("cache-type-k");
+    expect(defaultIni).not.toContain("cache-type-v");
+
+    const customHeader = formatIniHeader("2026-11-28T00:00:00Z", {
+      loadMode: "mmap",
+      threads: 8,
+      threadsBatch: 6,
+      batchSize: 2048,
+      ubatchSize: 256,
+      cacheTypeK: "q8_0",
+      cacheTypeV: "q4_0",
+    });
+    expect(customHeader).toContain("load-mode = mmap");
+    expect(customHeader).toContain("threads = 8");
+    expect(customHeader).toContain("threads-batch = 6");
+    expect(customHeader).toContain("batch-size = 2048");
+    expect(customHeader).toContain("ubatch-size = 256");
+    expect(customHeader).toContain("cache-type-k = q8_0");
+    expect(customHeader).toContain("cache-type-v = q4_0");
+
+    const rendered = renderModelsIni([], "2026-11-28T00:00:00Z", {
+      loadMode: "mmap",
+      cacheTypeK: "q8_0",
+      cacheTypeV: "q8_0",
+    });
+    expect(rendered).toContain("load-mode = mmap");
+    expect(rendered).toContain("cache-type-k = q8_0");
+    expect(rendered).toContain("cache-type-v = q8_0");
+
+    // Aggiorna [*] di un INI esistente tramite env HEXAGON_LOAD_MODE / HEXAGON_KV_CACHE_TYPE / HEXAGON_THREADS senza edit manuale
+    const savedLoad = process.env.HEXAGON_LOAD_MODE;
+    const savedKv = process.env.HEXAGON_KV_CACHE_TYPE;
+    const savedThreads = process.env.HEXAGON_THREADS;
+    process.env.HEXAGON_LOAD_MODE = "mmap";
+    process.env.HEXAGON_KV_CACHE_TYPE = "q8_0";
+    process.env.HEXAGON_THREADS = "8";
+    try {
+      const storage = new Map<string, string>([
+        [
+          "/virtual/models/hexagon-models.ini",
+          [
+            "[*]",
+            "flash-attn = on",
+            "load-mode = mlock",
+            "threads = 12",
+            "",
+            "[kept]",
+            "model = /virtual/models/kept.gguf",
+            "device = HTP0",
+            "ctx-size = 32768",
+            "",
+          ].join("\n"),
+        ],
+      ]);
+      const res = await syncDiscoveredModelsToIni({
+        modelsDir: "/virtual/models",
+        iniPath: "/virtual/models/hexagon-models.ini",
+        localAppData: "",
+        skipInspection: true,
+        deps: {
+          listDir: async () => ["kept.gguf"],
+          exists: async (p) =>
+            p === "/virtual/models" ||
+            p === "/virtual/models/kept.gguf" ||
+            p === "/virtual/models/hexagon-models.ini",
+          readFile: async (p) => storage.get(p) ?? "",
+          writeFile: async (p, c) => {
+            storage.set(p, c);
+          },
+        },
+      });
+      expect(res.iniUpdated).toBe(true);
+      const updated = storage.get("/virtual/models/hexagon-models.ini")!;
+      expect(updated).toContain("load-mode = mmap");
+      expect(updated).toContain("threads = 8");
+      expect(updated).toContain("cache-type-k = q8_0");
+      expect(updated).toContain("cache-type-v = q8_0");
+    } finally {
+      if (savedLoad === undefined) delete process.env.HEXAGON_LOAD_MODE;
+      else process.env.HEXAGON_LOAD_MODE = savedLoad;
+      if (savedKv === undefined) delete process.env.HEXAGON_KV_CACHE_TYPE;
+      else process.env.HEXAGON_KV_CACHE_TYPE = savedKv;
+      if (savedThreads === undefined) delete process.env.HEXAGON_THREADS;
+      else process.env.HEXAGON_THREADS = savedThreads;
+    }
+
+    // Prepende [*] quando INI esistente non ha sezione [*] e viene passato tuning
+    const noGlobalStorage = new Map<string, string>([
+      [
+        "/virtual/models/hexagon-models.ini",
+        "[kept]\nmodel = /virtual/models/kept.gguf\ndevice = HTP0\nctx-size = 32768\n",
+      ],
+    ]);
+    await syncDiscoveredModelsToIni({
+      modelsDir: "/virtual/models",
+      iniPath: "/virtual/models/hexagon-models.ini",
+      localAppData: "",
+      skipInspection: true,
+      tuning: { loadMode: "mmap" },
+      deps: {
+        listDir: async () => ["kept.gguf"],
+        exists: async (p) =>
+          p === "/virtual/models" ||
+          p === "/virtual/models/kept.gguf" ||
+          p === "/virtual/models/hexagon-models.ini",
+        readFile: async (p) => noGlobalStorage.get(p) ?? "",
+        writeFile: async (p, c) => {
+          noGlobalStorage.set(p, c);
+        },
+      },
+    });
+    expect(noGlobalStorage.get("/virtual/models/hexagon-models.ini")).toContain("[*]\nload-mode = mmap");
+  });
+
+  it("scanModels e syncDiscoveredModelsToIni applicano automaticamente device/tensorSplit del vincitore autoTune", async () => {
+    const storage = new Map<string, string>([
+      [
+        "/virtual/ini/hexagon-models.ini",
+        "[*]\nload-mode = mlock\n\n[dense-med]\nmodel = /virtual/models/dense-med.gguf\ndevice = HTP0,GPUOpenCL\ntensor-split = 75,25\nctx-size = 65536\n",
+      ],
+    ]);
+    const meta: GgufMetadata = {
+      architecture: "qwen2",
+      model_name: "Dense Med",
+      context_length: 65536,
+      embedding_length: 5120,
+      block_count: 48,
+      head_count: 40,
+      head_count_kv: 8,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 9_000_000_000,
+      size_gb: 8.5,
+      quant_name: "Q4_0",
+      is_moe: false,
+    };
+    let lastReport = "";
+    const exec = vi.fn(async (_cmd: string, args: string[]) => {
+      const dev = args[args.indexOf("-Device") + 1] ?? "";
+      const tsIdx = args.indexOf("-TensorSplit");
+      const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
+      if (dev === "HTP0") {
+        lastReport =
+          "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
+          "| `dense-med.gguf` | **HTP0 (100% NPU)** | `pp512` | **950** |\n" +
+          "| `dense-med.gguf` | **HTP0 (100% NPU)** | `tg128` | **52** |\n";
+      } else {
+        const label = `${dev.replace(",", "/")} (${ts?.replace(",", "/")})`;
+        lastReport =
+          "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
+          `| \`dense-med.gguf\` | **${label}** | \`pp512\` | **420** |\n` +
+          `| \`dense-med.gguf\` | **${label}** | \`tg128\` | **30** |\n`;
+      }
+      return okExec("");
+    });
+    const readFile = async (p: string) => (p.endsWith(".md") ? lastReport : storage.get(p) ?? "{}");
+    const writeFile = async (p: string, c: string) => {
+      storage.set(p, c);
+    };
+
+    const initialScan = await scanModels({
+      modelsDir: "/virtual/models",
+      registryPath: "/virtual/registry.json",
+      deps: {
+        listDir: async () => ["dense-med.gguf"],
+        exists: async (p) => !p.endsWith("registry.json"),
+        readFile,
+        parseGguf: async () => meta,
+      },
+    });
+    expect(initialScan[0].device).toBe("HTP0,GPUOpenCL");
+    expect(initialScan[0].tensorSplit).toBe("75,25");
+
+    const qualified = await qualifyModel({
+      model: initialScan[0],
+      workspaceDir: "/virtual/ws",
+      exec,
+      readFile,
+      writeFile,
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+    });
+    expect(qualified.device).toBe("HTP0");
+    expect(qualified.tensorSplit).toBeUndefined();
+
+    const syncRes = await syncDiscoveredModelsToIni({
+      modelsDir: "/virtual/models",
+      iniPath: "/virtual/ini/hexagon-models.ini",
+      registryPath: "/virtual/registry.json",
+      localAppData: "",
+      deps: {
+        listDir: async () => ["dense-med.gguf"],
+        exists: async (p) =>
+          p === "/virtual/models" ||
+          p === "/virtual/models/dense-med.gguf" ||
+          p === "/virtual/ini/hexagon-models.ini" ||
+          storage.has(p),
+        readFile,
+        writeFile,
+        parseGguf: async () => meta,
+      },
+    });
+    expect(syncRes.iniUpdated).toBe(true);
+    expect(syncRes.updatedModels).toEqual(["dense-med"]);
+    const updatedIni = storage.get("/virtual/ini/hexagon-models.ini")!;
+    expect(updatedIni).toContain("device = HTP0");
+    expect(updatedIni).not.toContain("tensor-split =");
   });
 });

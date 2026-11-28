@@ -123,6 +123,7 @@ export function resolveBenchScript(options: {
 }
 
 let benchmarkInProgress = false;
+let benchmarkRunSeq = 0;
 
 /** Verifica se un benchmark e' attualmente in corso. */
 export function isBenchmarkActive(): boolean {
@@ -147,7 +148,7 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
       options.benchScript ??
       resolveBenchScript({ workspaceDir: options.workspaceDir, exists: options.exists });
     const reportPath =
-      options.reportPath ?? join(tmpdir(), `hexagon-bench-${Date.now()}.md`);
+      options.reportPath ?? join(tmpdir(), `hexagon-bench-${Date.now()}-${++benchmarkRunSeq}.md`);
     const args = [
       "-ExecutionPolicy",
       "Bypass",

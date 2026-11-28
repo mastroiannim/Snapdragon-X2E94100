@@ -3,14 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildCandidateProfiles,
   defaultRegistryPath,
   loadRegistry,
   matchesConfiguredProfile,
   qualifyModel,
   saveRegistry,
+  selectWinningCandidate,
   type QualificationProfile,
 } from "../src/qualify.js";
-import type { DiscoveredModel } from "../src/discovery.js";
+import type { DiscoveredModel, GgufMetadata } from "../src/discovery.js";
+import { isBenchmarkActive } from "../src/benchmark.js";
 import { okExec, recordingExec } from "./helpers.js";
 
 const BENCH_REPORT = `# Benchmark & PMIC Energy Report
@@ -420,5 +423,522 @@ describe("qualifyModel", () => {
     expect(result.status).toBe("certified");
     const modelsArg = calls[0].args[calls[0].args.indexOf("-Models") + 1] ?? "";
     expect(modelsArg.replace(/\\/g, "/")).toBe("org/repo/sub-model.gguf");
+  });
+
+  it("loadRegistry mantiene backward-compatibility con vecchi models-registry.json senza candidates", async () => {
+    const legacyJson = JSON.stringify({
+      "legacy-model": {
+        modelId: "legacy-model",
+        status: "certified",
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: "75,25",
+        contextWindow: 65536,
+        metrics: { prefillTokPerSec: 400, genTokPerSec: 30, device: "HTP0,GPUOpenCL", tensorSplit: "75,25" },
+        timestamp: "2026-11-20T00:00:00Z",
+      },
+    });
+    const reg = await loadRegistry("/virtual/legacy.json", {
+      readFile: async () => legacyJson,
+    });
+    expect(reg["legacy-model"].status).toBe("certified");
+    expect(reg["legacy-model"].candidates).toBeUndefined();
+    expect(reg["legacy-model"].tensorSplit).toBe("75,25");
+  });
+});
+
+describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
+  const baseMeta: GgufMetadata = {
+    architecture: "qwen2",
+    model_name: "Test",
+    context_length: 65536,
+    embedding_length: 4096,
+    block_count: 32,
+    head_count: 32,
+    head_count_kv: 8,
+    expert_count: 0,
+    expert_used_count: 0,
+    sliding_window: 0,
+    file_type: 2,
+    file_size_bytes: 5_000_000_000,
+    size_gb: 5.0,
+    quant_name: "Q4_0",
+    is_moe: false,
+  };
+
+  function makeDiscovered(id: string, meta?: Partial<GgufMetadata>, overrides?: Partial<DiscoveredModel>): DiscoveredModel {
+    const metadata = meta ? { ...baseMeta, ...meta } : undefined;
+    return {
+      id,
+      fileName: `${id}.gguf`,
+      filePath: `/virtual/models/${id}.gguf`,
+      sizeGb: metadata?.size_gb ?? 5.0,
+      status: "untested",
+      device: "HTP0",
+      contextWindow: 65536,
+      strategy: "test",
+      ...(metadata ? { metadata } : {}),
+      ...overrides,
+    };
+  }
+
+  it("rispetta invariante lfm2moe: solo HTP0 (sia <=13.5GB che >13.5GB)", () => {
+    const light = buildCandidateProfiles(
+      makeDiscovered("LFM2.5-24B", {
+        architecture: "lfm2moe",
+        is_moe: true,
+        expert_count: 64,
+        expert_used_count: 4,
+        size_gb: 12.6,
+      }),
+    );
+    expect(light).toHaveLength(1);
+    expect(light[0].device).toBe("HTP0");
+    expect(light[0].tensorSplit).toBeUndefined();
+
+    const heavy = buildCandidateProfiles(
+      makeDiscovered("LFM2.5-40B", {
+        architecture: "lfm2moe",
+        is_moe: true,
+        expert_count: 64,
+        expert_used_count: 4,
+        size_gb: 22.0,
+      }),
+    );
+    expect(heavy).toHaveLength(1);
+    expect(heavy[0].device).toBe("HTP0");
+  });
+
+  it("rispetta invariante IQ-Quants diversi da IQ4_NL: solo GPUOpenCL; IQ4_NL ammesso ibrido", () => {
+    const iq3 = buildCandidateProfiles(
+      makeDiscovered("Model-IQ3_M", {
+        file_type: 20,
+        quant_name: "IQ-Quants",
+        size_gb: 4.5,
+      }),
+    );
+    expect(iq3).toHaveLength(1);
+    expect(iq3[0].device).toBe("GPUOpenCL");
+    expect(iq3[0].tensorSplit).toBeUndefined();
+
+    const iq4nl = buildCandidateProfiles(
+      makeDiscovered("Model-IQ4_NL", {
+        file_type: 23,
+        quant_name: "IQ4_NL",
+        size_gb: 8.5,
+      }),
+    );
+    expect(iq4nl.length).toBeGreaterThan(1);
+    expect(iq4nl[0]).toMatchObject({ device: "HTP0,GPUOpenCL", tensorSplit: "75,25" });
+  });
+
+  it("rispetta invariante Dense K-Quants > 13.5 GB: solo HTP0", () => {
+    const kqGiant = buildCandidateProfiles(
+      makeDiscovered("Qwen-27B-Q4_K_M", {
+        file_type: 15,
+        quant_name: "K-Quants",
+        size_gb: 15.4,
+      }),
+    );
+    expect(kqGiant).toHaveLength(1);
+    expect(kqGiant[0].device).toBe("HTP0");
+  });
+
+  it("genera profilo euristico primo + 1-2 alternative coerenti per dense e MoE standard", () => {
+    const denseTiny = buildCandidateProfiles(makeDiscovered("Tiny-0.8B", { size_gb: 0.6 }));
+    expect(denseTiny).toHaveLength(2);
+    expect(denseTiny[0].device).toBe("HTP0");
+    expect(denseTiny[1]).toMatchObject({ device: "HTP0,GPUOpenCL", tensorSplit: "75,25" });
+
+    const denseMed = buildCandidateProfiles(makeDiscovered("Qwen-14B", { size_gb: 8.5 }));
+    expect(denseMed.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "HTP0,GPUOpenCL:75,25",
+      "HTP0",
+      "HTP0,GPUOpenCL:50,50",
+    ]);
+
+    const denseGiantQ4 = buildCandidateProfiles(makeDiscovered("Qwen-27B-Q4_0", { size_gb: 15.2 }));
+    expect(denseGiantQ4.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "HTP0,GPUOpenCL:50,50",
+      "HTP0,GPUOpenCL:75,25",
+      "HTP0",
+    ]);
+
+    const moeMed = buildCandidateProfiles(
+      makeDiscovered("Qwen-MoE-14B", {
+        architecture: "qwen2moe",
+        is_moe: true,
+        expert_count: 8,
+        expert_used_count: 2,
+        size_gb: 9.0,
+      }),
+    );
+    expect(moeMed.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "HTP0,GPUOpenCL:80,20",
+      "HTP0",
+      "HTP0,GPUOpenCL:50,50",
+    ]);
+
+    const moeGiant = buildCandidateProfiles(
+      makeDiscovered("Flint-K", {
+        architecture: "flint",
+        is_moe: true,
+        expert_count: 64,
+        expert_used_count: 6,
+        file_type: 15,
+        quant_name: "K-Quants",
+        size_gb: 23.3,
+      }),
+    );
+    expect(moeGiant.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "HTP0,GPUOpenCL:85,15",
+      "HTP0,GPUOpenCL:75,25",
+      "HTP0",
+    ]);
+
+    const noMeta = buildCandidateProfiles(
+      makeDiscovered("NoMeta-Model", undefined, {
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: "75,25",
+        sizeGb: 8.5,
+      }),
+    );
+    expect(noMeta).toHaveLength(3);
+    expect(noMeta[0]).toMatchObject({ device: "HTP0,GPUOpenCL", tensorSplit: "75,25" });
+
+    expect(
+      buildCandidateProfiles(
+        makeDiscovered("NoMeta-Lfm", undefined, { strategy: "lfm2moe", device: "HTP0" }),
+      ),
+    ).toHaveLength(1);
+    expect(
+      buildCandidateProfiles(
+        makeDiscovered("NoMeta-IQ", undefined, { device: "GPUOpenCL", tensorSplit: undefined }),
+      )[0].device,
+    ).toBe("GPUOpenCL");
+    expect(
+      buildCandidateProfiles(
+        makeDiscovered("NoMeta-GiantHTP", undefined, { device: "HTP0", sizeGb: 16.0 }),
+      ),
+    ).toHaveLength(1);
+  });
+});
+
+describe("qualifyModel — autoTune empirico sequenziale", () => {
+  const denseMediumMeta: GgufMetadata = {
+    architecture: "qwen2",
+    model_name: "Qwen 14B",
+    context_length: 65536,
+    embedding_length: 5120,
+    block_count: 48,
+    head_count: 40,
+    head_count_kv: 8,
+    expert_count: 0,
+    expert_used_count: 0,
+    sliding_window: 0,
+    file_type: 2,
+    file_size_bytes: 9_000_000_000,
+    size_gb: 8.5,
+    quant_name: "Q4_0",
+    is_moe: false,
+  };
+
+  const denseMediumModel: DiscoveredModel = {
+    id: "qwen-14b",
+    fileName: "qwen-14b.gguf",
+    filePath: "/virtual/models/qwen-14b.gguf",
+    sizeGb: 8.5,
+    status: "untested",
+    device: "HTP0,GPUOpenCL",
+    tensorSplit: "75,25",
+    contextWindow: 65536,
+    strategy: "Dense Medio 75/25",
+    metadata: denseMediumMeta,
+  };
+
+  function buildReportForCandidate(
+    device: string,
+    tensorSplit: string | undefined,
+    pp: number,
+    tg: number,
+  ): string {
+    const label =
+      device === "HTP0"
+        ? "HTP0 (100% NPU)"
+        : `${device.replace(",", "/")}${tensorSplit ? ` (${tensorSplit.replace(",", "/")})` : ""}`;
+    return `| Modello | Profilo | Test | Velocita' (t/s) | NPU (W) | GPU (W) | CPU (W) | RAM (W) | INFRA (W) | SoC Tot (W) | Sistema (W) |
+| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| \`qwen-14b.gguf\` | **${label}** | \`pp512\` | **${pp}** ± 1 | 14.0 | 2.0 | 2.0 | 1.5 | 1.0 | **20.5** | **26.0** |
+| \`qwen-14b.gguf\` | **${label}** | \`tg128\` | **${tg}** ± 1 | 13.5 | 2.0 | 2.0 | 1.5 | 1.0 | **20.0** | **25.5** |
+`;
+  }
+
+  it("esegue candidati in sequenza e seleziona il vincitore secondo objective (balanced/decode/prefill)", async () => {
+    const makeRunner = (objective: "balanced" | "decode" | "prefill") => {
+      const storage = new Map<string, string>();
+      const sequence: string[] = [];
+      let lastReport = "";
+
+      const exec = vi.fn(async (_cmd: string, args: string[]) => {
+        // Durante esecuzione di runBenchmark il lock e' attivo, mai chiamate parallele
+        expect(isBenchmarkActive()).toBe(true);
+        const dev = args[args.indexOf("-Device") + 1] ?? "";
+        const tsIdx = args.indexOf("-TensorSplit");
+        const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
+        sequence.push(ts ? `${dev}:${ts}` : dev);
+
+        if (dev === "HTP0,GPUOpenCL" && ts === "75,25") {
+          lastReport = buildReportForCandidate(dev, ts, 400, 32);
+        } else if (dev === "HTP0") {
+          lastReport = buildReportForCandidate(dev, ts, 900, 20);
+        } else {
+          lastReport = buildReportForCandidate(dev, ts, 550, 48);
+        }
+        return okExec("");
+      });
+
+      const readFile = vi.fn(async (p: string) => {
+        if (p.endsWith(".md")) return lastReport;
+        return storage.get(p) ?? "{}";
+      });
+      const writeFile = vi.fn(async (p: string, c: string) => {
+        storage.set(p, c);
+      });
+
+      return { exec, readFile, writeFile, storage, sequence };
+    };
+
+    // balanced: 50,50 (pp=550, tg=48 -> 0.5*1 + 0.5*(550/900) = 0.805) batte HTP0 (0.5*(20/48) + 0.5*1 = 0.708)
+    const runBal = makeRunner("balanced");
+    const bal = await qualifyModel({
+      model: denseMediumModel,
+      workspaceDir: "/virtual/ws",
+      exec: runBal.exec,
+      readFile: runBal.readFile,
+      writeFile: runBal.writeFile,
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+      objective: "balanced",
+    });
+    expect(runBal.sequence).toEqual(["HTP0,GPUOpenCL:75,25", "HTP0", "HTP0,GPUOpenCL:50,50"]);
+    expect(bal.status).toBe("certified");
+    expect(bal.device).toBe("HTP0,GPUOpenCL");
+    expect(bal.tensorSplit).toBe("50,50");
+    expect(bal.objective).toBe("balanced");
+    expect(bal.candidates).toHaveLength(3);
+    expect(bal.candidates?.every((c) => c.status === "passed")).toBe(true);
+
+    const savedReg = JSON.parse(runBal.storage.get("/virtual/registry.json")!);
+    expect(savedReg["qwen-14b"].tensorSplit).toBe("50,50");
+    expect(savedReg["qwen-14b"].candidates).toHaveLength(3);
+
+    // decode: 50,50 (48 t/s) vince
+    const runDec = makeRunner("decode");
+    const dec = await qualifyModel({
+      model: denseMediumModel,
+      workspaceDir: "/virtual/ws",
+      exec: runDec.exec,
+      readFile: runDec.readFile,
+      writeFile: runDec.writeFile,
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+      objective: "decode",
+    });
+    expect(dec.device).toBe("HTP0,GPUOpenCL");
+    expect(dec.tensorSplit).toBe("50,50");
+
+    // prefill: HTP0 (900 t/s) vince e NON conserva tensorSplit vecchio del modello
+    const runPre = makeRunner("prefill");
+    const pre = await qualifyModel({
+      model: denseMediumModel,
+      workspaceDir: "/virtual/ws",
+      exec: runPre.exec,
+      readFile: runPre.readFile,
+      writeFile: runPre.writeFile,
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+      objective: "prefill",
+    });
+    expect(pre.device).toBe("HTP0");
+    expect(pre.tensorSplit).toBeUndefined();
+  });
+
+  it("penalizza cpuFallback=true quando esiste un candidato con offload pieno", async () => {
+    let lastReport = "";
+    let lastTelemetry = "";
+    const exec = vi.fn(async (_cmd: string, args: string[]) => {
+      const dev = args[args.indexOf("-Device") + 1] ?? "";
+      const tsIdx = args.indexOf("-TensorSplit");
+      const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
+      if (dev === "HTP0,GPUOpenCL" && ts === "75,25") {
+        lastReport = buildReportForCandidate(dev, ts, 999, 80);
+        lastTelemetry = JSON.stringify({
+          results: [
+            {
+              model: "qwen-14b.gguf",
+              profile: "HTP0/GPUOpenCL (75/25)",
+              test: "tg128",
+              offload: {
+                layersOffloaded: 24,
+                layersTotal: 48,
+                offloadPercent: 50,
+                layersByDevice: { HTP0: 24, CPU: 24 },
+                modelBuffersMiB: {},
+                kvBuffersMiB: {},
+                computeBuffersMiB: {},
+                cpuFallback: true,
+              },
+            },
+          ],
+        });
+      } else {
+        lastReport = buildReportForCandidate(dev, ts, 500, 35);
+        lastTelemetry = JSON.stringify({
+          results: [
+            {
+              model: "qwen-14b.gguf",
+              profile: dev === "HTP0" ? "HTP0 (100% NPU)" : "HTP0/GPUOpenCL (50/50)",
+              test: "tg128",
+              offload: {
+                layersOffloaded: 48,
+                layersTotal: 48,
+                offloadPercent: 100,
+                layersByDevice: { HTP0: 48 },
+                modelBuffersMiB: {},
+                kvBuffersMiB: {},
+                computeBuffersMiB: {},
+                cpuFallback: false,
+              },
+            },
+          ],
+        });
+      }
+      return okExec("");
+    });
+
+    const res = await qualifyModel({
+      model: denseMediumModel,
+      workspaceDir: "/virtual/ws",
+      exec,
+      readFile: async (p) => (p.endsWith(".telemetry.json") ? lastTelemetry : p.endsWith(".md") ? lastReport : "{}"),
+      writeFile: async () => {},
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+      objective: "decode",
+    });
+    expect(res.status).toBe("certified");
+    expect(res.device).toBe("HTP0");
+    expect(res.metrics?.offload?.cpuFallback).toBe(false);
+
+    // Quando tutti i candidati hanno fallback CPU, vince offloadPercent piu' alto
+    const fallbackWinner = selectWinningCandidate([
+      {
+        index: 0,
+        candidate: { device: "HTP0", reason: "a" },
+        metrics: {
+          prefillTokPerSec: 400,
+          genTokPerSec: 30,
+          device: "HTP0",
+          offload: {
+            layersOffloaded: 20,
+            layersTotal: 40,
+            offloadPercent: 50,
+            layersByDevice: {},
+            modelBuffersMiB: {},
+            kvBuffersMiB: {},
+            computeBuffersMiB: {},
+            cpuFallback: true,
+          },
+        },
+      },
+      {
+        index: 1,
+        candidate: { device: "HTP0,GPUOpenCL", tensorSplit: "50,50", reason: "b" },
+        metrics: {
+          prefillTokPerSec: 300,
+          genTokPerSec: 25,
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "50,50",
+          offload: {
+            layersOffloaded: 36,
+            layersTotal: 40,
+            offloadPercent: 90,
+            layersByDevice: {},
+            modelBuffersMiB: {},
+            kvBuffersMiB: {},
+            computeBuffersMiB: {},
+            cpuFallback: true,
+          },
+        },
+      },
+    ]);
+    expect(fallbackWinner.candidate.device).toBe("HTP0,GPUOpenCL");
+    expect(() => selectWinningCandidate([])).toThrow(/Nessun candidato/);
+  });
+
+  it("fallback parziale: se 1 candidato crasha e 1 riesce certifica il vincitore; se falliscono tutti marca incompatible", async () => {
+    let lastReport = "";
+    const storage = new Map<string, string>();
+    const execPartial = vi.fn(async (_cmd: string, args: string[]) => {
+      const dev = args[args.indexOf("-Device") + 1] ?? "";
+      const tsIdx = args.indexOf("-TensorSplit");
+      const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
+      if (dev === "HTP0,GPUOpenCL" && ts === "75,25") {
+        return { code: 1, stdout: "", stderr: "Crash OpenCL 75/25" };
+      }
+      if (dev === "HTP0,GPUOpenCL" && ts === "50,50") {
+        return { code: 1, stdout: "", stderr: "Crash OpenCL 50/50" };
+      }
+      lastReport = buildReportForCandidate(dev, ts, 600, 28);
+      return okExec("");
+    });
+
+    const partialRes = await qualifyModel({
+      model: denseMediumModel,
+      workspaceDir: "/virtual/ws",
+      exec: execPartial,
+      readFile: async (p) => (p.endsWith(".md") ? lastReport : storage.get(p) ?? "{}"),
+      writeFile: async (p, c) => {
+        storage.set(p, c);
+      },
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+    });
+
+    expect(partialRes.status).toBe("certified");
+    expect(partialRes.device).toBe("HTP0");
+    expect(partialRes.tensorSplit).toBeUndefined();
+    expect(partialRes.candidates).toHaveLength(3);
+    expect(partialRes.candidates?.map((c) => c.status)).toEqual(["failed", "passed", "failed"]);
+    expect(partialRes.candidates?.[0].error).toContain("Crash OpenCL 75/25");
+
+    // Falliscono tutti -> incompatible
+    const execAllFail = vi.fn(async () => ({ code: 1, stdout: "", stderr: "OOM FastRPC" }));
+    const allFailRes = await qualifyModel({
+      model: denseMediumModel,
+      workspaceDir: "/virtual/ws",
+      exec: execAllFail,
+      readFile: async (p) => storage.get(p) ?? "{}",
+      writeFile: async (p, c) => {
+        storage.set(p, c);
+      },
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+    });
+    expect(allFailRes.status).toBe("incompatible");
+    expect(allFailRes.candidates).toHaveLength(3);
+    expect(allFailRes.candidates?.every((c) => c.status === "failed")).toBe(true);
+    expect(allFailRes.error).toContain("OOM FastRPC");
   });
 });

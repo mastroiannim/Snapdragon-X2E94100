@@ -545,6 +545,66 @@ describe("createHexagonTools", () => {
     expect(written.get("/virtual/registry/models-registry.json")).toContain("test-model");
   });
 
+  it("hexagon_qualify: supporta autoTune e objective selezionando il candidato vincitore", async () => {
+    const { deps, written } = makeDeps();
+    let lastReport = "";
+    const tools = createHexagonTools({
+      ...deps,
+      listDir: async () => ["dense-med.gguf"],
+      parseGguf: async () => ({
+        architecture: "qwen2",
+        model_name: "Dense Med",
+        context_length: 65536,
+        embedding_length: 5120,
+        block_count: 48,
+        head_count: 40,
+        head_count_kv: 8,
+        expert_count: 0,
+        expert_used_count: 0,
+        sliding_window: 0,
+        file_type: 2,
+        file_size_bytes: 9_000_000_000,
+        size_gb: 8.5,
+        quant_name: "Q4_0",
+        is_moe: false,
+      }),
+      exec: vi.fn(async (_cmd, args) => {
+        const dev = args[args.indexOf("-Device") + 1] ?? "";
+        const tsIdx = args.indexOf("-TensorSplit");
+        const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
+        if (dev === "HTP0") {
+          lastReport =
+            "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
+            "| `dense-med.gguf` | **HTP0 (100% NPU)** | `pp512` | **900** |\n" +
+            "| `dense-med.gguf` | **HTP0 (100% NPU)** | `tg128` | **24** |\n";
+        } else if (ts === "50,50") {
+          lastReport =
+            "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
+            "| `dense-med.gguf` | **HTP0/GPUOpenCL (50/50)** | `pp512` | **500** |\n" +
+            "| `dense-med.gguf` | **HTP0/GPUOpenCL (50/50)** | `tg128` | **51** |\n";
+        } else {
+          lastReport =
+            "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
+            "| `dense-med.gguf` | **HTP0/GPUOpenCL (75/25)** | `pp512` | **420** |\n" +
+            "| `dense-med.gguf` | **HTP0/GPUOpenCL (75/25)** | `tg128` | **35** |\n";
+        }
+        return okExec("");
+      }),
+      readFile: async (p) => (p.endsWith(".md") ? lastReport : written.get(p) ?? "{}"),
+    });
+
+    const raw = await tools.hexagon_qualify.execute(
+      { model: "dense-med", autoTune: true, objective: "decode" },
+      undefined as never,
+    );
+    const parsed = JSON.parse(raw);
+    expect(parsed.status).toBe("certified");
+    expect(parsed.device).toBe("HTP0,GPUOpenCL");
+    expect(parsed.tensorSplit).toBe("50,50");
+    expect(parsed.objective).toBe("decode");
+    expect(parsed.candidates).toHaveLength(3);
+  });
+
   it("hexagon_setup: allinea config workspace e globale in memoria senza toccare disco", async () => {
     const { deps, written } = makeDeps();
     const tools = createHexagonTools(deps);

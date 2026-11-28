@@ -14,6 +14,14 @@ import { generateModelsIni } from "./discovery.js";
 import { waitForHealth, type HealthResult } from "./health.js";
 import { nodeListDir, nodeSpawn, nodeWriteFile } from "./os.js";
 import type { ModelsRegistry } from "./qualify.js";
+import {
+  DEFAULT_RUNTIME_TUNING,
+  resolveRuntimeTuningConfig,
+  type KvCacheType,
+  type LoadMode,
+  type ResolvedRuntimeTuningConfig,
+  type RuntimeTuningConfig,
+} from "./tuning.js";
 import type {
   ExecFn,
   ExistsFn,
@@ -28,6 +36,14 @@ import type {
   SpawnFn,
   WriteFileFn,
 } from "./types.js";
+
+export type {
+  KvCacheType,
+  LoadMode,
+  ResolvedRuntimeTuningConfig,
+  RuntimeTuningConfig,
+};
+export { DEFAULT_RUNTIME_TUNING, resolveRuntimeTuningConfig };
 
 export const BUNDLED_ASSETS_DIR = fileURLToPath(new URL("../assets", import.meta.url));
 export const BUNDLED_INI_PATH = join(BUNDLED_ASSETS_DIR, "hexagon-models.ini");
@@ -175,13 +191,24 @@ export function buildRouterArgs(options: RouterArgsOptions): string[] {
 
 /**
  * Argomenti per un singolo modello (mode Direct): ctx-size e device dalla
- * sezione INI, default globali [*] per batching/threads/flash-attn.
+ * sezione INI, default globali [*] per batching/threads/flash-attn e
+ * override opzionali da `RuntimeTuningConfig` / variabili d'ambiente `HEXAGON_*`.
  */
 export function buildDirectArgs(
   model: ModelConfig,
   globals: Record<string, string> = {},
-  options: { port?: number; host?: string } = {},
+  options: {
+    port?: number;
+    host?: string;
+    tuning?: RuntimeTuningConfig;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): string[] {
+  const resolved = resolveRuntimeTuningConfig(
+    options.tuning,
+    options.env ?? process.env,
+    globals,
+  );
   const args = [
     "--host",
     options.host ?? ROUTER_HOST,
@@ -192,7 +219,7 @@ export function buildDirectArgs(
     "-np",
     "1",
     "-lm",
-    globals["load-mode"] ?? "mlock",
+    resolved.loadMode,
     "-lv",
     "3",
     "-ngl",
@@ -201,13 +228,13 @@ export function buildDirectArgs(
     String(model.ctxSize ?? 65_536),
     "--context-shift",
     "-b",
-    globals["batch-size"] ?? "4096",
+    String(resolved.batchSize),
     "-ub",
-    globals["ubatch-size"] ?? "512",
+    String(resolved.ubatchSize),
     "-tb",
-    globals["threads-batch"] ?? "12",
+    String(resolved.threadsBatch),
     "-t",
-    globals["threads"] ?? "12",
+    String(resolved.threads),
     "-fit",
     globals["fit"] ?? "off",
     "-dev",
@@ -215,6 +242,8 @@ export function buildDirectArgs(
     "-fa",
     globals["flash-attn"] ?? "on",
   ];
+  if (resolved.cacheTypeK) args.push("-ctk", resolved.cacheTypeK);
+  if (resolved.cacheTypeV) args.push("-ctv", resolved.cacheTypeV);
   if (model.tensorSplit) args.push("-ts", model.tensorSplit);
   if (model.mmproj) args.push("--mmproj", model.mmproj);
   args.push("-m", model.model, "--alias", model.name);
@@ -240,12 +269,14 @@ export function serverEnv(
   runtimeDir: string,
   base: NodeJS.ProcessEnv = process.env,
   logFile?: string,
+  tuning?: RuntimeTuningConfig,
 ): NodeJS.ProcessEnv {
+  const resolved = resolveRuntimeTuningConfig(tuning, base);
   return {
     ...base,
     ADSP_LIBRARY_PATH: runtimeDir,
-    GGML_HEXAGON_OPBATCH: "512",
-    GGML_HEXAGON_VTCM_SIZE: "8M",
+    GGML_HEXAGON_OPBATCH: String(resolved.htpOpBatch),
+    GGML_HEXAGON_VTCM_SIZE: resolved.htpVtcmSize,
     ...(logFile ? { LLAMA_ARG_LOG_FILE: logFile } : {}),
   };
 }
@@ -290,6 +321,7 @@ export interface EnsureServerOptions {
   modelsMax?: number;
   logFile?: string;
   mkdir?: MkdirFn;
+  tuning?: RuntimeTuningConfig;
 }
 
 export interface EnsureServerResult {
@@ -390,7 +422,7 @@ export async function ensureServer(
   }
   const child = options.spawn(options.serverExe, args, {
     cwd: options.runtimeDir,
-    env: serverEnv(options.runtimeDir, process.env, options.logFile),
+    env: serverEnv(options.runtimeDir, process.env, options.logFile, options.tuning),
     detached: true,
   });
   return {
@@ -907,6 +939,7 @@ export interface EnsureIniOptions {
   skipInspection?: boolean;
   registryPath?: string;
   registry?: ModelsRegistry;
+  tuning?: RuntimeTuningConfig;
 }
 
 export interface EnsureIniResult {
@@ -949,6 +982,7 @@ export async function ensureModelsIni(
     skipInspection: options.skipInspection,
     registryPath: options.registryPath,
     registry: options.registry,
+    tuning: options.tuning,
   });
 
   const targetDir = dirname(options.iniPath);

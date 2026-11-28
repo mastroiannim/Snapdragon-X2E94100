@@ -20,6 +20,7 @@ import {
   reloadServerIfStale,
   resolveIniPath,
   restartServer,
+  resolveRuntimeTuningConfig,
   ROUTER_HOST,
   ROUTER_PORT,
   serverEnv,
@@ -144,10 +145,71 @@ describe("buildDirectArgs", () => {
     expect(args[args.indexOf("-lm") + 1]).toBe("mlock");
     expect(args[args.indexOf("-t") + 1]).toBe("12");
     expect(args[args.indexOf("--port") + 1]).toBe("18803");
+    expect(args).not.toContain("-ctk");
+    expect(args).not.toContain("-ctv");
+  });
+
+  it("buildDirectArgs supporta loadMode mmap, cacheTypeK/V q8_0/q4_0 e thread/batch override", () => {
+    const args = buildDirectArgs(
+      { name: "m", model: "m.gguf", device: "HTP0", flags: {} },
+      { "load-mode": "mlock", threads: "12" },
+      {
+        tuning: {
+          loadMode: "mmap",
+          threads: 8,
+          threadsBatch: 6,
+          batchSize: 2048,
+          ubatchSize: 256,
+          cacheTypeK: "q8_0",
+          cacheTypeV: "q4_0",
+        },
+      },
+    );
+    expect(args[args.indexOf("-lm") + 1]).toBe("mmap");
+    expect(args[args.indexOf("-t") + 1]).toBe("8");
+    expect(args[args.indexOf("-tb") + 1]).toBe("6");
+    expect(args[args.indexOf("-b") + 1]).toBe("2048");
+    expect(args[args.indexOf("-ub") + 1]).toBe("256");
+    expect(args[args.indexOf("-ctk") + 1]).toBe("q8_0");
+    expect(args[args.indexOf("-ctv") + 1]).toBe("q4_0");
+
+    const envArgs = buildDirectArgs(
+      { name: "m", model: "m.gguf", device: "HTP0", flags: {} },
+      { "threads-batch": "8", "batch-size": "2048", "ubatch-size": "256", "cache-type-k": "q8_0", "cache-type-v": "q4_0" },
+      {
+        env: {
+          HEXAGON_LOAD_MODE: "mmap",
+          HEXAGON_KV_CACHE_TYPE: "q8_0",
+          HEXAGON_KV_CACHE_TYPE_K: "f16",
+          HEXAGON_KV_CACHE_TYPE_V: "q4_0",
+          HEXAGON_THREADS: "10",
+          HEXAGON_THREADS_BATCH: "8",
+          HEXAGON_BATCH_SIZE: "1024",
+          HEXAGON_UBATCH_SIZE: "128",
+        },
+      },
+    );
+    expect(envArgs[envArgs.indexOf("-lm") + 1]).toBe("mmap");
+    expect(envArgs[envArgs.indexOf("-t") + 1]).toBe("10");
+    expect(envArgs[envArgs.indexOf("-tb") + 1]).toBe("8");
+    expect(envArgs[envArgs.indexOf("-b") + 1]).toBe("1024");
+    expect(envArgs[envArgs.indexOf("-ub") + 1]).toBe("128");
+    expect(envArgs[envArgs.indexOf("-ctk") + 1]).toBe("f16");
+    expect(envArgs[envArgs.indexOf("-ctv") + 1]).toBe("q4_0");
+
+    const fromIniArgs = buildDirectArgs(
+      { name: "m", model: "m.gguf", device: "HTP0", flags: {} },
+      { "load-mode": "mmap", "cache-type-k": "q8_0", "cache-type-v": "q8_0", "ubatch-size": "256" },
+      { env: {} },
+    );
+    expect(fromIniArgs[fromIniArgs.indexOf("-lm") + 1]).toBe("mmap");
+    expect(fromIniArgs[fromIniArgs.indexOf("-ub") + 1]).toBe("256");
+    expect(fromIniArgs[fromIniArgs.indexOf("-ctk") + 1]).toBe("q8_0");
+    expect(fromIniArgs[fromIniArgs.indexOf("-ctv") + 1]).toBe("q8_0");
   });
 });
 
-describe("serverEnv", () => {
+describe("serverEnv e resolveRuntimeTuningConfig", () => {
   it("ADSP_LIBRARY_PATH punta tassativamente alla directory runtime", () => {
     const env = serverEnv("C:/bin", { PATH: "C:/windows", TEMP: "C:/tmp" });
     expect(env.ADSP_LIBRARY_PATH).toBe("C:/bin");
@@ -160,6 +222,54 @@ describe("serverEnv", () => {
   it("sovrascrive un ADSP_LIBRARY_PATH esistente", () => {
     const env = serverEnv("C:/bin", { ADSP_LIBRARY_PATH: "C:/vecchio" });
     expect(env.ADSP_LIBRARY_PATH).toBe("C:/bin");
+  });
+
+  it("supporta htpOpBatch e htpVtcmSize via env HEXAGON_OPBATCH/HEXAGON_VTCM_SIZE e opzione tuning", () => {
+    const fromEnv = serverEnv("C:/bin", {
+      HEXAGON_OPBATCH: "1024",
+      HEXAGON_VTCM_SIZE: "16m",
+    });
+    expect(fromEnv.GGML_HEXAGON_OPBATCH).toBe("1024");
+    expect(fromEnv.GGML_HEXAGON_VTCM_SIZE).toBe("16M");
+
+    const fromOpt = serverEnv(
+      "C:/bin",
+      { HEXAGON_OPBATCH: "1024", HEXAGON_VTCM_SIZE: "16M" },
+      undefined,
+      { htpOpBatch: 256, htpVtcmSize: "4M" },
+    );
+    expect(fromOpt.GGML_HEXAGON_OPBATCH).toBe("256");
+    expect(fromOpt.GGML_HEXAGON_VTCM_SIZE).toBe("4M");
+  });
+
+  it("valida i valori ammessi in resolveRuntimeTuningConfig", () => {
+    expect(() =>
+      resolveRuntimeTuningConfig({ loadMode: "invalid" as never }),
+    ).toThrow(/loadMode/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_LOAD_MODE: "pin" }),
+    ).toThrow(/HEXAGON_LOAD_MODE/);
+    expect(() =>
+      resolveRuntimeTuningConfig({ threads: 0 }),
+    ).toThrow(/threads/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_THREADS: "abc" }),
+    ).toThrow(/HEXAGON_THREADS/);
+    expect(() =>
+      resolveRuntimeTuningConfig({ cacheTypeK: "bf16" as never }),
+    ).toThrow(/cacheTypeK/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_KV_CACHE_TYPE: "fp8" }),
+    ).toThrow(/HEXAGON_KV_CACHE_TYPE/);
+    expect(() =>
+      resolveRuntimeTuningConfig({ htpOpBatch: -1 }),
+    ).toThrow(/htpOpBatch/);
+    expect(() =>
+      resolveRuntimeTuningConfig({ htpVtcmSize: "0M" }),
+    ).toThrow(/htpVtcmSize/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_VTCM_SIZE: "bad" }),
+    ).toThrow(/HEXAGON_VTCM_SIZE/);
   });
 });
 

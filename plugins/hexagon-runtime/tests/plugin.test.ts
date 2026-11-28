@@ -5,6 +5,7 @@ import pluginInit, {
   bootstrapRuntime,
   createHexagonHooks,
   plugin,
+  resolveReasoningEffort,
 } from "../src/index.js";
 import { defaultPaths } from "../src/process.js";
 import type { WatchdogOptions } from "../src/watchdog.js";
@@ -40,11 +41,15 @@ function fakePluginInput(overrides: Partial<PluginInput> = {}): PluginInput {
   };
 }
 
-function chatIO(providerID: string) {
+function chatIO(providerID: string, overrides?: { agent?: string; modelID?: string; id?: string; reasoningEffort?: unknown }) {
   const input = {
     sessionID: "s1",
-    agent: "build",
-    model: { providerID, modelID: "Ornith-1.5-9B-Q4_0" },
+    agent: overrides?.agent ?? "build",
+    model: {
+      providerID,
+      ...(overrides?.id ? { id: overrides.id } : {}),
+      modelID: overrides?.modelID ?? "Ornith-1.5-9B-Q4_0",
+    },
     provider: { source: "config", info: {}, options: {} },
     message: {},
   } as unknown as ChatParamsInput;
@@ -52,7 +57,10 @@ function chatIO(providerID: string) {
     temperature: 0.7,
     topP: 1,
     topK: 0,
-    options: {},
+    options:
+      overrides?.reasoningEffort !== undefined
+        ? { reasoning_effort: overrides.reasoningEffort }
+        : {},
   };
   return { input, output };
 }
@@ -99,6 +107,130 @@ describe("hook chat.params", () => {
     const { input, output } = chatIO("openai");
     await hooks["chat.params"]!(input, output);
     expect(output.options).toEqual({});
+  });
+
+  it("reasoningEffort preserve: non tocca output.options.reasoning_effort", async () => {
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      reasoningEffort: "preserve",
+    });
+
+    const ioUnset = chatIO("hexagon");
+    await hooks["chat.params"]!(ioUnset.input, ioUnset.output);
+    expect("reasoning_effort" in ioUnset.output.options).toBe(false);
+
+    const ioPreset = chatIO("hexagon", { reasoningEffort: "high" });
+    await hooks["chat.params"]!(ioPreset.input, ioPreset.output);
+    expect(ioPreset.output.options.reasoning_effort).toBe("high");
+  });
+
+  it("reasoningEffort supporta override scalare, per agente e per modello", async () => {
+    const hooksScalar = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      reasoningEffort: "medium",
+    });
+    const scalarIo = chatIO("hexagon");
+    await hooksScalar["chat.params"]!(scalarIo.input, scalarIo.output);
+    expect(scalarIo.output.options.reasoning_effort).toBe("medium");
+
+    const hooksPolicy = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      reasoningEffort: {
+        default: "none",
+        agents: { plan: "high", debug: "low" },
+        models: { "Qwen3.8-27B-Q4_0": "medium" },
+      },
+    });
+
+    const planIo = chatIO("hexagon", { agent: "plan" });
+    await hooksPolicy["chat.params"]!(planIo.input, planIo.output);
+    expect(planIo.output.options.reasoning_effort).toBe("high");
+
+    const debugIo = chatIO("hexagon", { agent: "debug" });
+    await hooksPolicy["chat.params"]!(debugIo.input, debugIo.output);
+    expect(debugIo.output.options.reasoning_effort).toBe("low");
+
+    const modelIo = chatIO("hexagon", { agent: "code", id: "Qwen3.8-27B-Q4_0" });
+    await hooksPolicy["chat.params"]!(modelIo.input, modelIo.output);
+    expect(modelIo.output.options.reasoning_effort).toBe("medium");
+
+    const defaultIo = chatIO("hexagon", { agent: "code", modelID: "Ornith-1.5-9B-Q4_0" });
+    await hooksPolicy["chat.params"]!(defaultIo.input, defaultIo.output);
+    expect(defaultIo.output.options.reasoning_effort).toBe("none");
+  });
+
+  it("HEXAGON_REASONING_EFFORT* env e validazione errori", async () => {
+    const saved = process.env.HEXAGON_REASONING_EFFORT;
+    const savedAgents = process.env.HEXAGON_REASONING_EFFORT_AGENTS;
+    const savedModels = process.env.HEXAGON_REASONING_EFFORT_MODELS;
+    process.env.HEXAGON_REASONING_EFFORT = "preserve";
+    try {
+      const hooks = createHexagonHooks({ workspaceDir: "/virtual/repo" });
+      const io = chatIO("hexagon", { reasoningEffort: "low" });
+      await hooks["chat.params"]!(io.input, io.output);
+      expect(io.output.options.reasoning_effort).toBe("low");
+
+      process.env.HEXAGON_REASONING_EFFORT = '{"default":"none","agents":{"plan":"medium"}}';
+      process.env.HEXAGON_REASONING_EFFORT_MODELS = "Qwen3.8-27B-Q4_0=high";
+      const ioPlan = chatIO("hexagon", { agent: "plan" });
+      await hooks["chat.params"]!(ioPlan.input, ioPlan.output);
+      expect(ioPlan.output.options.reasoning_effort).toBe("medium");
+
+      const ioModel = chatIO("hexagon", { agent: "code", id: "Qwen3.8-27B-Q4_0" });
+      await hooks["chat.params"]!(ioModel.input, ioModel.output);
+      expect(ioModel.output.options.reasoning_effort).toBe("high");
+    } finally {
+      if (saved === undefined) delete process.env.HEXAGON_REASONING_EFFORT;
+      else process.env.HEXAGON_REASONING_EFFORT = saved;
+      if (savedAgents === undefined) delete process.env.HEXAGON_REASONING_EFFORT_AGENTS;
+      else process.env.HEXAGON_REASONING_EFFORT_AGENTS = savedAgents;
+      if (savedModels === undefined) delete process.env.HEXAGON_REASONING_EFFORT_MODELS;
+      else process.env.HEXAGON_REASONING_EFFORT_MODELS = savedModels;
+    }
+
+    expect(() =>
+      createHexagonHooks({
+        workspaceDir: "/virtual/repo",
+        reasoningEffort: "invalid" as never,
+      }),
+    ).toThrow(/reasoning_effort/);
+
+    expect(
+      resolveReasoningEffort({
+        env: {
+          HEXAGON_REASONING_EFFORT_AGENTS: "plan=medium;debug=low",
+          HEXAGON_REASONING_EFFORT_MODELS: '{"Ornith":"none"}',
+        },
+        agent: "debug",
+      }),
+    ).toBe("low");
+    expect(() =>
+      resolveReasoningEffort({ env: { HEXAGON_REASONING_EFFORT_AGENTS: "broken" } }),
+    ).toThrow(/chiave=valore/);
+    expect(() =>
+      resolveReasoningEffort({ policy: "{bad-json" as never }),
+    ).toThrow(/JSON non valido/);
+    expect(() =>
+      resolveReasoningEffort({ policy: 42 as never }),
+    ).toThrow(/Policy opzione reasoningEffort non valida/);
+    expect(() =>
+      resolveReasoningEffort({ env: { HEXAGON_REASONING_EFFORT_AGENTS: "{bad" } }),
+    ).toThrow(/JSON non valido/);
+    expect(() =>
+      resolveReasoningEffort({ policy: { agents: ["bad"] as never } }),
+    ).toThrow(/atteso oggetto/);
+    expect(
+      resolveReasoningEffort({
+        policy: { models: { "Ornith-1.5-9B-Q4_0": "medium" } },
+        modelId: "hexagon/Ornith-1.5-9B-Q4_0",
+      }),
+    ).toBe("medium");
+    expect(
+      resolveReasoningEffort({
+        providerOptions: { reasoningEffort: "low" },
+        env: { HEXAGON_REASONING_EFFORT: "  " },
+      }),
+    ).toBe("low");
   });
 });
 

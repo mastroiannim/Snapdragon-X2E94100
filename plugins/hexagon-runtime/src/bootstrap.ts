@@ -34,6 +34,7 @@ import {
   type RuntimePaths,
   type SyncOutcome,
 } from "./sync.js";
+import type { RuntimeTuningConfig } from "./tuning.js";
 import type {
   ExecFn,
   ExistsFn,
@@ -77,6 +78,7 @@ export interface BootstrapCycleOptions {
   port?: number;
   backend?: RuntimeBackend | RuntimeBackendKind;
   binPath?: string;
+  tuning?: RuntimeTuningConfig;
   forceSync?: boolean;
   ignoreIniErrors?: boolean;
   ignoreCatalogErrors?: boolean;
@@ -145,6 +147,7 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     serverExe: options.serverExe,
     host: resolved.host,
     port: resolved.port,
+    tuning: options.tuning,
     deps: {
       exec: deps.exec,
       fetch: deps.fetch,
@@ -255,6 +258,7 @@ export async function runBootstrapCycle(
         host,
         port,
         logFile: options.logFile ?? defaultServerLogPath(),
+        tuning: options.tuning,
       }).catch(() => {});
     }
     throw err;
@@ -276,6 +280,7 @@ export async function runBootstrapCycle(
       mkdir: deps.mkdir,
       parseGguf: deps.parseGguf,
       registryPath: options.registryPath,
+      tuning: options.tuning,
     });
     ini = options.ignoreIniErrors
       ? await iniPromise.catch(() => ({ generated: false, modelCount: 0 }))
@@ -292,6 +297,7 @@ export async function runBootstrapCycle(
         port,
         backend: configuredBackend,
         binPath: configuredBinPath,
+        tuning: options.tuning,
         deps: {
           listDir: deps.listDir,
           exists: deps.exists,
@@ -315,6 +321,7 @@ export async function runBootstrapCycle(
     iniPath: options.iniPath,
     logFile: options.logFile,
     ignoreServerErrors: options.ignoreServerErrors,
+    tuning: options.tuning,
   });
 
   if (!backend.supportsLocalIniCatalog && deps.writeFile) {
