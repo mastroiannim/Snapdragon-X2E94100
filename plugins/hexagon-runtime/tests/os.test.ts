@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", () => ({
@@ -122,6 +123,21 @@ describe("nodeSpawn", () => {
     nodeSpawn("x", [], { detached: false });
     const options = spawnMock.mock.calls[0][2] as Record<string, unknown>;
     expect(options.detached).toBe(false);
+  });
+
+  it("gestisce evento error asincrono (es. ENOENT) senza uncaughtException", () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: undefined,
+      unref: vi.fn(),
+    });
+    spawnMock.mockReturnValue(child as never);
+    const result = nodeSpawn("C:/missing/llama-server.exe", []);
+    expect(result.pid).toBeUndefined();
+    expect(child.listenerCount("error")).toBe(1);
+    expect(() =>
+      child.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })),
+    ).not.toThrow();
+    expect(child.unref).toHaveBeenCalled();
   });
 });
 

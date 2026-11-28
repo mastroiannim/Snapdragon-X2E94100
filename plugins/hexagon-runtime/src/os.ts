@@ -55,6 +55,10 @@ export const nodeSpawn: SpawnFn = (command, args, options = {}) => {
     stdio: "ignore",
     windowsHide: true,
   });
+  // Evita uncaughtException asincrona su fallimenti detached (es. ENOENT/EACCES)
+  if (typeof child.on === "function") {
+    child.on("error", () => {});
+  }
   child.unref();
   return { pid: child.pid };
 };

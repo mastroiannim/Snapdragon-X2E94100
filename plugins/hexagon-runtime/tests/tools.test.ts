@@ -649,15 +649,20 @@ describe("createHexagonTools", () => {
     );
     expect(minParsed.health).toBeUndefined();
     expect(minParsed.catalog.iniUpdated).toBe(false);
+    expect(minParsed.catalog.routerReloaded).toBe(false);
 
-    // Senza spawn ma con writeFile/listDir/exists
+    // Senza spawn ma con writeFile/listDir/exists e router offline (nessuno spawn reale)
     const toolsNoSpawn = createHexagonTools({
       ...deps,
+      fetch: async () => {
+        throw new Error("down");
+      },
       spawn: undefined,
     });
     const noSpawnParsed = JSON.parse(
       await toolsNoSpawn.hexagon_sync.execute({}, undefined as never),
     );
+    expect(noSpawnParsed.health).toBeUndefined();
     expect(noSpawnParsed.catalog.routerReloaded).toBe(false);
 
     // sync.updated=false ma routerReloaded=true quando il router era spento

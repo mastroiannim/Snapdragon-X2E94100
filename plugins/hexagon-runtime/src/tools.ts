@@ -106,7 +106,9 @@ export interface HexagonToolDeps {
 
 /** Definizioni tool Kilo (zod) con output JSON stabile. */
 export function createHexagonTools(deps: HexagonToolDeps) {
-  const resolveToolContext = async (): Promise<{
+  const resolveToolContext = async (
+    options: { defaultSpawn?: boolean } = {},
+  ): Promise<{
     backend: RuntimeBackend;
     host: string;
     port: number;
@@ -118,7 +120,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
   }> => {
     const paths = defaultPaths(deps.workspaceDir);
     const exists = deps.exists ?? nodeExists;
-    const spawn = deps.spawn ?? nodeSpawn;
+    const spawn = options.defaultSpawn ? (deps.spawn ?? nodeSpawn) : deps.spawn;
     const resolved = await resolveBackendConfig({
       backend: typeof deps.backend === "string" ? deps.backend : undefined,
       binPath: deps.binPath,
@@ -291,7 +293,9 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         "ricaricando hexagon-models.ini e verificando /health al termine.",
       args: {},
       async execute() {
-        const { backend, host, port, orchestrator, llamaSwapExe } = await resolveToolContext();
+        const { backend, host, port, orchestrator, llamaSwapExe } = await resolveToolContext({
+          defaultSpawn: true,
+        });
         const paths = defaultPaths(deps.workspaceDir);
         const res = await backend.restart({
           host,
