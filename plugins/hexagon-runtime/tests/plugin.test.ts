@@ -12,6 +12,7 @@ import type { ModelWatcherOptions } from "../src/watcher.js";
 import type { SpawnFn } from "../src/types.js";
 import {
   ALL_RUNTIME_FILES,
+  fakeResponse,
   GENIEX_VERSION_OUTPUT,
   LLAMA_VERSION_OUTPUT,
   okExec,
@@ -104,7 +105,12 @@ describe("hook chat.params", () => {
 describe("hook event / session.created", () => {
   it("avvia il bootstrap alla creazione sessione", async () => {
     const bootstrap = vi.fn(async () => undefined);
-    const hooks = createHexagonHooks({ workspaceDir: "/virtual/repo", bootstrap });
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      bootstrap,
+      disableModelWatcher: true,
+      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+    });
     await hooks.event!({
       event: { type: "session.created" } as EventInput,
     });
@@ -176,29 +182,155 @@ describe("hook event / session.created", () => {
     });
   });
 
-  it("session.created: nessun benchmark/model-watcher automatico avviato all'avvio senza espresso consenso", async () => {
-    const watcherFactory = vi.fn();
-    const hooks = createHexagonHooks({
-      workspaceDir: "/virtual/repo",
-      bootstrap: async () => undefined,
-      startModelWatcherFn: watcherFactory,
-      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
-    });
-    await hooks.event!({
-      event: { type: "session.created" } as EventInput,
-    });
-    await new Promise((r) => setTimeout(r, 10));
-    expect(watcherFactory).not.toHaveBeenCalled();
+  it("session.created (default): avvia il model watcher con enableAutoBenchmark: false e nessun benchmark", async () => {
+    const saved = process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+    delete process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+    try {
+      let capturedOpts: ModelWatcherOptions | undefined;
+      const stopWatcher = vi.fn();
+      const watcherFactory = vi.fn((opts: ModelWatcherOptions) => {
+        capturedOpts = opts;
+        return {
+          checkNow: vi.fn(async () => []),
+          stop: stopWatcher,
+        };
+      });
+      const hooks = createHexagonHooks({
+        workspaceDir: "/virtual/repo",
+        bootstrap: async () => undefined,
+        startModelWatcherFn: watcherFactory,
+        startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+      });
+      await hooks.event!({
+        event: { type: "session.created" } as EventInput,
+      });
+      await vi.waitFor(() => expect(watcherFactory).toHaveBeenCalledTimes(1));
+      expect(capturedOpts?.enableAutoBenchmark).toBe(false);
+      await hooks.event!({
+        event: { type: "server.instance.disposed" } as EventInput,
+      });
+      expect(stopWatcher).toHaveBeenCalledTimes(1);
+    } finally {
+      if (saved === undefined) delete process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+      else process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = saved;
+    }
   });
 
-  it("session.created con enableAutoBenchmark: avvia il model watcher e logga callback", async () => {
+  it("session.created (default): watcher reale sincronizza INI e reload router senza mai lanciare benchmark", async () => {
+    const saved = process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+    delete process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const paths = defaultPaths("/virtual/repo");
+    const iniPath = "/virtual/repo/hexagon-models.ini";
+    const modelsDir = "/virtual/models";
+    const registryPath = "/virtual/registry.json";
+    const storage = new Map<string, string>([
+      [iniPath, "[*]\nthreads = 12\n"],
+    ]);
+    let spawnedOnce = false;
+
+    const { fn: exec, calls: execCalls } = recordingExec((call) => {
+      if (call.args.some((a) => a.includes("inspect-gguf.ps1"))) {
+        return okExec(
+          JSON.stringify({
+            architecture: "qwen35",
+            model_name: "Untested Model",
+            context_length: 32768,
+            embedding_length: 4096,
+            block_count: 32,
+            head_count: 16,
+            head_count_kv: 4,
+            expert_count: 0,
+            expert_used_count: 0,
+            sliding_window: 0,
+            file_type: 2,
+            file_size_bytes: 4_000_000_000,
+            size_gb: 3.72,
+            quant_name: "Q4_0",
+            is_moe: false,
+          }),
+        );
+      }
+      return okExec("");
+    });
+    const { fn: fetch } = recordingFetch((call) => {
+      if (!spawnedOnce) throw new Error("ECONNREFUSED");
+      return routerResponse(call.url);
+    });
+    const { fn: spawnBase, calls: spawnCalls } = recordingSpawn(8181);
+    const spawn: SpawnFn = (command, args, opts) => {
+      spawnedOnce = true;
+      return spawnBase(command, args, opts);
+    };
+
+    const hooks = createHexagonHooks({
+      workspaceDir: paths.workspaceDir,
+      modelsDir,
+      iniPath,
+      registryPath,
+      configDir: "/virtual/config",
+      mkdir: async () => {},
+      bootstrap: async () => undefined,
+      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+      deps: {
+        exec,
+        fetch,
+        spawn,
+        listDir: async () => ["untested-model.gguf"],
+        exists: async (p) =>
+          p === modelsDir || p === iniPath || storage.has(p),
+        readFile: async (p) => storage.get(p) ?? "",
+        writeFile: async (p, content) => {
+          storage.set(p, content);
+        },
+        sleep: async () => {},
+        now: () => 0,
+      },
+    });
+
+    try {
+      await hooks.event!({
+        event: { type: "session.created" } as EventInput,
+      });
+      await vi.waitFor(() =>
+        expect(storage.get(iniPath)).toContain("[untested-model]"),
+      );
+      await vi.waitFor(() => expect(spawnCalls).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining("Benchmark automatico ignorato"),
+        ),
+      );
+      expect(
+        execCalls.some((c) =>
+          c.args.some((a) => a.includes("benchmark-hexagon")),
+        ),
+      ).toBe(false);
+      expect(storage.has(registryPath)).toBe(false);
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Rilevati e configurati 1 nuovi modelli: untested-model"),
+      );
+    } finally {
+      await hooks.event!({
+        event: { type: "server.instance.disposed" } as EventInput,
+      });
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      if (saved === undefined) delete process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+      else process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = saved;
+    }
+  });
+
+  it("session.created con enableAutoBenchmark: avvia il model watcher con true e logga callback", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     let capturedOpts: ModelWatcherOptions | undefined;
+    const stopWatcher = vi.fn();
     const watcherFactory = vi.fn((opts: ModelWatcherOptions) => {
       capturedOpts = opts;
       return {
         checkNow: vi.fn(async () => []),
-        stop: vi.fn(),
+        stop: stopWatcher,
       };
     });
     const hooks = createHexagonHooks({
@@ -212,57 +344,72 @@ describe("hook event / session.created", () => {
       event: { type: "session.created" } as EventInput,
     });
     await vi.waitFor(() => expect(watcherFactory).toHaveBeenCalledTimes(1));
+    expect(capturedOpts?.enableAutoBenchmark).toBe(true);
 
     capturedOpts!.onModelsDiscovered!(["m1", "m2"]);
     capturedOpts!.onQualified!("m1", true);
     capturedOpts!.onQualified!("m2", false);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Rilevati e configurati 2 nuovi modelli"));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("qualificato con successo"));
+    await hooks.event!({
+      event: { type: "server.instance.disposed" } as EventInput,
+    });
+    expect(stopWatcher).toHaveBeenCalledTimes(1);
     logSpy.mockRestore();
   });
 
-  it("session.created con HEXAGON_ENABLE_AUTO_BENCHMARK=true avvia e ferma model watcher", async () => {
-    const saved = process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
-    process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = "true";
-    try {
-      const stopWatcher = vi.fn();
-      const watcherFactory = vi.fn(() => ({
-        checkNow: vi.fn(async () => []),
-        stop: stopWatcher,
-      }));
+  it.each(["1", "true"])(
+    "session.created con HEXAGON_ENABLE_AUTO_BENCHMARK=%s avvia con enableAutoBenchmark: true e ferma model watcher",
+    async (envVal) => {
+      const saved = process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+      process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = envVal;
+      try {
+        let capturedOpts: ModelWatcherOptions | undefined;
+        const stopWatcher = vi.fn();
+        const watcherFactory = vi.fn((opts: ModelWatcherOptions) => {
+          capturedOpts = opts;
+          return {
+            checkNow: vi.fn(async () => []),
+            stop: stopWatcher,
+          };
+        });
+        const hooks = createHexagonHooks({
+          workspaceDir: "",
+          bootstrap: async () => undefined,
+          startModelWatcherFn: watcherFactory,
+          startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+        });
+        await hooks.event!({
+          event: { type: "session.created" } as EventInput,
+        });
+        await vi.waitFor(() => expect(watcherFactory).toHaveBeenCalledTimes(1));
+        expect(capturedOpts?.enableAutoBenchmark).toBe(true);
+        await hooks.event!({
+          event: { type: "session.deleted" } as EventInput,
+        });
+        expect(stopWatcher).toHaveBeenCalledTimes(1);
+      } finally {
+        if (saved === undefined) delete process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+        else process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = saved;
+      }
+    },
+  );
+
+  it("disableModelWatcher: true impedisce avvio del watcher sia di default che con enableAutoBenchmark", async () => {
+    const watcherFactory = vi.fn();
+    for (const enableAutoBenchmark of [false, true]) {
       const hooks = createHexagonHooks({
-        workspaceDir: "",
+        workspaceDir: "/virtual/repo",
         bootstrap: async () => undefined,
+        enableAutoBenchmark,
+        disableModelWatcher: true,
         startModelWatcherFn: watcherFactory,
         startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
       });
       await hooks.event!({
         event: { type: "session.created" } as EventInput,
       });
-      await vi.waitFor(() => expect(watcherFactory).toHaveBeenCalledTimes(1));
-      await hooks.event!({
-        event: { type: "session.deleted" } as EventInput,
-      });
-      expect(stopWatcher).toHaveBeenCalledTimes(1);
-    } finally {
-      if (saved === undefined) delete process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
-      else process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = saved;
     }
-  });
-
-  it("disableModelWatcher: true impedisce avvio del watcher anche con enableAutoBenchmark", async () => {
-    const watcherFactory = vi.fn();
-    const hooks = createHexagonHooks({
-      workspaceDir: "/virtual/repo",
-      bootstrap: async () => undefined,
-      enableAutoBenchmark: true,
-      disableModelWatcher: true,
-      startModelWatcherFn: watcherFactory,
-      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
-    });
-    await hooks.event!({
-      event: { type: "session.created" } as EventInput,
-    });
     await new Promise((r) => setTimeout(r, 10));
     expect(watcherFactory).not.toHaveBeenCalled();
   });
@@ -276,6 +423,7 @@ describe("hook event / session.created", () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       bootstrap,
+      disableModelWatcher: true,
       startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
     });
     const ev1 = hooks.event!({ event: { type: "session.created" } as EventInput });
@@ -283,6 +431,7 @@ describe("hook event / session.created", () => {
     expect(bootstrap).toHaveBeenCalledTimes(1);
     resolveBootstrap!();
     await Promise.all([ev1, ev2]);
+    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
   });
 
   it("session.created -> session.deleted prima della risoluzione di bootstrap non avvia watchdog ne' modelWatcher", async () => {
@@ -634,6 +783,7 @@ describe("bootstrapRuntime", () => {
 
     expect(result.catalog?.addedModels).toEqual(["extra"]);
     expect(result.reload?.reloaded).toBe(false);
+    expect(result.reload?.missingModels).toEqual(["extra"]);
     expect(spawnCalls).toHaveLength(0);
     expect(calls.some((c) => c.command === "taskkill" || c.command === "kill")).toBe(false);
   });
@@ -719,6 +869,7 @@ describe("bootstrapRuntime", () => {
     expect(result.sync.updated).toBe(false);
     expect(result.catalog?.addedModels).toEqual(["extra"]);
     expect(result.reload?.reloaded).toBe(true);
+    expect(result.reload?.missingModels).toEqual(["extra"]);
     expect(result.health.ready).toBe(true);
     expect(spawnCalls).toHaveLength(1);
     expect(fetchCalls.filter((c) => c.url.endsWith("/health")).length).toBeGreaterThanOrEqual(2);
@@ -873,7 +1024,7 @@ describe("hook config: provider hexagon dinamico", () => {
     expect(provider?.models?.["extra-model"].name).toBe(
       "extra-model (HTP0,GPUOpenCL)",
     );
-    expect(provider?.models?.["flint-UD-Q4_K_XL"].limit.context).toBe(131072);
+    expect(provider?.models?.["flint-UD-Q4_K_XL"]?.limit?.context).toBe(131072);
     expect(input.model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
     expect(input.small_model).toBe("hexagon/extra-model");
     expect(input.agent?.explore?.model).toBe("hexagon/extra-model");
@@ -1031,6 +1182,7 @@ describe("wiring watchdog negli hook", () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       bootstrap: async () => undefined,
+      disableModelWatcher: true,
       startWatchdogFn: factory,
     });
     await hooks.event!({ event: { type: "session.created" } as EventInput });
@@ -1039,6 +1191,7 @@ describe("wiring watchdog negli hook", () => {
     expect(factory.mock.calls[0][0].intervalMs).toBeUndefined();
     expect(typeof factory.mock.calls[0][0].probe).toBe("function");
     expect(typeof factory.mock.calls[0][0].recover).toBe("function");
+    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
   });
 
   it("session.deleted: watchdog fermo solo quando l'ultima sessione chiude", async () => {
@@ -1046,6 +1199,7 @@ describe("wiring watchdog negli hook", () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       bootstrap: async () => undefined,
+      disableModelWatcher: true,
       startWatchdogFn: factory,
     });
     await hooks.event!({ event: { type: "session.created" } as EventInput });
@@ -1062,6 +1216,7 @@ describe("wiring watchdog negli hook", () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       bootstrap: async () => undefined,
+      disableModelWatcher: true,
       startWatchdogFn: factory,
     });
     await hooks.event!({ event: { type: "session.created" } as EventInput });
@@ -1080,6 +1235,7 @@ describe("wiring watchdog negli hook", () => {
       bootstrap: async () => {
         throw new Error("geniex assente");
       },
+      disableModelWatcher: true,
       startWatchdogFn: factory,
     });
     await hooks.event!({ event: { type: "session.created" } as EventInput });
@@ -1093,12 +1249,14 @@ describe("wiring watchdog negli hook", () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       bootstrap: async () => undefined,
+      disableModelWatcher: true,
       startWatchdogFn: factory,
       watchdogIntervalMs: 5000,
     });
     await hooks.event!({ event: { type: "session.created" } as EventInput });
     await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(1));
     expect(factory.mock.calls[0][0].intervalMs).toBe(5000);
+    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
   });
 
   it("onError del watchdog: recupero fallito loggato", async () => {
@@ -1111,6 +1269,7 @@ describe("wiring watchdog negli hook", () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       bootstrap: async () => undefined,
+      disableModelWatcher: true,
       startWatchdogFn: factory,
     });
     await hooks.event!({ event: { type: "session.created" } as EventInput });
@@ -1119,6 +1278,7 @@ describe("wiring watchdog negli hook", () => {
     expect(errorSpy).toHaveBeenCalled();
     expect(String(errorSpy.mock.calls[0][1])).toContain("porta occupata");
     errorSpy.mockRestore();
+    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
   });
 
   it("watchdog reale: server down al tick -> recover con ensureServer + health", async () => {
@@ -1137,6 +1297,7 @@ describe("wiring watchdog negli hook", () => {
       const hooks = createHexagonHooks({
         workspaceDir: "/virtual/repo",
         bootstrap: async () => undefined,
+        disableModelWatcher: true,
         watchdogIntervalMs: 1000,
         deps: {
           fetch,

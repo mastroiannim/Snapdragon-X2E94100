@@ -270,7 +270,11 @@ describe("collectStatus — offload reale e warm-up HTP da log", () => {
   });
 
   it("collectStatus ordina i log *_stderr.txt per mtime decrescente anziche' per nome alfabetico", async () => {
-    const fetch = async () => jsonResponse(200, { status: "ok" });
+    const { fn: fetch } = recordingFetch((call) =>
+      call.url.endsWith("/v1/models")
+        ? fakeResponse(200, { data: [] })
+        : fakeResponse(200, { status: "ok" }),
+    );
     const status = await collectStatus({
       fetch,
       logsDir: "/virtual/logs",
@@ -282,6 +286,9 @@ describe("collectStatus — offload reale e warm-up HTP da log", () => {
           ? "ggml-hex: Hexagon Arch version v81, DMA64 enabled\nload_tensors: offloaded 32/32 layers to GPU\n"
           : "ggml-hex: Hexagon Arch version v75, DMA64 disabled\nload_tensors: offloaded 8/32 layers to GPU\n",
     });
+    expect(status.router.active).toBe(true);
+    expect(status.router.ready).toBe(true);
+    expect(status.error).toBeUndefined();
     expect(status.offload?.[0]?.htpArch).toBe("v81");
   });
 });

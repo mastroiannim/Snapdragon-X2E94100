@@ -203,11 +203,6 @@ export function createHexagonHooks(options: HookOptions): Hooks {
 
   const ensureModelWatcher = (): void => {
     if (modelWatcher || options.disableModelWatcher) return;
-    if (!userConsentedAutoBenchmark) {
-      // I benchmark non devono avviarsi automaticamente in background all'avvio del plugin
-      // senza espresso consenso dell'utente (enableAutoBenchmark = true).
-      return;
-    }
     modelWatcher = startModelWatcherFn({
       modelsDir,
       workspaceDir: paths.workspaceDir,
@@ -225,7 +220,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       exec: deps.exec,
       readFile: deps.readFile,
       writeFile: deps.writeFile,
-      enableAutoBenchmark: true,
+      enableAutoBenchmark: userConsentedAutoBenchmark,
       onModelsDiscovered: (newModels) => {
         console.log(
           `[hexagon-runtime] Rilevati e configurati ${newModels.length} nuovi modelli: ${newModels.join(", ")}`,

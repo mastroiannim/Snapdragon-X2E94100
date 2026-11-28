@@ -116,5 +116,13 @@
       "git status *": "allow"
     },
     "task": "ask"
+  },
+  "agent": {
+    "explore": {
+      "model": "hexagon/MiniCPM5-2B-Q4_K_M"
+    },
+    "ask": {
+      "model": "hexagon/MiniCPM5-2B-Q4_K_M"
+    }
   }
 }

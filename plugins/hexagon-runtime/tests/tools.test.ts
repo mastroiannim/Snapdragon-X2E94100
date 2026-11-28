@@ -11,7 +11,14 @@ import {
 } from "../src/tools.js";
 import { BUNDLED_BENCH_SCRIPT, defaultPaths } from "../src/process.js";
 import type { SyncOutcome } from "../src/sync.js";
-import { fakeResponse, okExec, recordingExec, recordingFetch, recordingSpawn } from "./helpers.js";
+import {
+  fakeResponse,
+  okExec,
+  recordingExec,
+  recordingFetch,
+  recordingSpawn,
+  routerResponse,
+} from "./helpers.js";
 
 const BENCH_MARKDOWN = `# Benchmark & PMIC Energy Report (Auto-Generated)
 
@@ -653,10 +660,14 @@ describe("createHexagonTools", () => {
     const reloadErrParsed = JSON.parse(
       await reloadErrTools.hexagon_sync.execute({}, undefined as never),
     );
+    expect(reloadErrParsed.health?.ready).toBe(true);
     expect(reloadErrParsed.catalog.routerReloaded).toBe(false);
 
     // Con ignoreServerErrors=true e reloadServerIfStale riuscito ma health post-reload fallito
+    let killCount = 0;
+    let downForReload = false;
     let postReloadDown = false;
+    let spawnCount = 0;
     const defaultServerExe = defaultPaths(deps.workspaceDir).serverExe;
     const routerProc = [
       {
@@ -679,16 +690,25 @@ describe("createHexagonTools", () => {
             `6601 1 "${defaultServerExe}" --host 127.0.0.1 --port 18803 --models-dir /virtual/models --models-preset /virtual/ini/hexagon-models.ini`,
           );
         }
+        if (cmd === "taskkill" || cmd === "kill") {
+          killCount += 1;
+          if (killCount >= 2) {
+            downForReload = true;
+          }
+        }
         return okExec("");
       },
       fetch: async (url) => {
         if (postReloadDown) throw new Error("down after reload");
+        if (downForReload) throw new Error("ECONNREFUSED");
         if (url.endsWith("/v1/models")) {
           return fakeResponse(200, { object: "list", data: [] });
         }
         return routerResponse(url);
       },
       spawn: (...args) => {
+        spawnCount += 1;
+        downForReload = false;
         postReloadDown = true;
         return deps.spawn(...args);
       },
@@ -696,6 +716,7 @@ describe("createHexagonTools", () => {
     const postReloadParsed = JSON.parse(
       await postReloadHealthFailTools.hexagon_sync.execute({}, undefined as never),
     );
+    expect(spawnCount).toBe(1);
     expect(postReloadParsed.catalog.routerReloaded).toBe(true);
     expect(postReloadParsed.health).toBeUndefined();
   });
