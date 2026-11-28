@@ -17,6 +17,7 @@ import type {
   FetchFn,
   ListDirFn,
   MkdirFn,
+  ParseGgufFn,
   ReadFileFn,
   SpawnFn,
   WriteFileFn,
@@ -30,6 +31,7 @@ export interface ModelWatcherDeps {
   exec: ExecFn;
   readFile: ReadFileFn;
   writeFile?: WriteFileFn;
+  parseGguf?: ParseGgufFn;
   onQualified?: (modelId: string, success: boolean) => void;
   onModelsDiscovered?: (newModels: string[]) => void;
   onError?: (error: unknown) => void;
@@ -81,6 +83,7 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
           writeFile: options.writeFile,
           exec: options.exec,
           mkdir: options.mkdir,
+          parseGguf: options.parseGguf,
         },
       });
       if (notifyDiscovery && syncRes.addedModels.length > 0 && options.onModelsDiscovered) {
@@ -138,6 +141,7 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
           exists: options.exists,
           exec: options.exec,
           readFile: options.readFile,
+          parseGguf: options.parseGguf,
         },
         registry,
         certifiedIds,

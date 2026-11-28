@@ -230,30 +230,24 @@ describe("hook event / session.created", () => {
     ]);
     let spawnedOnce = false;
 
-    const { fn: exec, calls: execCalls } = recordingExec((call) => {
-      if (call.args.some((a) => a.includes("inspect-gguf.ps1"))) {
-        return okExec(
-          JSON.stringify({
-            architecture: "qwen35",
-            model_name: "Untested Model",
-            context_length: 32768,
-            embedding_length: 4096,
-            block_count: 32,
-            head_count: 16,
-            head_count_kv: 4,
-            expert_count: 0,
-            expert_used_count: 0,
-            sliding_window: 0,
-            file_type: 2,
-            file_size_bytes: 4_000_000_000,
-            size_gb: 3.72,
-            quant_name: "Q4_0",
-            is_moe: false,
-          }),
-        );
-      }
-      return okExec("");
-    });
+    const { fn: exec, calls: execCalls } = recordingExec(() => okExec(""));
+    const parseGguf = vi.fn(async () => ({
+      architecture: "qwen35",
+      model_name: "Untested Model",
+      context_length: 32768,
+      embedding_length: 4096,
+      block_count: 32,
+      head_count: 16,
+      head_count_kv: 4,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 4_000_000_000,
+      size_gb: 3.72,
+      quant_name: "Q4_0",
+      is_moe: false,
+    }));
     const { fn: fetch } = recordingFetch((call) => {
       if (!spawnedOnce) throw new Error("ECONNREFUSED");
       return routerResponse(call.url);
@@ -284,6 +278,7 @@ describe("hook event / session.created", () => {
         writeFile: async (p, content) => {
           storage.set(p, content);
         },
+        parseGguf,
         sleep: async () => {},
         now: () => 0,
       },
@@ -304,7 +299,7 @@ describe("hook event / session.created", () => {
       );
       expect(
         execCalls.some((c) =>
-          c.args.some((a) => a.includes("benchmark-hexagon")),
+          c.args.some((a) => a.includes("benchmark-hexagon") || a.includes("inspect-gguf")),
         ),
       ).toBe(false);
       expect(storage.has(registryPath)).toBe(false);
@@ -551,30 +546,9 @@ describe("bootstrapRuntime", () => {
     ).toContain("hexagon-models.ini");
   });
 
-  it("INI assente: generazione zero-setup in TypeScript senza launch-hexagon.ps1", async () => {
+  it("INI assente: generazione zero-setup in TypeScript senza launch-hexagon.ps1 ne' inspect-gguf.ps1", async () => {
     const { fn: exec, calls } = recordingExec((call) => {
       if (call.command === "powershell") {
-        if (call.args.some((arg) => arg.includes("inspect-gguf.ps1"))) {
-          return okExec(
-            JSON.stringify({
-              architecture: "qwen35",
-              model_name: "Fixture Model",
-              context_length: 65536,
-              embedding_length: 4096,
-              block_count: 32,
-              head_count: 16,
-              head_count_kv: 4,
-              expert_count: 0,
-              expert_used_count: 0,
-              sliding_window: 0,
-              file_type: 2,
-              file_size_bytes: 5_000_000_000,
-              size_gb: 4.66,
-              quant_name: "Q4_0",
-              is_moe: false,
-            }),
-          );
-        }
         return okExec('{"Message":"allineato","Files":[]}');
       }
       return okExec(
@@ -583,6 +557,23 @@ describe("bootstrapRuntime", () => {
           : LLAMA_VERSION_OUTPUT,
       );
     });
+    const parseGguf = vi.fn(async () => ({
+      architecture: "qwen35",
+      model_name: "Fixture Model",
+      context_length: 65536,
+      embedding_length: 4096,
+      block_count: 32,
+      head_count: 16,
+      head_count_kv: 4,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 5_000_000_000,
+      size_gb: 4.66,
+      quant_name: "Q4_0",
+      is_moe: false,
+    }));
     const { fn: writeFile, calls: writes } = recordingWriteFile();
     const { fn: fetch } = recordingFetch((call) => routerResponse(call.url));
     const result = await bootstrapRuntime({
@@ -592,6 +583,7 @@ describe("bootstrapRuntime", () => {
       deps: {
         exec,
         fetch,
+        parseGguf,
         readFile: async () => "",
         writeFile,
         exists: async (path) => !path.endsWith("hexagon-models.ini"),
@@ -609,7 +601,8 @@ describe("bootstrapRuntime", () => {
     expect(writes[0].content).toContain("[fixture]");
     expect(writes[0].content).toContain("device = HTP0");
     expect(calls.some((c) => c.args.some((a) => a.includes("launch-hexagon.ps1")))).toBe(false);
-    expect(calls.some((c) => c.args.some((a) => a.includes("inspect-gguf.ps1")))).toBe(true);
+    expect(calls.some((c) => c.args.some((a) => a.includes("inspect-gguf.ps1")))).toBe(false);
+    expect(parseGguf).toHaveBeenCalledTimes(1);
   });
 
   it("NESSUN DOPPIO RIAVVIO durante update runtime + nuova discovery su Router gestito attivo", async () => {

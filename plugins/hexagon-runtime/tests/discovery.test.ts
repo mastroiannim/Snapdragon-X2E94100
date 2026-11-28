@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   calculateOptimalConfig,
@@ -8,6 +11,7 @@ import {
   syncDiscoveredModelsToIni,
   type GgufMetadata,
 } from "../src/discovery.js";
+import { nodeExists, nodeListDir } from "../src/os.js";
 import { okExec, recordingExec, recordingWriteFile } from "./helpers.js";
 
 describe("discovery.ts — isMmprojFile", () => {
@@ -251,8 +255,77 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
   });
 });
 
+function buildMinimalGguf(arch: string, name: string, ctxLen: number, fileType: number): Uint8Array {
+  const enc = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const u32 = (v: number) => {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, v, true);
+    return b;
+  };
+  const u64 = (v: number) => {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setBigUint64(0, BigInt(v), true);
+    return b;
+  };
+  const str = (s: string) => {
+    const bytes = enc.encode(s);
+    chunks.push(u64(bytes.length), bytes);
+  };
+  chunks.push(enc.encode("GGUF"), u32(3), u64(0), u64(4));
+  str("general.architecture"); chunks.push(u32(8)); str(arch);
+  str("general.name"); chunks.push(u32(8)); str(name);
+  str(`${arch}.context_length`); chunks.push(u32(4), u32(ctxLen));
+  str("general.file_type"); chunks.push(u32(4), u32(fileType));
+  return Buffer.concat(chunks);
+}
+
 describe("inspectGguf", () => {
-  it("esegue inspect-gguf.ps1 ed estrae i metadati", async () => {
+  it("usa di default il parser nativo TypeScript senza invocare powershell", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "hexagon-inspect-"));
+    try {
+      const ggufPath = join(tempDir, "Ornith.gguf");
+      writeFileSync(ggufPath, buildMinimalGguf("qwen35", "Ornith", 131072, 2));
+      const { fn: exec, calls } = recordingExec(() => okExec(""));
+
+      const meta = await inspectGguf(ggufPath, { exec });
+      expect(meta.architecture).toBe("qwen35");
+      expect(meta.model_name).toBe("Ornith");
+      expect(meta.context_length).toBe(131072);
+      expect(meta.quant_name).toBe("Q4_0");
+      expect(calls).toHaveLength(0);
+
+      const metaDefault = await inspectGguf(ggufPath);
+      expect(metaDefault.architecture).toBe("qwen35");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supporta Dependency Injection parseGguf personalizzata", async () => {
+    const parseGguf = vi.fn(async (): Promise<GgufMetadata> => ({
+      architecture: "llama",
+      model_name: "Injected",
+      context_length: 65536,
+      embedding_length: 4096,
+      block_count: 32,
+      head_count: 32,
+      head_count_kv: 8,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 38,
+      file_size_bytes: 5_000_000_000,
+      size_gb: 4.66,
+      quant_name: "MXFP4",
+      is_moe: false,
+    }));
+    const meta = await inspectGguf("/virtual/injected.gguf", { parseGguf });
+    expect(meta.quant_name).toBe("MXFP4");
+    expect(parseGguf).toHaveBeenCalledWith("/virtual/injected.gguf");
+  });
+
+  it("esegue scriptPath PowerShell solo se esplicitamente richiesto ed estrae i metadati", async () => {
     const payload: GgufMetadata = {
       architecture: "qwen35",
       model_name: "Ornith",
@@ -271,19 +344,25 @@ describe("inspectGguf", () => {
       is_moe: false,
     };
     const { fn: exec, calls } = recordingExec(() => okExec(JSON.stringify(payload)));
-    const meta = await inspectGguf("C:/models/Ornith.gguf", { exec });
+    const scriptPath = "C:/scripts/inspect-gguf.ps1";
+    const meta = await inspectGguf("C:/models/Ornith.gguf", { exec, scriptPath });
     expect(meta.architecture).toBe("qwen35");
     expect(calls[0].command).toBe("powershell");
     expect(calls[0].args).toContain("-Json");
+
+    await expect(inspectGguf("C:/models/Ornith.gguf", { scriptPath })).rejects.toThrow(
+      /richiede options\.exec/,
+    );
   });
 
-  it("errore di esecuzione propagato con messaggio descrittivo", async () => {
+  it("errore di esecuzione scriptPath propagato con messaggio descrittivo", async () => {
+    const scriptPath = "C:/scripts/inspect-gguf.ps1";
     const { fn: exec } = recordingExec(() => ({
       code: 1,
       stdout: "",
       stderr: "File illeggibile",
     }));
-    await expect(inspectGguf("C:/models/corrupt.gguf", { exec })).rejects.toThrow(
+    await expect(inspectGguf("C:/models/corrupt.gguf", { exec, scriptPath })).rejects.toThrow(
       /Ispezione GGUF fallita/,
     );
 
@@ -292,22 +371,57 @@ describe("inspectGguf", () => {
       stdout: "stdout err",
       stderr: "",
     }));
-    await expect(inspectGguf("C:/models/corrupt.gguf", { exec: execStdout })).rejects.toThrow(
-      /stdout err/,
-    );
+    await expect(
+      inspectGguf("C:/models/corrupt.gguf", { exec: execStdout, scriptPath }),
+    ).rejects.toThrow(/stdout err/);
 
     const { fn: execEmpty } = recordingExec(() => ({
       code: 3,
       stdout: "",
       stderr: "",
     }));
-    await expect(inspectGguf("C:/models/corrupt.gguf", { exec: execEmpty })).rejects.toThrow(
-      /errore sconosciuto/,
+    await expect(
+      inspectGguf("C:/models/corrupt.gguf", { exec: execEmpty, scriptPath }),
+    ).rejects.toThrow(/errore sconosciuto/);
+
+    const { fn: execJsonErr } = recordingExec(() =>
+      okExec(JSON.stringify({ Error: "Intestazione invalida" })),
     );
+    await expect(
+      inspectGguf("C:/models/corrupt.gguf", { exec: execJsonErr, scriptPath }),
+    ).rejects.toThrow(/Intestazione invalida/);
   });
 });
 
 describe("scanModels", () => {
+  it("non invoca powershell per l'ispezione standard su file .gguf reali", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "hexagon-scan-native-"));
+    try {
+      writeFileSync(
+        join(tempDir, "local-model.gguf"),
+        buildMinimalGguf("qwen35", "Local Native", 65536, 38),
+      );
+      const exec = vi.fn(async () => okExec(""));
+
+      const models = await scanModels({
+        modelsDir: tempDir,
+        deps: { listDir: nodeListDir, exists: nodeExists, exec },
+      });
+
+      expect(exec).not.toHaveBeenCalled();
+      expect(models).toHaveLength(1);
+      expect(models[0].id).toBe("local-model");
+      expect(models[0].metadata).toMatchObject({
+        architecture: "qwen35",
+        model_name: "Local Native",
+        context_length: 65536,
+        quant_name: "MXFP4",
+      });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("separa mmproj, associa al modello madre e classifica certified vs untested", async () => {
     const files = [
       "Ornith-1.5-9B-Q4_0.gguf",
@@ -318,34 +432,32 @@ describe("scanModels", () => {
 
     const listDir = vi.fn(async () => files);
     const exists = vi.fn(async () => true);
-    const exec = vi.fn(async () =>
-      okExec(
-        JSON.stringify({
-          architecture: "llama",
-          model_name: "Test Model",
-          context_length: 32768,
-          embedding_length: 4096,
-          block_count: 32,
-          head_count: 32,
-          head_count_kv: 8,
-          expert_count: 0,
-          expert_used_count: 0,
-          sliding_window: 0,
-          file_type: 2,
-          file_size_bytes: 4_000_000_000,
-          size_gb: 3.72,
-          quant_name: "Q4_0",
-          is_moe: false,
-        }),
-      ),
-    );
+    const exec = vi.fn(async () => okExec(""));
+    const parseGguf = vi.fn(async (): Promise<GgufMetadata> => ({
+      architecture: "llama",
+      model_name: "Test Model",
+      context_length: 32768,
+      embedding_length: 4096,
+      block_count: 32,
+      head_count: 32,
+      head_count_kv: 8,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 4_000_000_000,
+      size_gb: 3.72,
+      quant_name: "Q4_0",
+      is_moe: false,
+    }));
 
     const models = await scanModels({
       modelsDir: "C:/models",
-      deps: { listDir, exists, exec },
+      deps: { listDir, exists, exec, parseGguf },
       certifiedIds: new Set(["Ornith-1.5-9B-Q4_0"]),
     });
 
+    expect(exec).not.toHaveBeenCalled();
     expect(models).toHaveLength(2); // mmproj e readme esclusi dai modelli
     const ornith = models.find((m) => m.id === "Ornith-1.5-9B-Q4_0")!;
     expect(ornith.status).toBe("certified");
@@ -377,11 +489,13 @@ describe("scanModels", () => {
     const files = ["rotto.gguf"];
     const listDir = vi.fn(async () => files);
     const exists = vi.fn(async () => true);
-    const exec = vi.fn(async () => okExec(JSON.stringify({ Error: "Intestazione invalida" })));
+    const parseGguf = vi.fn(async () => {
+      throw new Error("Intestazione invalida");
+    });
 
     const models = await scanModels({
       modelsDir: "C:/models",
-      deps: { listDir, exists, exec },
+      deps: { listDir, exists, parseGguf },
     });
 
     expect(models).toHaveLength(1);
@@ -421,31 +535,27 @@ describe("scanModels", () => {
   it("marca architettura clip come incompatible", async () => {
     const listDir = vi.fn(async () => ["clip-only.gguf"]);
     const exists = vi.fn(async () => true);
-    const exec = vi.fn(async () =>
-      okExec(
-        JSON.stringify({
-          architecture: "clip",
-          model_name: "CLIP",
-          context_length: 512,
-          embedding_length: 768,
-          block_count: 12,
-          head_count: 12,
-          head_count_kv: 12,
-          expert_count: 0,
-          expert_used_count: 0,
-          sliding_window: 0,
-          file_type: 1,
-          file_size_bytes: 500_000_000,
-          size_gb: 0.5,
-          quant_name: "F16",
-          is_moe: false,
-        }),
-      ),
-    );
+    const parseGguf = vi.fn(async (): Promise<GgufMetadata> => ({
+      architecture: "clip",
+      model_name: "CLIP",
+      context_length: 512,
+      embedding_length: 768,
+      block_count: 12,
+      head_count: 12,
+      head_count_kv: 12,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 1,
+      file_size_bytes: 500_000_000,
+      size_gb: 0.5,
+      quant_name: "F16",
+      is_moe: false,
+    }));
 
     const models = await scanModels({
       modelsDir: "/virtual/models",
-      deps: { listDir, exists, exec },
+      deps: { listDir, exists, parseGguf },
     });
 
     expect(models).toHaveLength(1);
@@ -629,27 +739,24 @@ ctx-size = 32768
       if (norm.endsWith("kilo.json")) return true; // fa leggere "{corrotto" a installProviderConfig
       return false;
     });
-    const exec = vi.fn(async () =>
-      okExec(
-        JSON.stringify({
-          architecture: "qwen2moe",
-          model_name: "Hybrid MoE",
-          context_length: 65536,
-          embedding_length: 2048,
-          block_count: 28,
-          head_count: 16,
-          head_count_kv: 4,
-          expert_count: 8,
-          expert_used_count: 2,
-          sliding_window: 0,
-          file_type: 2,
-          file_size_bytes: 9_000_000_000,
-          size_gb: 8.5,
-          quant_name: "Q4_0",
-          is_moe: true,
-        }),
-      ),
-    );
+    const exec = vi.fn(async () => okExec(""));
+    const parseGguf = vi.fn(async (): Promise<GgufMetadata> => ({
+      architecture: "qwen2moe",
+      model_name: "Hybrid MoE",
+      context_length: 65536,
+      embedding_length: 2048,
+      block_count: 28,
+      head_count: 16,
+      head_count_kv: 4,
+      expert_count: 8,
+      expert_used_count: 2,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 9_000_000_000,
+      size_gb: 8.5,
+      quant_name: "Q4_0",
+      is_moe: true,
+    }));
     const readFile = vi.fn(async (p: string) => {
       if (p.endsWith("kilo.json")) return "{corrotto";
       return "";
@@ -661,9 +768,10 @@ ctx-size = 32768
       iniPath: "/virtual/ini/hexagon-models.ini",
       workspaceDir: "/virtual/ws",
       localAppData: "/virtual/appdata",
-      deps: { listDir, exists, readFile, writeFile, exec, mkdir: vi.fn() },
+      deps: { listDir, exists, readFile, writeFile, exec, parseGguf, mkdir: vi.fn() },
     });
 
+    expect(exec).not.toHaveBeenCalled();
     expect(res.iniUpdated).toBe(true);
     expect(res.addedModels).toEqual(["hybrid-moe"]);
     const iniWritten = writeCalls.find((c) => c.path === "/virtual/ini/hexagon-models.ini")?.content;
@@ -679,54 +787,51 @@ ctx-size = 32768
       "mmproj-Ornith-1.5-9B-f16.gguf",
       "clip-only.gguf",
     ]);
-    const exec = vi.fn(async (_cmd: string, args: string[]) => {
-      const target = args[args.indexOf("-Path") + 1] ?? "";
+    const exec = vi.fn(async () => okExec(""));
+    const parseGguf = vi.fn(async (target: string): Promise<GgufMetadata> => {
       if (target.includes("clip-only")) {
-        return okExec(
-          JSON.stringify({
-            architecture: "clip",
-            model_name: "CLIP",
-            context_length: 512,
-            embedding_length: 768,
-            block_count: 12,
-            head_count: 12,
-            head_count_kv: 12,
-            expert_count: 0,
-            expert_used_count: 0,
-            sliding_window: 0,
-            file_type: 1,
-            file_size_bytes: 500_000_000,
-            size_gb: 0.5,
-            quant_name: "F16",
-            is_moe: false,
-          }),
-        );
-      }
-      return okExec(
-        JSON.stringify({
-          architecture: "qwen35",
-          model_name: "Ornith 1.5 9B",
-          context_length: 32768,
-          embedding_length: 4096,
-          block_count: 32,
-          head_count: 16,
-          head_count_kv: 4,
+        return {
+          architecture: "clip",
+          model_name: "CLIP",
+          context_length: 512,
+          embedding_length: 768,
+          block_count: 12,
+          head_count: 12,
+          head_count_kv: 12,
           expert_count: 0,
           expert_used_count: 0,
           sliding_window: 0,
-          file_type: 2,
-          file_size_bytes: 5_482_832_768,
-          size_gb: 5.11,
-          quant_name: "Q4_0",
+          file_type: 1,
+          file_size_bytes: 500_000_000,
+          size_gb: 0.5,
+          quant_name: "F16",
           is_moe: false,
-        }),
-      );
+        };
+      }
+      return {
+        architecture: "qwen35",
+        model_name: "Ornith 1.5 9B",
+        context_length: 32768,
+        embedding_length: 4096,
+        block_count: 32,
+        head_count: 16,
+        head_count_kv: 4,
+        expert_count: 0,
+        expert_used_count: 0,
+        sliding_window: 0,
+        file_type: 2,
+        file_size_bytes: 5_482_832_768,
+        size_gb: 5.11,
+        quant_name: "Q4_0",
+        is_moe: false,
+      };
     });
     const res = await generateModelsIni({
       modelsDir: "/virtual/models",
-      deps: { listDir, exists: async () => true, exec },
+      deps: { listDir, exists: async () => true, exec, parseGguf },
       timestamp: "2026-11-25T16:40:00Z",
     });
+    expect(exec).not.toHaveBeenCalled();
     expect(res.modelCount).toBe(1);
     expect(res.iniContent).toContain("version = 1");
     expect(res.iniContent).toContain("[Ornith-1.5-9B-Q4_0]");

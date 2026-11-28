@@ -32,7 +32,7 @@ describe("watcher.ts — startModelWatcher", () => {
       exec,
       readFile,
       writeFile,
-      mkdir: async () => {},
+      mkdir: async () => { },
       registryPath: "/virtual/registry.json",
       intervalMs: 100_000,
       enableAutoBenchmark: true,
@@ -88,7 +88,7 @@ describe("watcher.ts — startModelWatcher", () => {
       return routerResponse(call.url);
     });
     const { fn: spawn, calls: spawnCalls } = recordingSpawn(3333);
-    const { fn: exec } = recordingExec((call) => {
+    const { fn: exec, calls: execCalls } = recordingExec((call) => {
       if (call.command === "powershell" && call.args.some((a) => a.includes("Win32_Process"))) {
         return okExec(JSON.stringify(routerProc));
       }
@@ -100,29 +100,25 @@ describe("watcher.ts — startModelWatcher", () => {
       if (call.command === "taskkill" || call.command === "kill" || call.command === "pkill") {
         killed = true;
       }
-      if (call.args.some((a) => a.includes("inspect-gguf"))) {
-        return okExec(
-          JSON.stringify({
-            architecture: "llama",
-            model_name: "Nuovo",
-            context_length: 65536,
-            embedding_length: 4096,
-            block_count: 32,
-            head_count: 32,
-            head_count_kv: 8,
-            expert_count: 0,
-            expert_used_count: 0,
-            sliding_window: 0,
-            file_type: 2,
-            file_size_bytes: 4_000_000_000,
-            size_gb: 3.72,
-            quant_name: "Q4_0",
-            is_moe: false,
-          }),
-        );
-      }
       return okExec("");
     });
+    const parseGguf = vi.fn(async () => ({
+      architecture: "llama",
+      model_name: "Nuovo",
+      context_length: 65536,
+      embedding_length: 4096,
+      block_count: 32,
+      head_count: 32,
+      head_count_kv: 8,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 4_000_000_000,
+      size_gb: 3.72,
+      quant_name: "Q4_0",
+      is_moe: false,
+    }));
 
     const onModelsDiscovered = vi.fn();
     const onQualified = vi.fn();
@@ -140,10 +136,11 @@ describe("watcher.ts — startModelWatcher", () => {
       exec,
       readFile,
       writeFile,
-      mkdir: async () => {},
+      parseGguf,
+      mkdir: async () => { },
       fetch,
       spawn,
-      sleep: async () => {},
+      sleep: async () => { },
       intervalMs: 100_000,
       enableAutoBenchmark: true,
       onModelsDiscovered,
@@ -156,6 +153,7 @@ describe("watcher.ts — startModelWatcher", () => {
       expect(onModelsDiscovered).toHaveBeenCalledWith(["nuovo-modello"]);
       expect(spawnCalls).toHaveLength(1);
       expect(onQualified).toHaveBeenCalledWith("nuovo-modello", true);
+      expect(execCalls.some((c) => c.args.some((a) => a.includes("inspect-gguf")))).toBe(false);
     } finally {
       watcher.stop();
     }
@@ -169,7 +167,7 @@ describe("watcher.ts — startModelWatcher", () => {
       throw new Error("Errore scrittura INI");
     });
     const onError = vi.fn();
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => { });
 
     const watcher = startModelWatcher({
       modelsDir: "/virtual/models",
@@ -181,7 +179,7 @@ describe("watcher.ts — startModelWatcher", () => {
       exec: vi.fn(async () => okExec("")),
       readFile,
       writeFile,
-      mkdir: async () => {},
+      mkdir: async () => { },
       intervalMs: 100_000,
       onError,
     });
@@ -202,7 +200,7 @@ describe("watcher.ts — startModelWatcher", () => {
     const exists = vi.fn(async () => true);
     const { fn: exec, calls } = recordingExec(() => okExec(""));
     const onQualified = vi.fn();
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => { });
 
     const watcher = startModelWatcher({
       modelsDir: "/virtual/models",
@@ -286,7 +284,7 @@ describe("watcher.ts — startModelWatcher", () => {
       writeFile: async (p, c) => {
         storage.set(p, c);
       },
-      mkdir: async () => {},
+      mkdir: async () => { },
       registryPath: "/virtual/registry.json",
       intervalMs: 100_000,
       enableAutoBenchmark: true,
@@ -398,7 +396,7 @@ describe("watcher.ts — startModelWatcher", () => {
       writeFile: async (p, c) => {
         storage.set(p, c);
       },
-      mkdir: async () => {},
+      mkdir: async () => { },
       intervalMs: 100_000,
       enableAutoBenchmark: true,
       onQualified,

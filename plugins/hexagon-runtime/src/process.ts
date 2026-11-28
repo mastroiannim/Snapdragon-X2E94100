@@ -22,6 +22,7 @@ import type {
   ListDirFn,
   MkdirFn,
   NowFn,
+  ParseGgufFn,
   ReadFileFn,
   SleepFn,
   SpawnFn,
@@ -901,6 +902,7 @@ export interface EnsureIniOptions {
   listDir?: ListDirFn;
   isDirectory?: IsDirFn;
   mkdir?: MkdirFn;
+  parseGguf?: ParseGgufFn;
   inspectScript?: string;
   skipInspection?: boolean;
   registryPath?: string;
@@ -941,6 +943,7 @@ export async function ensureModelsIni(
       exec: options.exec,
       isDirectory: options.isDirectory,
       readFile: options.readFile,
+      parseGguf: options.parseGguf,
     },
     inspectScript: options.inspectScript,
     skipInspection: options.skipInspection,

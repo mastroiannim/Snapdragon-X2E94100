@@ -426,33 +426,31 @@ describe("ensureModelsIni: zero-setup INI in TypeScript", () => {
     expect(writes).toHaveLength(0);
   });
 
-  it("INI assente: genera hexagon-models.ini interamente in TS senza cercare launch-hexagon.ps1", async () => {
-    const { fn: exec, calls } = recordingExec(() =>
-      okExec(
-        JSON.stringify({
-          architecture: "qwen35",
-          model_name: "Ornith 1.5 9B",
-          context_length: 32768,
-          embedding_length: 4096,
-          block_count: 32,
-          head_count: 16,
-          head_count_kv: 4,
-          expert_count: 0,
-          expert_used_count: 0,
-          sliding_window: 0,
-          file_type: 2,
-          file_size_bytes: 5_482_832_768,
-          size_gb: 5.11,
-          quant_name: "Q4_0",
-          is_moe: false,
-        }),
-      ),
-    );
+  it("INI assente: genera hexagon-models.ini interamente in TS senza cercare launch-hexagon.ps1 o inspect-gguf.ps1", async () => {
+    const { fn: exec, calls } = recordingExec(() => okExec(""));
+    const parseGguf = vi.fn(async () => ({
+      architecture: "qwen35",
+      model_name: "Ornith 1.5 9B",
+      context_length: 32768,
+      embedding_length: 4096,
+      block_count: 32,
+      head_count: 16,
+      head_count_kv: 4,
+      expert_count: 0,
+      expert_used_count: 0,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 5_482_832_768,
+      size_gb: 5.11,
+      quant_name: "Q4_0",
+      is_moe: false,
+    }));
     const { fn: writeFile, calls: writes } = recordingWriteFile();
-    const mkdir = vi.fn(async () => {});
+    const mkdir = vi.fn(async () => { });
     const result = await ensureModelsIni({
       ...base,
       exec,
+      parseGguf,
       exists: async (p) => p === base.modelsDir,
       listDir: async () => ["Ornith-1.5-9B-Q4_0.gguf", "mmproj-Ornith-1.5-9B-f16.gguf"],
       writeFile,
@@ -465,8 +463,8 @@ describe("ensureModelsIni: zero-setup INI in TypeScript", () => {
     expect(writes[0].content).toContain("[Ornith-1.5-9B-Q4_0]");
     expect(writes[0].content).toContain("ctx-size = 32768");
     expect(writes[0].content).toContain("mmproj = ");
-    expect(calls.every((c) => !c.args.some((a) => a.includes("launch-hexagon.ps1")))).toBe(true);
-    expect(calls.some((c) => c.args.some((a) => a.includes("inspect-gguf.ps1")))).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect(parseGguf).toHaveBeenCalledTimes(1);
   });
 
   it("cache modelli vuota o assente: errore descrittivo", async () => {
@@ -853,7 +851,7 @@ device = HTP0
       fetch,
       spawn: spawnWrapper,
       exec,
-      sleep: async () => {},
+      sleep: async () => { },
       runtimeDir: "C:/bin",
       serverExe: "C:/bin/llama-server.exe",
       iniPath: "C:/models/hexagon-models.ini",
@@ -983,7 +981,7 @@ device = HTP0
         return fakeResponse(200, { status: "ok" });
       },
       spawn: recordingSpawn(4242).fn,
-      sleep: async () => {},
+      sleep: async () => { },
       now: () => 1000,
       runtimeDir: "/virtual/bin",
       serverExe: "/virtual/bin/llama-server.exe",

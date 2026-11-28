@@ -37,6 +37,7 @@ import type {
   ListDirFn,
   MkdirFn,
   NowFn,
+  ParseGgufFn,
   ReadFileFn,
   SleepFn,
   SpawnFn,
@@ -69,6 +70,7 @@ export interface HexagonToolDeps {
   isDirectory?: IsDirFn;
   exists?: ExistsFn;
   mkdir?: MkdirFn;
+  parseGguf?: ParseGgufFn;
   spawn?: SpawnFn;
   sleep?: SleepFn;
   now?: NowFn;
@@ -147,6 +149,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
             writeFile: deps.writeFile,
             listDir: deps.listDir,
             mkdir: deps.mkdir,
+            parseGguf: deps.parseGguf,
             sleep: deps.sleep,
             now: deps.now,
           },
@@ -255,7 +258,14 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         const models = await scanModels({
           modelsDir,
           registryPath: deps.registryPath,
-          deps: { listDir, exists, isDirectory, exec: deps.exec, readFile: deps.readFile },
+          deps: {
+            listDir,
+            exists,
+            isDirectory,
+            exec: deps.exec,
+            readFile: deps.readFile,
+            parseGguf: deps.parseGguf,
+          },
         });
         return JSON.stringify(models, null, 2);
       },
@@ -278,7 +288,14 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         const models = await scanModels({
           modelsDir,
           registryPath: deps.registryPath,
-          deps: { listDir, exists, isDirectory, exec: deps.exec, readFile: deps.readFile },
+          deps: {
+            listDir,
+            exists,
+            isDirectory,
+            exec: deps.exec,
+            readFile: deps.readFile,
+            parseGguf: deps.parseGguf,
+          },
         });
         const target = models.find((m) => m.id === args.model || m.fileName === args.model);
         if (!target) {

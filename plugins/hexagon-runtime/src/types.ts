@@ -3,6 +3,7 @@
  * Tutte le interazioni con OS/subprocess/HTTP passano da questi tipi,
  * cosi' la suite Vitest puo' mockare i confini senza toccare il sistema reale.
  */
+import type { GgufMetadata } from "./gguf.js";
 
 export interface ExecResult {
   code: number;
@@ -56,6 +57,7 @@ export type ListDirFn = (path: string) => Promise<string[]>;
 export type MkdirFn = (path: string) => Promise<void> | void;
 export type SleepFn = (ms: number) => Promise<void>;
 export type NowFn = () => number;
+export type ParseGgufFn = (filePath: string) => Promise<GgufMetadata>;
 
 /** Fascio completo delle dipendenze OS iniettabili nei moduli e nei test. */
 export interface OsDeps {
@@ -67,6 +69,7 @@ export interface OsDeps {
   exists: ExistsFn;
   listDir: ListDirFn;
   isDirectory?: IsDirFn;
+  parseGguf?: ParseGgufFn;
   sleep: SleepFn;
   now: NowFn;
 }

@@ -7,9 +7,10 @@
 import { mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { installProviderConfig } from "./config.js";
+import { parseGgufMetadata, type GgufMetadata } from "./gguf.js";
 import { TESTED_CONTEXT_WINDOWS } from "./models.js";
 import { nodeIsDirectory, nodeListDir, nodeWriteFile } from "./os.js";
-import { BUNDLED_INSPECT_SCRIPT, parseModelsIni } from "./process.js";
+import { parseModelsIni } from "./process.js";
 import {
   defaultRegistryPath,
   loadRegistry,
@@ -22,29 +23,14 @@ import type {
   IsDirFn,
   ListDirFn,
   MkdirFn,
+  ParseGgufFn,
   ReadFileFn,
   WriteFileFn,
 } from "./types.js";
 
-export type ModelStatus = "certified" | "untested" | "incompatible";
+export type { GgufMetadata, ParseGgufFn };
 
-export interface GgufMetadata {
-  architecture: string;
-  model_name: string;
-  context_length: number;
-  embedding_length: number;
-  block_count: number;
-  head_count: number;
-  head_count_kv: number;
-  expert_count: number;
-  expert_used_count: number;
-  sliding_window: number;
-  file_type: number;
-  file_size_bytes: number;
-  size_gb: number;
-  quant_name: string;
-  is_moe: boolean;
-}
+export type ModelStatus = "certified" | "untested" | "incompatible";
 
 export interface OptimalConfig {
   device: string;
@@ -80,13 +66,15 @@ export interface DiscoveredModel {
 export interface ScanDeps {
   listDir: ListDirFn;
   exists: ExistsFn;
-  exec: ExecFn;
+  exec?: ExecFn;
   isDirectory?: IsDirFn;
   readFile?: ReadFileFn;
+  parseGguf?: ParseGgufFn;
 }
 
 export interface InspectOptions {
-  exec: ExecFn;
+  parseGguf?: ParseGgufFn;
+  exec?: ExecFn;
   scriptPath?: string;
 }
 
@@ -153,8 +141,8 @@ export function calculateOptimalConfig(meta: GgufMetadata): OptimalConfig {
   const archLower = meta.architecture.toLowerCase();
   const metaCtxLen =
     typeof meta.context_length === "number" &&
-    Number.isFinite(meta.context_length) &&
-    meta.context_length > 0
+      Number.isFinite(meta.context_length) &&
+      meta.context_length > 0
       ? meta.context_length
       : 0;
 
@@ -295,30 +283,39 @@ export function calculateOptimalConfig(meta: GgufMetadata): OptimalConfig {
   };
 }
 
-/** Esegue inspect-gguf.ps1 ed estrae i metadati strutturati. */
+/** Estrae i metadati GGUF tramite parser binario nativo TS (o script PowerShell se esplicitamente richiesto). */
 export async function inspectGguf(
   filePath: string,
-  options: InspectOptions,
+  options: InspectOptions = {},
 ): Promise<GgufMetadata> {
-  const script = options.scriptPath ?? BUNDLED_INSPECT_SCRIPT;
-  const result = await options.exec(
-    "powershell",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Path", filePath, "-Json"],
-    { cwd: dirname(script), timeoutMs: 30_000 },
-  );
-  if (result.code !== 0) {
-    throw new Error(
-      `Ispezione GGUF fallita su ${basename(filePath)} (exit ${result.code}): ` +
-        (result.stderr.trim() || result.stdout.trim() || "errore sconosciuto"),
+  if (options.scriptPath) {
+    if (!options.exec) {
+      throw new Error(
+        `Ispezione GGUF tramite script '${options.scriptPath}' richiede options.exec`,
+      );
+    }
+    const script = options.scriptPath;
+    const result = await options.exec(
+      "powershell",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Path", filePath, "-Json"],
+      { cwd: dirname(script), timeoutMs: 30_000 },
     );
+    if (result.code !== 0) {
+      throw new Error(
+        `Ispezione GGUF fallita su ${basename(filePath)} (exit ${result.code}): ` +
+        (result.stderr.trim() || result.stdout.trim() || "errore sconosciuto"),
+      );
+    }
+    const lines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
+    const lastLine = lines[lines.length - 1] ?? "{}";
+    const parsed = JSON.parse(lastLine) as GgufMetadata & { Error?: string };
+    if (typeof parsed.Error === "string") {
+      throw new Error(`Errore GGUF: ${parsed.Error}`);
+    }
+    return parsed;
   }
-  const lines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
-  const lastLine = lines[lines.length - 1] ?? "{}";
-  const parsed = JSON.parse(lastLine) as GgufMetadata & { Error?: string };
-  if (typeof parsed.Error === "string") {
-    throw new Error(`Errore GGUF: ${parsed.Error}`);
-  }
-  return parsed;
+  const parser = options.parseGguf ?? parseGgufMetadata;
+  return parser(filePath);
 }
 
 export interface ScanOptions {
@@ -506,6 +503,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
     if (!options.skipInspection) {
       try {
         meta = await inspectGguf(info.filePath, {
+          parseGguf: deps.parseGguf,
           exec: deps.exec,
           scriptPath: options.inspectScript,
         });
@@ -681,7 +679,7 @@ export async function generateModelsIni(
   if (validModels.length === 0) {
     throw new Error(
       `Nessun modello GGUF valido trovato in ${options.modelsDir}: ` +
-        "scaricare un modello con GenieX (geniex pull) prima di generare hexagon-models.ini.",
+      "scaricare un modello con GenieX (geniex pull) prima di generare hexagon-models.ini.",
     );
   }
   return {
@@ -696,9 +694,10 @@ export interface SyncModelsDeps {
   exists: ExistsFn;
   readFile: ReadFileFn;
   writeFile: WriteFileFn;
-  exec: ExecFn;
+  exec?: ExecFn;
   mkdir?: MkdirFn;
   isDirectory?: IsDirFn;
+  parseGguf?: ParseGgufFn;
 }
 
 export interface SyncModelsOptions {
@@ -814,6 +813,7 @@ export async function syncDiscoveredModelsToIni(
       exec: deps.exec,
       isDirectory: deps.isDirectory,
       readFile: deps.readFile,
+      parseGguf: deps.parseGguf,
     },
     registry,
     inspectScript: options.inspectScript,
@@ -933,8 +933,8 @@ export async function syncDiscoveredModelsToIni(
   if (localAppData) {
     const userIni = join(localAppData, "Hexagon", "hexagon-models.ini");
     if (userIni.toLowerCase() !== iniPath.toLowerCase()) {
-      await ensureParentDir(userIni).catch(() => {});
-      await deps.writeFile(userIni, updatedIniText).catch(() => {});
+      await ensureParentDir(userIni).catch(() => { });
+      await deps.writeFile(userIni, updatedIniText).catch(() => { });
     }
   }
 
@@ -942,7 +942,7 @@ export async function syncDiscoveredModelsToIni(
   if (options.workspaceDir) {
     const wsIni = join(options.workspaceDir, "hexagon-models.ini");
     if (wsIni.toLowerCase() !== iniPath.toLowerCase() && (await deps.exists(wsIni))) {
-      await deps.writeFile(wsIni, updatedIniText).catch(() => {});
+      await deps.writeFile(wsIni, updatedIniText).catch(() => { });
     }
   }
 

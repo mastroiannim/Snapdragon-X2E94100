@@ -40,6 +40,7 @@ import type {
   ListDirFn,
   MkdirFn,
   NowFn,
+  ParseGgufFn,
   ReadFileFn,
   SleepFn,
   SpawnFn,
@@ -55,6 +56,7 @@ export interface BootstrapCycleDeps {
   writeFile?: WriteFileFn;
   listDir?: ListDirFn;
   mkdir?: MkdirFn;
+  parseGguf?: ParseGgufFn;
   sleep?: SleepFn;
   now?: NowFn;
 }
@@ -198,6 +200,7 @@ export async function runBootstrapCycle(
       readFile: deps.readFile,
       listDir: deps.listDir,
       mkdir: deps.mkdir,
+      parseGguf: deps.parseGguf,
       registryPath: options.registryPath,
     });
     ini = options.ignoreIniErrors
@@ -218,6 +221,7 @@ export async function runBootstrapCycle(
           writeFile: deps.writeFile,
           exec: deps.exec,
           mkdir: deps.mkdir,
+          parseGguf: deps.parseGguf,
         },
       });
       catalog = options.ignoreCatalogErrors

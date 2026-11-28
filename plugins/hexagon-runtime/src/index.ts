@@ -117,6 +117,7 @@ export async function bootstrapRuntime(
       writeFile: deps.writeFile,
       listDir: deps.listDir,
       mkdir: options.mkdir,
+      parseGguf: deps.parseGguf,
       sleep: deps.sleep,
       now: deps.now,
     },
@@ -220,6 +221,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       exec: deps.exec,
       readFile: deps.readFile,
       writeFile: deps.writeFile,
+      parseGguf: deps.parseGguf,
       enableAutoBenchmark: userConsentedAutoBenchmark,
       onModelsDiscovered: (newModels) => {
         console.log(
@@ -401,6 +403,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       listDir: deps.listDir,
       exists: deps.exists,
       mkdir: options.mkdir,
+      parseGguf: deps.parseGguf,
       modelsDir,
       iniPath,
       registryPath: options.registryPath,
