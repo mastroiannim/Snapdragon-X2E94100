@@ -6,6 +6,7 @@ import {
   buildHexagonProvider,
   calculateOutputLimit,
   installProviderConfig,
+  isDefaultBinPath,
   RECOMMENDED_MAIN_MODEL,
   RECOMMENDED_SMALL_MODEL,
   resolveGlobalConfigPath,
@@ -13,6 +14,7 @@ import {
   RESOLVED_PLUGIN_DIR,
   stripJsonComments,
 } from "../src/config.js";
+import { defaultPaths } from "../src/process.js";
 
 function createMemoryFs(initial: Record<string, string> = {}) {
   const files = new Map<string, string>();
@@ -703,5 +705,56 @@ describe("installProviderConfig", () => {
       mkdir: fs.mkdir,
     });
     expect(res.updated).toBe(true);
+  });
+
+  it("isDefaultBinPath e installProviderConfig omettono o rimuovono il binPath predefinito basato su USERPROFILE", async () => {
+    const defBin = defaultPaths().binPath;
+    expect(isDefaultBinPath("")).toBe(false);
+    expect(isDefaultBinPath(defBin)).toBe(true);
+    expect(isDefaultBinPath(`${defBin.replace(/\\/g, "/")}/`)).toBe(true);
+    expect(isDefaultBinPath("C:/custom-llama/bin", "C:/Users/demo/llama-cpp/llama-bin-win-cpu-arm64")).toBe(false);
+
+    const wsDir = "/virtual-def-bin";
+    const target = join(wsDir, "kilo.json");
+    const fs = createMemoryFs({
+      [target]: JSON.stringify({
+        provider: {
+          hexagon: {
+            name: "Hexagon Local Runtime",
+            npm: "@ai-sdk/openai-compatible",
+            options: {
+              baseURL: "http://127.0.0.1:18803/v1",
+              apiKey: "local",
+              binPath: defBin,
+            },
+          },
+        },
+      }),
+    });
+
+    await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath: "/virtual-def-bin/missing.ini",
+      binPath: defBin,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+    const parsed = JSON.parse(fs.files.get(target)!);
+    expect(parsed.provider.hexagon.options.binPath).toBeUndefined();
+
+    // Se esiste un binPath non-default esplicito (es. /opt/llama-custom), viene preservato
+    await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath: "/virtual-def-bin/missing.ini",
+      binPath: "C:/custom-llama/bin",
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+    const parsedCustom = JSON.parse(fs.files.get(target)!);
+    expect(parsedCustom.provider.hexagon.options.binPath).toBe("C:/custom-llama/bin");
   });
 });

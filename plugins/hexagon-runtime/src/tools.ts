@@ -7,7 +7,9 @@
 import { tool } from "@kilocode/plugin";
 import {
   createRuntimeBackend,
+  pickScopedBackendOverrides,
   resolveBackendConfig,
+  type ConfigValueSource,
   type RuntimeBackend,
   type RuntimeBackendKind,
 } from "./backend.js";
@@ -117,6 +119,8 @@ export function createHexagonTools(deps: HexagonToolDeps) {
     llamaSwapExe?: string;
     configuredBackend?: RuntimeBackendKind;
     configuredBinPath?: string;
+    backendSource?: ConfigValueSource;
+    binPathSource?: ConfigValueSource;
   }> => {
     const paths = defaultPaths(deps.workspaceDir);
     const exists = deps.exists ?? nodeExists;
@@ -144,6 +148,8 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         llamaSwapExe: resolved.llamaSwapExe,
         configuredBackend: deps.backend.kind,
         configuredBinPath: deps.binPath,
+        backendSource: "option",
+        binPathSource: deps.binPath ? "option" : undefined,
       };
     }
 
@@ -182,6 +188,8 @@ export function createHexagonTools(deps: HexagonToolDeps) {
       llamaSwapExe: resolved.llamaSwapExe,
       configuredBackend: resolved.configuredBackend,
       configuredBinPath: resolved.configuredBinPath,
+      backendSource: resolved.backendSource,
+      binPathSource: resolved.binPathSource,
     };
   };
 
@@ -364,8 +372,19 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           .describe("Se true scrive kilo.json nel workspace locale; se false o omesso aggiorna la configurazione globale"),
       },
       async execute(args) {
-        const { backend, host, port, configuredBackend, configuredBinPath } =
-          await resolveToolContext();
+        const {
+          backend,
+          host,
+          port,
+          configuredBackend,
+          configuredBinPath,
+          backendSource,
+          binPathSource,
+        } = await resolveToolContext();
+        const scoped = pickScopedBackendOverrides(
+          { configuredBackend, configuredBinPath, backendSource, binPathSource },
+          args.workspace ? "workspace" : "global",
+        );
         const paths = defaultPaths(deps.workspaceDir);
         const liveModels =
           backend.kind === "geniex-native"
@@ -377,8 +396,8 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           iniPath: deps.iniPath ?? paths.iniPath,
           host: deps.host ?? (host !== ROUTER_HOST ? host : undefined),
           port: deps.port ?? (port !== ROUTER_PORT ? port : undefined),
-          backend: configuredBackend,
-          binPath: configuredBinPath,
+          backend: scoped.backend,
+          binPath: scoped.binPath,
           skipIni: backend.kind === "geniex-native",
           liveModels,
           readFile: deps.readFile,

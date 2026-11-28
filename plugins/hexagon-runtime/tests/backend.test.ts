@@ -11,6 +11,7 @@ import {
   LlamaCppNativeBackend,
   parseBackendKind,
   parseLlamaDevicesOutput,
+  pickScopedBackendOverrides,
   probeGeniexEndpoint,
   resolveBackendConfig,
   RUNTIME_BACKEND_KINDS,
@@ -1375,5 +1376,147 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
       limit: { context: 131_072, output: 16_384 },
     });
     expect(customProv.models["bad-gx"]).toBeUndefined();
+  });
+
+  it("pickScopedBackendOverrides e bootstrapRuntime impediscono il leak di binPath/backend globali o default in kilo.json", async () => {
+    expect(
+      pickScopedBackendOverrides(
+        {
+          configuredBackend: "llamacpp-native",
+          configuredBinPath: "C:/global-llama",
+          backendSource: "global",
+          binPathSource: "global",
+        },
+        "workspace",
+      ),
+    ).toEqual({ backend: undefined, binPath: undefined });
+
+    expect(
+      pickScopedBackendOverrides(
+        {
+          configuredBackend: "llamacpp-native",
+          configuredBinPath: "C:/ws-llama",
+          backendSource: "workspace",
+          binPathSource: "workspace",
+        },
+        "global",
+      ),
+    ).toEqual({ backend: undefined, binPath: undefined });
+
+    expect(
+      pickScopedBackendOverrides(
+        {
+          configuredBackend: "geniex-native",
+          configuredBinPath: "C:/opt-llama",
+          backendSource: "option",
+          binPathSource: "option",
+        },
+        "workspace",
+      ),
+    ).toEqual({ backend: "geniex-native", binPath: "C:/opt-llama" });
+
+    // bootstrapRuntime con config globale e nuovi modelli non deve copiare binPath/backend nel kilo.json del workspace
+    const files = memoryFiles({
+      "/virtual/repo/kilo.json": JSON.stringify({
+        provider: {
+          hexagon: {
+            name: "Hexagon Local Runtime",
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: "http://127.0.0.1:18803/v1", apiKey: "local" },
+            models: {},
+          },
+        },
+        model: "hexagon/Ornith-1.5-9B-Q4_0",
+        small_model: "hexagon/MiniCPM5-2B-Q4_K_M",
+      }),
+      "/virtual/cfg/kilo.jsonc": JSON.stringify({
+        provider: {
+          hexagon: {
+            options: {
+              baseURL: "http://127.0.0.1:18803/v1",
+              backend: "geniex-graft",
+              binPath: "C:/Users/leak-user/llama-cpp/llama-bin-win-cpu-arm64",
+            },
+          },
+        },
+      }),
+      "/virtual/repo/hexagon-models.ini":
+        "[Ornith-1.5-9B-Q4_0]\nmodel = /virtual/models/Ornith-1.5-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
+      "/virtual/models/Ornith-1.5-9B-Q4_0.gguf": "GGUF",
+      "/virtual/models/NewModel-2B.gguf": "GGUF",
+    });
+
+    const { fn: exec } = recordingExec((call) =>
+      call.command.endsWith("geniex.exe") ? okExec(GENIEX_VERSION_OUTPUT) : okExec(LLAMA_VERSION_OUTPUT),
+    );
+    const { fn: fetch } = recordingFetch((call) => routerResponse(call.url));
+
+    await bootstrapRuntime({
+      workspaceDir: "/virtual/repo",
+      modelsDir: "/virtual/models",
+      iniPath: "/virtual/repo/hexagon-models.ini",
+      configDir: "/virtual/cfg",
+      registryPath: "/virtual/reg.json",
+      mkdir: async () => {},
+      deps: {
+        exec,
+        fetch,
+        exists: async (p) => {
+          const norm = p.replace(/\\/g, "/");
+          if (norm.endsWith("geniex.exe") || norm.includes("llama-bin-win-cpu-arm64")) return true;
+          return files.exists(p);
+        },
+        readFile: files.readFile,
+        writeFile: files.writeFile,
+        listDir: async (d) =>
+          d.includes("models") ? ["Ornith-1.5-9B-Q4_0.gguf", "NewModel-2B.gguf"] : ALL_RUNTIME_FILES,
+        sleep: async () => {},
+        now: () => 0,
+      },
+    });
+
+    const updatedWs = JSON.parse(files.map.get("/virtual/repo/kilo.json")!);
+    expect(updatedWs.provider.hexagon.options.binPath).toBeUndefined();
+    expect(updatedWs.provider.hexagon.options.backend).toBeUndefined();
+
+    // hexagon_setup isolato per scope: workspace non eredita binPath globale e globale non eredita binPath workspace
+    const scopedFiles = memoryFiles({
+      "/virtual/ws-iso/kilo.json": JSON.stringify({
+        provider: {
+          hexagon: {
+            options: {
+              baseURL: "http://127.0.0.1:18803/v1",
+              backend: "llamacpp-native",
+              binPath: "C:/ws-only-bin",
+            },
+          },
+        },
+      }),
+      "/virtual/cfg-iso/kilo.jsonc": JSON.stringify({
+        provider: {
+          hexagon: {
+            options: {
+              baseURL: "http://127.0.0.1:18803/v1",
+            },
+          },
+        },
+      }),
+    });
+    const toolsIso = createHexagonTools({
+      fetch,
+      exec,
+      readFile: scopedFiles.readFile,
+      writeFile: scopedFiles.writeFile,
+      exists: scopedFiles.exists,
+      mkdir: async () => {},
+      workspaceDir: "/virtual/ws-iso",
+      configDir: "/virtual/cfg-iso",
+      iniPath: "/virtual/missing.ini",
+      registryPath: "/virtual/missing-reg.json",
+    });
+    await toolsIso.hexagon_setup.execute({ workspace: false }, undefined as never);
+    const updatedGlobalIso = JSON.parse(scopedFiles.map.get("/virtual/cfg-iso/kilo.jsonc")!);
+    expect(updatedGlobalIso.provider.hexagon.options.binPath).toBeUndefined();
+    expect(updatedGlobalIso.provider.hexagon.options.backend).toBeUndefined();
   });
 });

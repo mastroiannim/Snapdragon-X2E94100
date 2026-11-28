@@ -17,6 +17,7 @@ import {
   createRuntimeBackend,
   formatHttpHost,
   parseBackendKind,
+  pickScopedBackendOverrides,
   resolveBackendConfig,
   type OrchestratorKind,
   type RuntimeBackendKind,
@@ -71,6 +72,7 @@ interface ParsedFlags {
   checkRuntime: boolean;
   write: boolean;
   dryRun: boolean;
+  portable: boolean;
   json: boolean;
 }
 
@@ -98,6 +100,7 @@ function parseFlags(args: string[]): ParsedFlags {
     checkRuntime: false,
     write: false,
     dryRun: false,
+    portable: false,
     json: false,
   };
 
@@ -118,6 +121,8 @@ function parseFlags(args: string[]): ParsedFlags {
       parsed.write = true;
     } else if (arg === "--dry-run") {
       parsed.dryRun = true;
+    } else if (arg === "--portable") {
+      parsed.portable = true;
     } else if (arg === "--json") {
       parsed.json = true;
     } else if (arg === "--backend") {
@@ -222,6 +227,7 @@ async function main(): Promise<void> {
   const activeWorkspace = flags.workspaceArg ?? process.cwd();
 
   if (command === "setup") {
+    const targetScope = workspaceDir ? "workspace" : "global";
     const resolved = await resolveBackendConfig({
       backend: flags.backend,
       binPath: flags.binPath,
@@ -229,9 +235,10 @@ async function main(): Promise<void> {
       port: flags.port,
       orchestrator: flags.orchestrator,
       llamaSwapExe: flags.llamaSwapExe,
-      workspaceDir: activeWorkspace,
+      workspaceDir,
       deps: { exists: nodeDeps.exists, readFile: nodeDeps.readFile },
     });
+    const scoped = pickScopedBackendOverrides(resolved, targetScope);
     const host = flags.host ?? resolved.host;
     const port = flags.port ?? resolved.port;
     if (resolved.kind === "geniex-native") {
@@ -266,8 +273,8 @@ async function main(): Promise<void> {
       registryPath,
       host: flags.host ?? (host !== ROUTER_HOST ? host : undefined),
       port: flags.port ?? (port !== ROUTER_PORT ? port : undefined),
-      backend: resolved.configuredBackend,
-      binPath: resolved.configuredBinPath,
+      backend: scoped.backend,
+      binPath: scoped.binPath,
       skipIni: resolved.kind === "geniex-native",
       mainModel: flags.mainModel,
       smallModel: flags.smallModel,
@@ -419,13 +426,17 @@ async function main(): Promise<void> {
         timeoutMs: 1_500,
       });
       if (liveModels.length > 0) {
+        const scopedRemote = pickScopedBackendOverrides(
+          resolved,
+          workspaceDir ? "workspace" : "global",
+        );
         const res = await installProviderConfig({
           workspaceDir,
           iniPath,
           registryPath: defaultRegistryPath(),
           host: resolved.host,
           port: resolved.port,
-          backend: resolved.kind,
+          backend: scopedRemote.backend,
           skipIni: true,
           liveModels,
         });
@@ -480,6 +491,7 @@ async function main(): Promise<void> {
       console.log(`[hexagon-plugin] ${syncOutcome.message}`);
     }
 
+    const scopedLocal = pickScopedBackendOverrides(resolved, "workspace");
     const res = await syncDiscoveredModelsToIni({
       modelsDir,
       iniPath,
@@ -487,8 +499,8 @@ async function main(): Promise<void> {
       registryPath: defaultRegistryPath(),
       host: resolved.host,
       port: resolved.port,
-      backend: resolved.configuredBackend,
-      binPath: resolved.configuredBinPath,
+      backend: scopedLocal.backend,
+      binPath: scopedLocal.binPath,
       deps: nodeDeps,
     });
     console.log(`[hexagon-plugin] Modelli totali nel catalogo: ${res.totalModels}`);
@@ -613,7 +625,7 @@ async function main(): Promise<void> {
 
   if (command === "validate") {
     const configPath = flags.configPath ?? join(activeWorkspace, "kilo.json");
-    const result = await validateKiloConfig(configPath);
+    const result = await validateKiloConfig(configPath, { portable: flags.portable });
     if (flags.json) {
       console.log(JSON.stringify(result, null, 2));
     } else if (result.valid) {

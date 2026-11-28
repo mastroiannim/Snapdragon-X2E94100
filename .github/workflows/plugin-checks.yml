@@ -54,7 +54,7 @@ jobs:
         working-directory: plugins/hexagon-runtime
         run: npx vitest run --coverage
       - name: Validate Kilo config and agents natively (no Python)
-        run: node plugins/hexagon-runtime/dist/cli.js validate --workspace .
+        run: node plugins/hexagon-runtime/dist/cli.js validate --workspace . --portable
       - name: Verify setup-kilo.ps1 and launch-kilo.ps1 without Python in PATH
         shell: powershell
         run: .\tests\kilo-cli-no-python.ps1

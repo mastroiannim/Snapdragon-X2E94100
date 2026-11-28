@@ -6,7 +6,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DiscoveredModel } from "./discovery.js";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./models.js";
 import {
   BUNDLED_INI_PATH,
+  defaultPaths,
   parseModelsIni,
   resolveIniPath,
   ROUTER_HOST,
@@ -509,6 +510,20 @@ function formatBackupTimestamp(date: Date): string {
   );
 }
 
+function normalizePathForCompare(p: string): string {
+  const normalized = resolve(p).replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/** Verifica se `binPath` coincide con il percorso predefinito (`%USERPROFILE%/llama-cpp/llama-bin-win-cpu-arm64`). */
+export function isDefaultBinPath(
+  binPath: string,
+  defaultBinPath: string = defaultPaths().binPath,
+): boolean {
+  if (!binPath.trim()) return false;
+  return normalizePathForCompare(binPath) === normalizePathForCompare(defaultBinPath);
+}
+
 /**
  * Installa o aggiorna il provider Hexagon nella configurazione globale o di workspace.
  * Rifiuta la sovrascrittura se il target esiste ma non e' JSON/JSONC valido;
@@ -633,11 +648,14 @@ export async function installProviderConfig(
     (typeof existingHexOpts?.backend === "string"
       ? (existingHexOpts.backend as RuntimeBackendKind)
       : undefined);
+  const rawResolvedBinPath =
+    options.binPath?.trim() ||
+    (typeof existingHexOpts?.binPath === "string" ? existingHexOpts.binPath.trim() : "") ||
+    undefined;
   const resolvedBinPath =
-    options.binPath ??
-    (typeof existingHexOpts?.binPath === "string" && existingHexOpts.binPath.trim()
-      ? existingHexOpts.binPath.trim()
-      : undefined);
+    rawResolvedBinPath && !isDefaultBinPath(rawResolvedBinPath)
+      ? rawResolvedBinPath
+      : undefined;
 
   const provider = buildHexagonProvider(ini, {
     host: options.host,

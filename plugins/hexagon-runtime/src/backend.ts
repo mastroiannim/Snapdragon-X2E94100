@@ -156,6 +156,9 @@ export interface ResolveBackendConfigOptions {
   };
 }
 
+export type ConfigScope = "workspace" | "global";
+export type ConfigValueSource = "option" | "env" | "workspace" | "global";
+
 export interface ResolvedBackendConfig {
   kind: RuntimeBackendKind;
   binPath: string;
@@ -163,9 +166,35 @@ export interface ResolvedBackendConfig {
   port: number;
   orchestrator: OrchestratorKind;
   llamaSwapExe?: string;
-  source: "option" | "env" | "workspace" | "global" | "default";
+  source: ConfigValueSource | "default";
   configuredBackend?: RuntimeBackendKind;
   configuredBinPath?: string;
+  backendSource?: ConfigValueSource;
+  binPathSource?: ConfigValueSource;
+}
+
+/**
+ * Filtra `configuredBackend` e `configuredBinPath` per la persistenza su `kilo.json` / `kilo.jsonc`:
+ * accetta solo override espliciti (`option`) o valori gia' appartenenti allo stesso scope target,
+ * impedendo la propagazione di percorsi locali da config globali o variabili d'ambiente nel workspace.
+ */
+export function pickScopedBackendOverrides(
+  resolved: Pick<
+    ResolvedBackendConfig,
+    "configuredBackend" | "configuredBinPath" | "backendSource" | "binPathSource"
+  >,
+  targetScope: ConfigScope,
+): { backend?: RuntimeBackendKind; binPath?: string } {
+  return {
+    backend:
+      resolved.backendSource === "option" || resolved.backendSource === targetScope
+        ? resolved.configuredBackend
+        : undefined,
+    binPath:
+      resolved.binPathSource === "option" || resolved.binPathSource === targetScope
+        ? resolved.configuredBinPath
+        : undefined,
+  };
 }
 
 export interface CreateRuntimeBackendOptions {
@@ -324,6 +353,7 @@ export async function resolveBackendConfig(
   let kind: RuntimeBackendKind = DEFAULT_BACKEND_KIND;
   let source: ResolvedBackendConfig["source"] = "default";
   let configuredBackend: RuntimeBackendKind | undefined;
+  let backendSource: ConfigValueSource | undefined;
 
   const explicitBackend = options.backend?.trim();
   const envBackend = env.HEXAGON_BACKEND?.trim();
@@ -336,18 +366,22 @@ export async function resolveBackendConfig(
     kind = parseBackendKind(explicitBackend, "opzione/--backend");
     source = "option";
     configuredBackend = kind;
+    backendSource = "option";
   } else if (envBackend) {
     kind = parseBackendKind(envBackend, "HEXAGON_BACKEND");
     source = "env";
     configuredBackend = kind;
+    backendSource = "env";
   } else if (wsBackend) {
     kind = parseBackendKind(wsBackend, "config workspace");
     source = "workspace";
     configuredBackend = kind;
+    backendSource = "workspace";
   } else if (globalBackend) {
     kind = parseBackendKind(globalBackend, "config globale");
     source = "global";
     configuredBackend = kind;
+    backendSource = "global";
   }
 
   const explicitBinPath = options.binPath?.trim();
@@ -357,8 +391,21 @@ export async function resolveBackendConfig(
   const globalBinPath =
     typeof globalOpts?.binPath === "string" ? globalOpts.binPath.trim() : "";
 
-  const configuredBinPath =
-    explicitBinPath || envBinPath || wsBinPath || globalBinPath || undefined;
+  let configuredBinPath: string | undefined;
+  let binPathSource: ConfigValueSource | undefined;
+  if (explicitBinPath) {
+    configuredBinPath = explicitBinPath;
+    binPathSource = "option";
+  } else if (envBinPath) {
+    configuredBinPath = envBinPath;
+    binPathSource = "env";
+  } else if (wsBinPath) {
+    configuredBinPath = wsBinPath;
+    binPathSource = "workspace";
+  } else if (globalBinPath) {
+    configuredBinPath = globalBinPath;
+    binPathSource = "global";
+  }
   const binPath = configuredBinPath ?? defaultPaths(wsDir).binPath;
 
   const storedEndpoint =
@@ -381,6 +428,8 @@ export async function resolveBackendConfig(
     source,
     ...(configuredBackend ? { configuredBackend } : {}),
     ...(configuredBinPath ? { configuredBinPath } : {}),
+    ...(backendSource ? { backendSource } : {}),
+    ...(binPathSource ? { binPathSource } : {}),
   };
 }
 

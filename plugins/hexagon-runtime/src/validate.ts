@@ -32,6 +32,7 @@ export interface ValidateDeps {
   listDir?: ListDirFn;
   isDirectory?: IsDirFn;
   strict?: boolean;
+  portable?: boolean;
 }
 
 export interface AgentValidationResult {
@@ -51,6 +52,22 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 
 function isPositiveInt(val: unknown): val is number {
   return typeof val === "number" && Number.isInteger(val) && val > 0;
+}
+
+/**
+ * Rileva percorsi filesystem locali o dipendenti da utente/macchina
+ * (drive Windows C:\..., UNC \\..., POSIX assoluti /..., home ~/...)
+ * che non devono comparire nei file di configurazione condivisi su repo pubblici.
+ */
+export function isLocalFilesystemPath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return false;
+  return (
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    /^\\\\/.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    /^~(?:[\\/]|$)/.test(trimmed)
+  );
 }
 
 /** Verifica che l'URL usi protocollo HTTP e punti rigorosamente a loopback. */
@@ -465,6 +482,14 @@ export async function validateKiloConfig(
       !plugins.every((p) => typeof p === "string" && p.trim().length > 0)
     ) {
       issues.push("Campo 'plugin' in kilo.json deve essere una lista di stringhe non vuote.");
+    } else if (deps.portable) {
+      for (const p of plugins) {
+        if (isLocalFilesystemPath(p)) {
+          issues.push(
+            `Campo 'plugin' in kilo.json contiene un percorso filesystem locale non portabile: '${p}'.`,
+          );
+        }
+      }
     }
   }
 
@@ -499,7 +524,21 @@ export async function validateKiloConfig(
         if ("binPath" in opts && opts.binPath !== undefined) {
           if (typeof opts.binPath !== "string" || !opts.binPath.trim()) {
             issues.push(`Provider ${pname}.options.binPath deve essere un percorso non vuoto.`);
+          } else if (deps.portable && isLocalFilesystemPath(opts.binPath)) {
+            issues.push(
+              `Provider ${pname}.options.binPath contiene un percorso filesystem locale non portabile '${opts.binPath}' (usare ~/.config/kilo/kilo.jsonc o HEXAGON_BIN_PATH).`,
+            );
           }
+        }
+        if (
+          deps.portable &&
+          typeof opts.llamaSwapExe === "string" &&
+          opts.llamaSwapExe.trim() &&
+          isLocalFilesystemPath(opts.llamaSwapExe)
+        ) {
+          issues.push(
+            `Provider ${pname}.options.llamaSwapExe contiene un percorso filesystem locale non portabile '${opts.llamaSwapExe}'.`,
+          );
         }
       }
       const npmPkg = typeof pcfg.npm === "string" ? pcfg.npm : "";

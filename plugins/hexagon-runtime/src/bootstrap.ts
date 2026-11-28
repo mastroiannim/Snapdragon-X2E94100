@@ -8,6 +8,7 @@
 import { join } from "node:path";
 import {
   createRuntimeBackend,
+  pickScopedBackendOverrides,
   resolveBackendConfig,
   type RuntimeBackend,
   type RuntimeBackendKind,
@@ -203,6 +204,8 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     },
   });
 
+  const scoped = pickScopedBackendOverrides(resolved, "workspace");
+
   return {
     backend,
     host: resolved.host,
@@ -212,8 +215,8 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     orchestrator: resolved.orchestrator,
     llamaSwapExe: resolved.llamaSwapExe,
     llamaSwapConfigPath,
-    configuredBackend: resolved.configuredBackend,
-    configuredBinPath: resolved.configuredBinPath,
+    configuredBackend: scoped.backend,
+    configuredBinPath: scoped.binPath,
   };
 }
 
@@ -459,7 +462,7 @@ export async function runBootstrapCycle(
         registryPath: options.registryPath,
         host,
         port,
-        backend: backend.kind,
+        backend: configuredBackend,
         skipIni: true,
         liveModels,
         readFile: deps.readFile,

@@ -324,8 +324,8 @@ export async function bootstrapRuntime(
   });
   const serverExe = join(resolved.binPath, "llama-server.exe");
   const result = await runBootstrapCycle({
-    backend: resolved.kind,
-    binPath: resolved.binPath,
+    backend: options.backend,
+    binPath: options.binPath,
     workspaceDir: paths.workspaceDir,
     runtimeDir: resolved.binPath,
     geniexDir: paths.geniexDir,

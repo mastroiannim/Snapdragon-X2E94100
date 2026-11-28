@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  isLocalFilesystemPath,
   isLoopbackUrl,
   parseAgentFrontmatter,
   validateAgentConfig,
@@ -169,11 +170,11 @@ describe("validateAgentConfig e parseAgentFrontmatter", () => {
 });
 
 describe("validateKiloConfig e validateKiloAgents", () => {
-  it("valida la configurazione reale del repository (kilo.json + .kilo/agents)", async () => {
+  it("valida la configurazione reale del repository (kilo.json + .kilo/agents) in modalita' portabile", async () => {
     const repoRoot = dirname(dirname(dirname(import.meta.dirname)));
     const repoKiloJson = join(repoRoot, "kilo.json");
     if (existsSync(repoKiloJson)) {
-      const res = await validateKiloConfig(repoKiloJson);
+      const res = await validateKiloConfig(repoKiloJson, { portable: true });
       expect(res.issues).toEqual([]);
       expect(res.valid).toBe(true);
     }
@@ -308,5 +309,44 @@ describe("validateKiloConfig e validateKiloAgents", () => {
       strict: false,
     });
     expect(resNonStrict.valid).toBe(true);
+  });
+
+  it("isLocalFilesystemPath e validateKiloConfig(portable=true) bloccano percorsi locali in kilo.json", async () => {
+    expect(isLocalFilesystemPath("")).toBe(false);
+    expect(isLocalFilesystemPath("   ")).toBe(false);
+    expect(isLocalFilesystemPath("./plugins/hexagon-runtime")).toBe(false);
+    expect(isLocalFilesystemPath("@hexagon/kilo-plugin")).toBe(false);
+    expect(isLocalFilesystemPath("C:\\Users\\demo\\llama-bin")).toBe(true);
+    expect(isLocalFilesystemPath("\\\\server\\share\\llama")).toBe(true);
+    expect(isLocalFilesystemPath("/Users/demo/llama")).toBe(true);
+    expect(isLocalFilesystemPath("~/llama")).toBe(true);
+
+    const leaky = {
+      ...validConfigObject(),
+      plugin: ["C:/Users/demo/repo/plugins/hexagon-runtime"],
+    };
+    (leaky.provider.hexagon.options as Record<string, unknown>).binPath =
+      "C:\\Users\\demo\\llama-cpp\\llama-bin-win-cpu-arm64";
+    (leaky.provider.hexagon.options as Record<string, unknown>).llamaSwapExe =
+      "/home/demo/bin/llama-swap";
+
+    const resPortable = await validateKiloConfig("/virtual/leaky.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify(leaky),
+      isDirectory: async () => false,
+      portable: true,
+    });
+    expect(resPortable.valid).toBe(false);
+    expect(resPortable.issues.some((i) => i.includes("Campo 'plugin'"))).toBe(true);
+    expect(resPortable.issues.some((i) => i.includes("options.binPath"))).toBe(true);
+    expect(resPortable.issues.some((i) => i.includes("options.llamaSwapExe"))).toBe(true);
+
+    // Senza portable=true i percorsi binPath assoluti restano ammessi per workspace privati locali
+    const resLocal = await validateKiloConfig("/virtual/leaky.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify(leaky),
+      isDirectory: async () => false,
+    });
+    expect(resLocal.valid).toBe(true);
   });
 });

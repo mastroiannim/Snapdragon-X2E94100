@@ -2,8 +2,68 @@
 
 Integrazione sperimentale per eseguire modelli GGUF offline con `llama.cpp` su CPU Oryon, GPU Adreno (`GPUOpenCL`) e NPU Hexagon (`HTP0`), tramite il plugin **Kilo Code** (`@hexagon/kilo-plugin` in [plugins/hexagon-runtime/](plugins/hexagon-runtime/package.json)) e gli helper PowerShell locali. Non è un prodotto ufficiale né supportato da Qualcomm o Kilo Code.
 
-- **Get Started (guida operativa utente finale):** [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md)
+- **Guida operativa completa:** [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md)
 - **Contratto di compatibilità e diagnostica:** [docs/COMPATIBILITA.md](docs/COMPATIBILITA.md)
+
+## Come si usa (Utente finale)
+
+Puoi usare questo progetto in **due modalità**, entrambe 100% locali su `http://127.0.0.1:18803/v1` (nessun invio di dati verso il cloud):
+
+1. **Con Kilo Code** (coding agent locale da terminale/TUI con selezione automatica dei modelli e tool diagnostici);
+2. **Come server locale standalone OpenAI-compatible** (per collegare qualsiasi client/IDE compatibile o eseguire benchmark hardware).
+
+### Prerequisiti minimi
+
+- **Windows 11 ARM64** su Qualcomm Snapdragon supportato, con driver NPU/FastRPC e OpenCL installati.
+- **Qualcomm GenieX CLI** in `%LOCALAPPDATA%\GenieX CLI` (o nel `PATH`) e almeno un modello `.gguf` in `%USERPROFILE%\.cache\geniex\models` (es. scaricato con `geniex pull`).
+  - *Nota:* Internet serve solo alla prima preparazione per scaricare i frontend `llama.cpp` Windows ARM64 allineati al runtime GenieX; in alternativa puoi usare una build standalone con `--backend llamacpp-native` (dettagli in [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md)).
+- **Solo per Kilo Code:** **Node.js (v20+)** e **Kilo Code CLI** (`kilo` / `kilo.cmd` da `@kilocode/cli` nel `PATH`).
+
+### Opzione A — Coding agent locale con Kilo Code
+
+Dalla root del repository:
+
+```powershell
+# 1. Compila il plugin (solo la prima volta o dopo un aggiornamento del repo)
+cd plugins\hexagon-runtime
+npm install
+npm run build
+cd ..\..
+
+# 2. Controlla prerequisiti, runtime e conformità offline
+.\setup-kilo.ps1 -VerifyOffline
+
+# 3. Avvia router locale + Kilo Code TUI
+.\launch-kilo.ps1        # oppure doppio clic su launch-kilo.bat
+```
+
+- **Usare un ruolo specifico o un singolo prompt:** `.\launch-kilo.ps1 -Agent plan` oppure `.\launch-kilo.ps1 -Agent ask -Message "Verifica i modelli GGUF disponibili"`.
+- **Usare Hexagon in qualsiasi progetto sul PC:** esegui una volta `node .\plugins\hexagon-runtime\dist\cli.js setup --global`, poi lancia `kilo` in qualunque cartella.
+
+### Opzione B — Server locale standalone (senza Kilo Code)
+
+Avvia `llama-server.exe` con configurazione hardware automatica dai metadati `.gguf` e punta il tuo client a `http://127.0.0.1:18803/v1`:
+
+```powershell
+# Singolo modello (default: modalità Direct)
+.\launch-hexagon.ps1                                 # oppure llama-server.bat
+.\launch-hexagon.ps1 -Model "Ornith-1.5-9B-Q4_0.gguf"
+
+# Tutti i modelli caricati on-demand (modalità Router, genera hexagon-models.ini)
+.\launch-hexagon.ps1 -Mode Router                    # oppure llama-server-all.bat
+
+# Solo inventario modelli o anteprima comando senza avviare il server
+.\launch-hexagon.ps1 -ListOnly
+.\launch-hexagon.ps1 -Mode Router -DryRun
+```
+
+### Manutenzione e benchmark
+
+- **Controllo / riallineamento manuale runtime GenieX ↔ `llama.cpp`:** `.\sync-geniex.ps1` (sola lettura) oppure `.\sync-geniex.ps1 -Apply`.
+- **Benchmark prestazioni e telemetria PMIC:** `.\benchmark-hexagon.ps1` (genera `BENCHMARK_AUTO.md` e `.telemetry.json`).
+- **Log e stato locale:** `%LOCALAPPDATA%\Hexagon\logs\llama-server.log` e `%LOCALAPPDATA%\Hexagon\models-registry.json`.
+
+Per dettagli su ruoli agente, 7 tool integrati, backend (`geniex-graft`, `llamacpp-native`, `geniex-native`), orchestratore `llama-swap`, tuning `HEXAGON_*` e risoluzione problemi, consulta [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md).
 
 ## Architettura: due percorsi distinti
 
