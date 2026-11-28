@@ -8,7 +8,13 @@
 import { dirname, join } from "node:path";
 import { stripJsonComments, stripTrailingCommas } from "./config.js";
 import { nodeExists, nodeIsDirectory, nodeListDir, nodeReadFile } from "./os.js";
-import type { ExistsFn, IsDirFn, ListDirFn, ReadFileFn } from "./types.js";
+import {
+  RUNTIME_BACKEND_KINDS,
+  type ExistsFn,
+  type IsDirFn,
+  type ListDirFn,
+  type ReadFileFn,
+} from "./types.js";
 
 export const VALID_PERMISSION_ACTIONS = new Set(["ask", "allow", "deny"]);
 export const VALID_AGENT_MODES = new Set(["primary", "subagent", "all"]);
@@ -478,6 +484,23 @@ export async function validateKiloConfig(
       }
       if (typeof baseUrl !== "string" || !isLoopbackUrl(baseUrl)) {
         issues.push(`Provider ${pname} baseURL non punta a loopback: ${String(baseUrl)}`);
+      }
+      if (pname === "hexagon" && isPlainObject(opts)) {
+        if ("backend" in opts && opts.backend !== undefined) {
+          if (
+            typeof opts.backend !== "string" ||
+            !(RUNTIME_BACKEND_KINDS as readonly string[]).includes(opts.backend)
+          ) {
+            issues.push(
+              `Provider ${pname}.options.backend non valido '${String(opts.backend)}' (atteso uno di: ${RUNTIME_BACKEND_KINDS.join(", ")}).`,
+            );
+          }
+        }
+        if ("binPath" in opts && opts.binPath !== undefined) {
+          if (typeof opts.binPath !== "string" || !opts.binPath.trim()) {
+            issues.push(`Provider ${pname}.options.binPath deve essere un percorso non vuoto.`);
+          }
+        }
       }
       const npmPkg = typeof pcfg.npm === "string" ? pcfg.npm : "";
       if (npmPkg !== "@ai-sdk/openai-compatible") {

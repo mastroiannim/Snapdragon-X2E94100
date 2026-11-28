@@ -5,6 +5,15 @@
  */
 import type { GgufMetadata } from "./gguf.js";
 
+export const RUNTIME_BACKEND_KINDS = [
+  "geniex-graft",
+  "llamacpp-native",
+  "geniex-native",
+] as const;
+
+export type RuntimeBackendKind = (typeof RUNTIME_BACKEND_KINDS)[number];
+export const DEFAULT_BACKEND_KIND: RuntimeBackendKind = "geniex-graft";
+
 export interface ExecResult {
   code: number;
   stdout: string;

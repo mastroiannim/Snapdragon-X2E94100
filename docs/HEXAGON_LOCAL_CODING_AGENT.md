@@ -125,22 +125,42 @@ Durante una sessione, l'agente dispone di 7 tool dedicati per gestire e diagnost
 
 ---
 
+## Backend runtime supportati
+
+Il plugin astrae il runtime di inferenza dietro tre backend selezionabili (tutti vincolati a endpoint **loopback** `127.0.0.1` / `localhost` / `::1`):
+
+| Backend | Modello operativo | Quando usarlo | Requisiti |
+| :--- | :--- | :--- | :--- |
+| **`geniex-graft`** *(default)* | Ricompone i runtime `GenieX CLI\llama_cpp` con i frontend `llama.cpp` tramite `sync-geniex.ps1` e gestisce `llama-server.exe` + `hexagon-models.ini`. | Setup standard Windows ARM64 con accelerazione NPU/GPU e catalogo GGUF locale. | `geniex.exe`, `sync-geniex.ps1`, modelli `.gguf`. |
+| **`llamacpp-native`** | Usa un'installazione standalone di `llama-server.exe` e `llama-bench.exe` (`--bin-path` o `HEXAGON_BIN_PATH`) con `hexagon-models.ini`. | Build `llama.cpp` ARM64 native pronte all'uso senza dipendere da GenieX o innesti binari. | `llama-server.exe`, `llama-bench.exe`, modelli `.gguf`. |
+| **`geniex-native`** | Si collega a un endpoint OpenAI-compatible servito direttamente da GenieX (`/health` o `/v1/models`), senza innesti binari, spawn di `llama-server.exe` o `taskkill`. | Quando il server GenieX diretto è già avviato e gestito esternamente su loopback. | `geniex.exe` + server OpenAI-compatible GenieX attivo su loopback. |
+
+**Ordine di precedenza:** `--backend <kind>` / opzione esplicita > variabile d'ambiente `HEXAGON_BACKEND` > configurazione workspace (`kilo.json` → `provider.hexagon.options.backend`) > configurazione globale (`~/.config/kilo/kilo.jsonc`) > `"geniex-graft"`. Per i binari standalone è analoga la precedenza `--bin-path <dir>` > `HEXAGON_BIN_PATH` > `provider.hexagon.options.binPath`.
+
+```powershell
+# Esempi di configurazione backend
+node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --backend llamacpp-native --bin-path C:\llama-cpp\bin
+node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --backend geniex-native --host 127.0.0.1 --port 18803
+```
+
+---
+
 ## 6. Riferimento rapido comandi
 
 ### CLI del plugin (`cli.js`)
 
 ```powershell
-# Configura il workspace o il profilo globale (opzioni: --port, --host, --models-dir, --ini, --main-model, --small-model, --json)
+# Configura il workspace o il profilo globale (opzioni: --backend, --bin-path, --port, --host, --models-dir, --ini, --main-model, --small-model, --json)
 node .\plugins\hexagon-runtime\dist\cli.js setup --workspace
 node .\plugins\hexagon-runtime\dist\cli.js setup --global
 
-# Stato completo di router, modelli caricati e runtime GenieX
+# Stato completo di router, backend attivo, modelli caricati e runtime
 node .\plugins\hexagon-runtime\dist\cli.js status --check-runtime
 
-# Aggiorna hexagon-models.ini dai GGUF in cache e ricarica il router se necessario
+# Aggiorna hexagon-models.ini (o i modelli esposti su geniex-native) e verifica il router
 node .\plugins\hexagon-runtime\dist\cli.js sync
 
-# Valida schema kilo.json, loopback obbligatorio e agenti .kilo/agents/*.md
+# Valida schema kilo.json, loopback obbligatorio (per tutti i backend) e agenti .kilo/agents/*.md
 node .\plugins\hexagon-runtime\dist\cli.js validate --workspace .
 ```
 

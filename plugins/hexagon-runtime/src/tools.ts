@@ -6,6 +6,12 @@
  */
 import { tool } from "@kilocode/plugin";
 import {
+  createRuntimeBackend,
+  resolveBackendConfig,
+  type RuntimeBackend,
+  type RuntimeBackendKind,
+} from "./backend.js";
+import {
   isBenchmarkActive,
   parseBenchReport,
   parseOptionalNumber,
@@ -24,7 +30,9 @@ import {
   defaultLogsDir,
   defaultPaths,
   defaultServerLogPath,
-  restartServer,
+  getLoadedModels,
+  ROUTER_HOST,
+  ROUTER_PORT,
 } from "./process.js";
 import { collectStatus, type StatusOptions, type StatusReport, type OffloadInfo, type WarmUpInfo } from "./health.js";
 import { qualifyModel } from "./qualify.js";
@@ -81,12 +89,80 @@ export interface HexagonToolDeps {
   logPath?: string;
   logsDir?: string;
   workspaceDir: string;
-  sync: (options: { force?: boolean; stopServer?: boolean }) => Promise<SyncOutcome>;
+  backend?: RuntimeBackend | RuntimeBackendKind;
+  binPath?: string;
+  host?: string;
+  port?: number;
+  sync?: (options: { force?: boolean; stopServer?: boolean }) => Promise<SyncOutcome>;
   checkRuntime?: () => Promise<RuntimeCheck>;
 }
 
 /** Definizioni tool Kilo (zod) con output JSON stabile. */
 export function createHexagonTools(deps: HexagonToolDeps) {
+  const resolveToolContext = async (): Promise<{
+    backend: RuntimeBackend;
+    host: string;
+    port: number;
+    binPath: string;
+    configuredBackend?: RuntimeBackendKind;
+    configuredBinPath?: string;
+  }> => {
+    const paths = defaultPaths(deps.workspaceDir);
+    const exists = deps.exists ?? nodeExists;
+    const spawn = deps.spawn ?? nodeSpawn;
+    if (deps.backend && typeof deps.backend === "object") {
+      return {
+        backend: deps.backend,
+        host: deps.host ?? ROUTER_HOST,
+        port: deps.port ?? ROUTER_PORT,
+        binPath: deps.binPath ?? paths.binPath,
+        configuredBackend: deps.backend.kind,
+        configuredBinPath: deps.binPath,
+      };
+    }
+
+    const resolved = await resolveBackendConfig({
+      backend: deps.backend,
+      binPath: deps.binPath,
+      host: deps.host,
+      port: deps.port,
+      workspaceDir: deps.workspaceDir,
+      configDir: deps.configDir,
+      deps: { exists, readFile: deps.readFile },
+    });
+
+    const backend = createRuntimeBackend({
+      kind: resolved.kind,
+      workspaceDir: deps.workspaceDir,
+      binPath: resolved.binPath,
+      runtimeDir: resolved.binPath,
+      geniexDir: paths.geniexDir,
+      geniexExe: paths.geniexExe,
+      host: resolved.host,
+      port: resolved.port,
+      deps: {
+        exec: deps.exec,
+        fetch: deps.fetch,
+        spawn,
+        exists,
+        readFile: deps.readFile,
+        listDir: deps.listDir,
+        mkdir: deps.mkdir,
+        sleep: deps.sleep,
+        now: deps.now,
+      },
+    });
+
+    return {
+      backend,
+      host: resolved.host,
+      port: resolved.port,
+      binPath: resolved.binPath,
+      configuredBackend: resolved.configuredBackend,
+      configuredBinPath: resolved.configuredBinPath,
+    };
+  };
+
   return {
     hexagon_status: tool({
       description:
@@ -98,8 +174,12 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         "hexagon_sync senza eseguire comandi shell manuali.",
       args: {},
       async execute() {
+        const { backend, host, port } = await resolveToolContext();
         const status = await collectStatus({
+          backend: backend.kind,
           fetch: deps.fetch,
+          host,
+          port,
           now: deps.now,
           logPath: deps.logPath ?? defaultServerLogPath(),
           logsDir: deps.logsDir ?? defaultLogsDir(),
@@ -107,11 +187,11 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           exists: deps.exists,
           listDir: deps.listDir,
         });
-        if (deps.checkRuntime) {
-          status.runtime = await deps.checkRuntime().catch((error: unknown) => ({
-            error: error instanceof Error ? error.message : String(error),
-          }));
-        }
+        status.backend = backend.kind;
+        const checkFn = deps.checkRuntime ?? (() => backend.checkRuntime());
+        status.runtime = await checkFn().catch((error: unknown) => ({
+          error: error instanceof Error ? error.message : String(error),
+        }));
         return JSON.stringify(status, null, 2);
       },
     }),
@@ -122,12 +202,15 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         "avvio e verifica /health).",
       args: {},
       async execute() {
+        const { backend, host, port, binPath } = await resolveToolContext();
         const paths = defaultPaths(deps.workspaceDir);
         const iniPath = deps.iniPath ?? paths.iniPath;
         const modelsDir = deps.modelsDir ?? paths.modelsDir;
         const cycle = await runBootstrapCycle({
+          backend,
+          binPath,
           workspaceDir: deps.workspaceDir,
-          runtimeDir: paths.binPath,
+          runtimeDir: binPath,
           geniexDir: paths.geniexDir,
           geniexExe: paths.geniexExe,
           serverExe: paths.serverExe,
@@ -135,6 +218,9 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           iniPath,
           registryPath: deps.registryPath,
           configDir: deps.configDir,
+          logFile: deps.logPath,
+          host,
+          port,
           forceSync: true,
           ignoreIniErrors: true,
           ignoreCatalogErrors: true,
@@ -157,6 +243,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         const routerReloaded = cycle.server.started || cycle.reload.reloaded;
         return JSON.stringify(
           {
+            backend: cycle.backend,
             ...cycle.sync,
             ...(cycle.health ? { health: cycle.health } : {}),
             catalog: {
@@ -175,20 +262,16 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         "ricaricando hexagon-models.ini e verificando /health al termine.",
       args: {},
       async execute() {
+        const { backend, host, port } = await resolveToolContext();
         const paths = defaultPaths(deps.workspaceDir);
-        const res = await restartServer({
-          fetch: deps.fetch,
-          spawn: deps.spawn ?? nodeSpawn,
-          exec: deps.exec,
-          sleep: deps.sleep,
-          now: deps.now,
-          runtimeDir: paths.binPath,
-          serverExe: paths.serverExe,
+        const res = await backend.restart({
+          host,
+          port,
           iniPath: deps.iniPath ?? paths.iniPath,
           modelsDir: deps.modelsDir ?? paths.modelsDir,
           logFile: deps.logPath ?? defaultServerLogPath(),
         });
-        return JSON.stringify(res, null, 2);
+        return JSON.stringify({ backend: backend.kind, ...res }, null, 2);
       },
     }),
     hexagon_bench: tool({
@@ -210,10 +293,22 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           .describe("Pesi tensor-split (es. 85,15 o 75,25) se device multipli"),
       },
       async execute(args) {
+        const { backend, configuredBinPath } = await resolveToolContext();
+        if (!backend.supportsBenchmarkQualification) {
+          return JSON.stringify(
+            {
+              error: `Benchmark locale (llama-bench.exe) non supportato dal backend '${backend.kind}'.`,
+              backend: backend.kind,
+            },
+            null,
+            2,
+          );
+        }
         const report = await runBenchmark({
           exec: deps.exec,
           readFile: deps.readFile,
           workspaceDir: deps.workspaceDir,
+          binPath: configuredBinPath,
           model: args.model,
           device: args.device,
           tensorSplit: args.tensorSplit,
@@ -231,11 +326,23 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           .describe("Se true scrive kilo.json nel workspace locale; se false o omesso aggiorna la configurazione globale"),
       },
       async execute(args) {
+        const { backend, host, port, configuredBackend, configuredBinPath } =
+          await resolveToolContext();
         const paths = defaultPaths(deps.workspaceDir);
+        const liveModels =
+          backend.kind === "geniex-native"
+            ? await getLoadedModels({ fetch: deps.fetch, host, port, timeoutMs: 1_500 })
+            : undefined;
         const res = await installProviderConfig({
           workspaceDir: args.workspace ? deps.workspaceDir : undefined,
           configDir: deps.configDir,
           iniPath: deps.iniPath ?? paths.iniPath,
+          host: deps.host ?? (host !== ROUTER_HOST ? host : undefined),
+          port: deps.port ?? (port !== ROUTER_PORT ? port : undefined),
+          backend: configuredBackend,
+          binPath: configuredBinPath,
+          skipIni: backend.kind === "geniex-native",
+          liveModels,
           readFile: deps.readFile,
           writeFile: deps.writeFile,
           exists: deps.exists,
@@ -281,6 +388,17 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           .describe("Alias del modello da qualificare (es. Ornith-1.5-9B-Q4_0 o nome file .gguf)"),
       },
       async execute(args) {
+        const { backend, configuredBinPath } = await resolveToolContext();
+        if (!backend.supportsBenchmarkQualification) {
+          return JSON.stringify(
+            {
+              error: `Qualification Gate (llama-bench.exe) non supportato dal backend '${backend.kind}'.`,
+              backend: backend.kind,
+            },
+            null,
+            2,
+          );
+        }
         const modelsDir = deps.modelsDir ?? defaultPaths(deps.workspaceDir).modelsDir;
         const listDir = deps.listDir ?? nodeListDir;
         const exists = deps.exists ?? nodeExists;
@@ -305,6 +423,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           model: target,
           workspaceDir: deps.workspaceDir,
           modelsDir,
+          binPath: configuredBinPath,
           exec: deps.exec,
           readFile: deps.readFile,
           writeFile: deps.writeFile,

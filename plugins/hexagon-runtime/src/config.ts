@@ -28,7 +28,13 @@ import {
   loadRegistry,
   type ModelsRegistry,
 } from "./qualify.js";
-import type { MkdirFn, NowFn, ReadFileFn, WriteFileFn } from "./types.js";
+import type {
+  MkdirFn,
+  NowFn,
+  ReadFileFn,
+  RuntimeBackendKind,
+  WriteFileFn,
+} from "./types.js";
 
 export const RECOMMENDED_MAIN_MODEL = "Ornith-1.5-9B-Q4_0";
 export const RECOMMENDED_SMALL_MODEL = "MiniCPM5-2B-Q4_K_M";
@@ -275,9 +281,20 @@ export function buildHexagonProvider(
     liveModels?: string[];
     discoveredModels?: DiscoveredModel[];
     registry?: ModelsRegistry;
+    backend?: RuntimeBackendKind;
+    binPath?: string;
+    includeTestedDefaults?: boolean;
   } = {},
 ): HexagonProviderConfig {
-  const base = baseBuildHexagonProvider(ini, options.registry);
+  const base: HexagonProviderConfig =
+    options.includeTestedDefaults === false
+      ? {
+          name: "Hexagon Local Runtime",
+          npm: "@ai-sdk/openai-compatible",
+          options: { baseURL: `http://${ROUTER_HOST}:${ROUTER_PORT}/v1`, apiKey: "local" },
+          models: {},
+        }
+      : baseBuildHexagonProvider(ini, options.registry);
   if (options.discoveredModels) {
     for (const m of options.discoveredModels) {
       if (!m.id || m.status === "incompatible") continue;
@@ -297,11 +314,17 @@ export function buildHexagonProvider(
     for (const mid of options.liveModels) {
       if (!mid || base.models[mid]) continue;
       if (options.registry?.[mid]?.status === "incompatible") continue;
+      const reg = options.registry?.[mid];
+      const ctx =
+        reg?.status === "certified" && typeof reg.contextWindow === "number" && reg.contextWindow > 0
+          ? reg.contextWindow
+          : DEFAULT_CONTEXT_WINDOW;
+      const labelDevice = reg?.device || (options.backend === "geniex-native" ? "GenieX" : "HTP0");
       base.models[mid] = {
-        name: `${mid} (HTP0)`,
+        name: `${mid} (${labelDevice})`,
         limit: {
-          context: DEFAULT_CONTEXT_WINDOW,
-          output: outputLimitFor(DEFAULT_CONTEXT_WINDOW),
+          context: ctx,
+          output: outputLimitFor(ctx),
         },
       };
     }
@@ -309,7 +332,14 @@ export function buildHexagonProvider(
   if (options.host || options.port) {
     const host = options.host ?? ROUTER_HOST;
     const port = options.port ?? ROUTER_PORT;
-    base.options.baseURL = `http://${host}:${port}/v1`;
+    const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    base.options.baseURL = `http://${formattedHost}:${port}/v1`;
+  }
+  if (options.backend) {
+    base.options.backend = options.backend;
+  }
+  if (options.binPath) {
+    base.options.binPath = options.binPath;
   }
   return base;
 }
@@ -347,6 +377,9 @@ export interface SetupConfigOptions {
   registry?: ModelsRegistry;
   host?: string;
   port?: number;
+  backend?: RuntimeBackendKind;
+  binPath?: string;
+  skipIni?: boolean;
   liveModels?: string[];
   discoveredModels?: DiscoveredModel[];
   mainModel?: string;
@@ -366,6 +399,7 @@ export interface SetupResult {
   modelCount: number;
   mainModel?: string;
   smallModel?: string;
+  backend?: RuntimeBackendKind;
 }
 
 /**
@@ -495,26 +529,28 @@ export async function installProviderConfig(
         });
   const now = options.now ?? (() => Date.now());
 
-  let iniPath = options.iniPath;
-  if (!iniPath) {
-    const wsIni = options.workspaceDir ? join(options.workspaceDir, "hexagon-models.ini") : undefined;
-    const localAppData = process.env.LOCALAPPDATA;
-    const userIni = localAppData ? join(localAppData, "Hexagon", "hexagon-models.ini") : undefined;
-    if (wsIni && (await exists(wsIni))) {
-      iniPath = wsIni;
-    } else if (userIni && (await exists(userIni))) {
-      iniPath = userIni;
-    } else if (await exists(BUNDLED_INI_PATH)) {
-      iniPath = BUNDLED_INI_PATH;
-    } else {
-      iniPath = resolveIniPath({ workspaceDir: options.workspaceDir, exists: () => false });
-    }
-  }
   let iniContent = "";
-  try {
-    iniContent = await readFile(iniPath);
-  } catch {
-    /* fallback: parsing INI vuoto */
+  if (!options.skipIni) {
+    let iniPath = options.iniPath;
+    if (!iniPath) {
+      const wsIni = options.workspaceDir ? join(options.workspaceDir, "hexagon-models.ini") : undefined;
+      const localAppData = process.env.LOCALAPPDATA;
+      const userIni = localAppData ? join(localAppData, "Hexagon", "hexagon-models.ini") : undefined;
+      if (wsIni && (await exists(wsIni))) {
+        iniPath = wsIni;
+      } else if (userIni && (await exists(userIni))) {
+        iniPath = userIni;
+      } else if (await exists(BUNDLED_INI_PATH)) {
+        iniPath = BUNDLED_INI_PATH;
+      } else {
+        iniPath = resolveIniPath({ workspaceDir: options.workspaceDir, exists: () => false });
+      }
+    }
+    try {
+      iniContent = await readFile(iniPath);
+    } catch {
+      /* fallback: parsing INI vuoto */
+    }
   }
   const ini = parseModelsIni(iniContent);
   let registry = options.registry;
@@ -529,35 +565,6 @@ export async function installProviderConfig(
       registry = await loadRegistry(regPath, { readFile });
     }
   }
-  const provider = buildHexagonProvider(ini, {
-    host: options.host,
-    port: options.port,
-    liveModels: options.liveModels,
-    discoveredModels: options.discoveredModels,
-    registry,
-  });
-  const modelKeys = Object.keys(provider.models);
-
-  // Costruisce il pool dei modelli realmente presenti (cache / INI / router live / registry certified),
-  // evitando che TESTED_CONTEXT_WINDOWS forzi Ornith-1.5-9B-Q4_0 quando assente in cache.
-  const { candidateMap, hasRealDiscovery } = buildCandidatePool({
-    discoveredModels: options.discoveredModels,
-    ini,
-    extraIds: options.liveModels,
-    registry,
-  });
-  const selectionPool: ModelCandidateInfo[] = hasRealDiscovery
-    ? [...candidateMap.values()]
-    : modelKeys.map((id) => ({
-        id,
-        status: registry?.[id]?.status === "certified" ? "certified" : "untested",
-        prefillTokPerSec: registry?.[id]?.metrics?.prefillTokPerSec,
-        genTokPerSec: registry?.[id]?.metrics?.genTokPerSec,
-      }));
-
-  const selected = selectBestModels(selectionPool);
-  const mainModel = options.mainModel ?? selected.mainModel;
-  const smallModel = options.smallModel ?? selected.smallModel;
 
   let targetPath: string;
   if (options.workspaceDir) {
@@ -615,6 +622,69 @@ export async function installProviderConfig(
   }
 
   const existingProviders = (existing.provider as Record<string, unknown>) ?? {};
+  const existingHex = existingProviders.hexagon as Record<string, unknown> | undefined;
+  const existingHexOpts =
+    existingHex && typeof existingHex === "object" && existingHex.options && typeof existingHex.options === "object"
+      ? (existingHex.options as Record<string, unknown>)
+      : undefined;
+
+  const resolvedBackend =
+    options.backend ??
+    (typeof existingHexOpts?.backend === "string"
+      ? (existingHexOpts.backend as RuntimeBackendKind)
+      : undefined);
+  const resolvedBinPath =
+    options.binPath ??
+    (typeof existingHexOpts?.binPath === "string" && existingHexOpts.binPath.trim()
+      ? existingHexOpts.binPath.trim()
+      : undefined);
+
+  const provider = buildHexagonProvider(ini, {
+    host: options.host,
+    port: options.port,
+    liveModels: options.liveModels,
+    discoveredModels: options.discoveredModels,
+    registry,
+    backend: resolvedBackend,
+    binPath: resolvedBinPath,
+    includeTestedDefaults: !(
+      resolvedBackend === "geniex-native" && (options.liveModels?.length ?? 0) > 0
+    ),
+  });
+  if (
+    !options.host &&
+    !options.port &&
+    typeof existingHexOpts?.baseURL === "string" &&
+    existingHexOpts.baseURL.trim()
+  ) {
+    provider.options.baseURL = existingHexOpts.baseURL;
+  }
+  if (typeof existingHexOpts?.apiKey === "string" && existingHexOpts.apiKey) {
+    provider.options.apiKey = existingHexOpts.apiKey;
+  }
+  const modelKeys = Object.keys(provider.models);
+
+  // Costruisce il pool dei modelli realmente presenti (cache / INI / router live / registry certified),
+  // evitando che TESTED_CONTEXT_WINDOWS forzi Ornith-1.5-9B-Q4_0 quando assente in cache.
+  const { candidateMap, hasRealDiscovery } = buildCandidatePool({
+    discoveredModels: options.discoveredModels,
+    ini,
+    extraIds: options.liveModels,
+    registry,
+  });
+  const selectionPool: ModelCandidateInfo[] = hasRealDiscovery
+    ? [...candidateMap.values()]
+    : modelKeys.map((id) => ({
+        id,
+        status: registry?.[id]?.status === "certified" ? "certified" : "untested",
+        prefillTokPerSec: registry?.[id]?.metrics?.prefillTokPerSec,
+        genTokPerSec: registry?.[id]?.metrics?.genTokPerSec,
+      }));
+
+  const selected = selectBestModels(selectionPool);
+  const mainModel = options.mainModel ?? selected.mainModel;
+  const smallModel = options.smallModel ?? selected.smallModel;
+
   const mergedProviders = { ...existingProviders, hexagon: provider };
 
   const existingPlugins = Array.isArray(existing.plugin) ? existing.plugin : [];
@@ -715,6 +785,7 @@ export async function installProviderConfig(
       modelCount: modelKeys.length,
       mainModel,
       smallModel,
+      ...(resolvedBackend ? { backend: resolvedBackend } : {}),
     };
   }
 
@@ -744,5 +815,6 @@ export async function installProviderConfig(
     modelCount: modelKeys.length,
     mainModel,
     smallModel,
+    ...(resolvedBackend ? { backend: resolvedBackend } : {}),
   };
 }

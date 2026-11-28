@@ -14,7 +14,15 @@ import {
   type ThroughputTelemetry,
   type WarmUpTelemetry,
 } from "./telemetry.js";
-import type { ExistsFn, FetchFn, ListDirFn, NowFn, ReadFileFn, SleepFn } from "./types.js";
+import type {
+  ExistsFn,
+  FetchFn,
+  ListDirFn,
+  NowFn,
+  ReadFileFn,
+  RuntimeBackendKind,
+  SleepFn,
+} from "./types.js";
 
 export interface HealthOptions {
   fetch: FetchFn;
@@ -105,6 +113,7 @@ export type OffloadInfo = RealOffloadTelemetry;
 export type WarmUpInfo = WarmUpTelemetry;
 
 export interface StatusReport {
+  backend?: RuntimeBackendKind;
   router: { host: string; port: number; active: boolean; ready: boolean };
   latencyMs: number | null;
   loadedModels: string[];
@@ -117,6 +126,7 @@ export interface StatusReport {
 
 export interface StatusOptions {
   fetch: FetchFn;
+  backend?: RuntimeBackendKind;
   port?: number;
   host?: string;
   now?: NowFn;
@@ -249,8 +259,57 @@ export async function collectStatus(options: StatusOptions): Promise<StatusRepor
   const host = options.host ?? ROUTER_HOST;
   const port = options.port ?? ROUTER_PORT;
   const now = options.now ?? nodeNow;
-  const base = `http://${host}:${port}`;
+  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  const base = `http://${formattedHost}:${port}`;
   const start = now();
+  const backendTag = options.backend ? { backend: options.backend } : {};
+
+  if (options.backend === "geniex-native") {
+    let active = false;
+    let healthOk = false;
+    let modelsValid = false;
+    let loadedModels: string[] = [];
+    let probeError: string | undefined;
+
+    try {
+      const health = await options.fetch(`${base}/health`);
+      active = true;
+      healthOk = health.status === 200;
+    } catch (error) {
+      probeError = error instanceof Error ? error.message : String(error);
+    }
+
+    try {
+      const models = await options.fetch(`${base}/v1/models`);
+      active = true;
+      if (models.ok) {
+        const body = (await models.json().catch(() => null)) as
+          | { object?: unknown; data?: Array<{ id?: string }> }
+          | null;
+        if (body && (Array.isArray(body.data) || body.object === "list")) {
+          modelsValid = true;
+          loadedModels = (body.data ?? [])
+            .map((entry) => entry.id ?? "")
+            .filter((id) => id.length > 0);
+        }
+      }
+    } catch (error) {
+      if (!probeError) {
+        probeError = error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    const latencyMs = active ? now() - start : null;
+    const ready = active && (healthOk || modelsValid);
+    return {
+      ...backendTag,
+      router: { host, port, active, ready },
+      latencyMs,
+      loadedModels,
+      ...(!active && probeError ? { error: probeError } : {}),
+    };
+  }
+
   try {
     const health = await options.fetch(`${base}/health`);
     const latencyMs = now() - start;
@@ -269,6 +328,7 @@ export async function collectStatus(options: StatusOptions): Promise<StatusRepor
 
     const telemetry = await readTelemetryFromLogs(options, loadedModels);
     return {
+      ...backendTag,
       router: { host, port, active: true, ready: health.status === 200 },
       latencyMs,
       loadedModels,
@@ -279,6 +339,7 @@ export async function collectStatus(options: StatusOptions): Promise<StatusRepor
   } catch (error) {
     const telemetry = await readTelemetryFromLogs(options, []);
     return {
+      ...backendTag,
       router: { host, port, active: false, ready: false },
       latencyMs: null,
       loadedModels: [],

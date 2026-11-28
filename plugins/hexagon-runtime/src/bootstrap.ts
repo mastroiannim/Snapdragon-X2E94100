@@ -1,25 +1,27 @@
 /**
  * bootstrap.ts — Ciclo di bootstrap deterministico e unificato per il runtime Hexagon.
  *
- * Sequenza canonica condivisa tra avvio plugin (bootstrapRuntime) e tool manuale (hexagon_sync):
- *   1. Pre-check runtime (+ stopServer scoped se necessario aggiornare i binari)
- *   2. ensureRuntime (con -NoStopServer per evitare doppi riavvii o kill di server Direct)
- *   3. ensureModelsIni / syncDiscoveredModelsToIni (propagando CERTIFIED/INCOMPATIBLE)
- *   4. ensureServer
- *   5. waitForHealth
- *   6. reloadServerIfStale (solo se server gia' attivo, e solo su Router gestito verificato)
- *      + waitForHealth post-reload se riavviato
+ * Delega l'allineamento runtime, la readiness e il reload all'adapter `RuntimeBackend`
+ * selezionato (`geniex-graft` | `llamacpp-native` | `geniex-native`), orchestrando
+ * la sincronizzazione del catalogo locale (INI/GGUF) o remoto (/v1/models -> Kilo).
  */
+import {
+  createRuntimeBackend,
+  resolveBackendConfig,
+  type RuntimeBackend,
+  type RuntimeBackendKind,
+} from "./backend.js";
+import { installProviderConfig } from "./config.js";
 import {
   syncDiscoveredModelsToIni,
   type SyncModelsResult,
 } from "./discovery.js";
-import { waitForHealth, type HealthResult } from "./health.js";
+import type { HealthResult } from "./health.js";
 import {
   defaultServerLogPath,
   ensureModelsIni,
   ensureServer,
-  reloadServerIfStale,
+  getLoadedModels,
   ROUTER_HOST,
   ROUTER_PORT,
   stopServer,
@@ -28,7 +30,6 @@ import {
   type ReloadIfStaleResult,
 } from "./process.js";
 import {
-  checkRuntime,
   ensureRuntime,
   type RuntimePaths,
   type SyncOutcome,
@@ -74,6 +75,8 @@ export interface BootstrapCycleOptions {
   logFile?: string;
   host?: string;
   port?: number;
+  backend?: RuntimeBackend | RuntimeBackendKind;
+  binPath?: string;
   forceSync?: boolean;
   ignoreIniErrors?: boolean;
   ignoreCatalogErrors?: boolean;
@@ -83,6 +86,7 @@ export interface BootstrapCycleOptions {
 }
 
 export interface BootstrapCycleResult {
+  backend: RuntimeBackendKind;
   sync: SyncOutcome;
   ini: EnsureIniResult;
   catalog: SyncModelsResult;
@@ -98,23 +102,91 @@ const EMPTY_CATALOG: SyncModelsResult = {
   iniUpdated: false,
 };
 
-const NO_RELOAD: ReloadIfStaleResult = {
-  reloaded: false,
-  reason: "Nessun reload richiesto",
-  missingModels: [],
-  staleModels: [],
-};
+async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
+  backend: RuntimeBackend;
+  host: string;
+  port: number;
+  runtimeDir: string;
+  serverExe: string;
+  configuredBackend?: RuntimeBackendKind;
+  configuredBinPath?: string;
+}> {
+  const { deps } = options;
+  if (options.backend && typeof options.backend === "object") {
+    return {
+      backend: options.backend,
+      host: options.host ?? ROUTER_HOST,
+      port: options.port ?? ROUTER_PORT,
+      runtimeDir: options.binPath ?? options.runtimeDir,
+      serverExe: options.serverExe,
+      configuredBackend: options.backend.kind,
+      configuredBinPath: options.binPath,
+    };
+  }
+
+  const resolved = await resolveBackendConfig({
+    backend: options.backend,
+    binPath: options.binPath,
+    host: options.host,
+    port: options.port,
+    workspaceDir: options.workspaceDir,
+    configDir: options.configDir,
+    deps: { exists: deps.exists, readFile: deps.readFile },
+  });
+
+  const effectiveBinPath = options.binPath ?? options.runtimeDir;
+  const backend = createRuntimeBackend({
+    kind: resolved.kind,
+    workspaceDir: options.workspaceDir,
+    binPath: effectiveBinPath,
+    runtimeDir: effectiveBinPath,
+    geniexDir: options.geniexDir,
+    geniexExe: options.geniexExe,
+    serverExe: options.serverExe,
+    host: resolved.host,
+    port: resolved.port,
+    deps: {
+      exec: deps.exec,
+      fetch: deps.fetch,
+      spawn: deps.spawn,
+      exists: deps.exists,
+      readFile: deps.readFile,
+      listDir: deps.listDir,
+      mkdir: deps.mkdir,
+      sleep: deps.sleep,
+      now: deps.now,
+    },
+  });
+
+  return {
+    backend,
+    host: resolved.host,
+    port: resolved.port,
+    runtimeDir: effectiveBinPath,
+    serverExe: options.serverExe,
+    configuredBackend: resolved.configuredBackend,
+    configuredBinPath: resolved.configuredBinPath,
+  };
+}
 
 export async function runBootstrapCycle(
   options: BootstrapCycleOptions,
 ): Promise<BootstrapCycleResult> {
   const { deps } = options;
-  const host = options.host ?? ROUTER_HOST;
-  const port = options.port ?? ROUTER_PORT;
+  const {
+    backend,
+    host,
+    port,
+    runtimeDir,
+    serverExe,
+    configuredBackend,
+    configuredBinPath,
+  } = await resolveCycleBackend(options);
+
   const runtimePaths: RuntimePaths = {
     geniexExe: options.geniexExe,
-    llamaServerExe: options.serverExe,
-    runtimeDir: options.runtimeDir,
+    llamaServerExe: serverExe,
+    runtimeDir,
   };
 
   let stoppedManagedForSync = false;
@@ -122,10 +194,10 @@ export async function runBootstrapCycle(
 
   try {
     if (options.syncFn) {
-      if (options.forceSync) {
+      if (options.forceSync && backend.kind === "geniex-graft") {
         stoppedManagedForSync = await stopServer({
           exec: deps.exec,
-          serverExe: options.serverExe,
+          serverExe,
           iniPath: options.iniPath,
           modelsDir: options.modelsDir,
           host,
@@ -133,18 +205,15 @@ export async function runBootstrapCycle(
         });
       }
       sync = await options.syncFn({ force: options.forceSync });
-    } else {
+    } else if (backend.kind === "geniex-graft") {
       const listDir = deps.listDir ?? (async () => []);
       const syncDeps = { exec: deps.exec, exists: deps.exists, listDir };
-      const before = await checkRuntime(runtimePaths, syncDeps, {
-        workspaceDir: options.workspaceDir,
-        geniexDir: options.geniexDir,
-      });
+      const before = await backend.checkRuntime();
 
       if (options.forceSync || before.needsSync) {
         stoppedManagedForSync = await stopServer({
           exec: deps.exec,
-          serverExe: options.serverExe,
+          serverExe,
           iniPath: options.iniPath,
           modelsDir: options.modelsDir,
           host,
@@ -153,7 +222,7 @@ export async function runBootstrapCycle(
         sync = await ensureRuntime({
           paths: runtimePaths,
           workspaceDir: options.workspaceDir,
-          binPath: options.runtimeDir,
+          binPath: runtimeDir,
           geniexDir: options.geniexDir,
           force: true,
           stopServer: false,
@@ -168,14 +237,19 @@ export async function runBootstrapCycle(
           check: before,
         };
       }
+    } else {
+      sync = await backend.syncRuntime({
+        force: options.forceSync,
+        stopServer: false,
+      });
     }
   } catch (err) {
     if (stoppedManagedForSync && deps.spawn) {
       await ensureServer({
         fetch: deps.fetch,
         spawn: deps.spawn,
-        runtimeDir: options.runtimeDir,
-        serverExe: options.serverExe,
+        runtimeDir,
+        serverExe,
         iniPath: options.iniPath,
         modelsDir: options.modelsDir,
         host,
@@ -189,7 +263,7 @@ export async function runBootstrapCycle(
   let ini: EnsureIniResult = { generated: false, modelCount: 0 };
   let catalog: SyncModelsResult = { ...EMPTY_CATALOG };
 
-  if (deps.writeFile) {
+  if (backend.supportsLocalIniCatalog && deps.writeFile) {
     const iniPromise = ensureModelsIni({
       iniPath: options.iniPath,
       workspaceDir: options.workspaceDir,
@@ -214,6 +288,10 @@ export async function runBootstrapCycle(
         workspaceDir: options.workspaceDir,
         configDir: options.configDir,
         registryPath: options.registryPath,
+        host,
+        port,
+        backend: configuredBackend,
+        binPath: configuredBinPath,
         deps: {
           listDir: deps.listDir,
           exists: deps.exists,
@@ -230,78 +308,60 @@ export async function runBootstrapCycle(
     }
   }
 
-  let server: EnsureServerResult = {
-    started: false,
-    reason: "spawn non configurato",
-  };
-  if (deps.spawn) {
-    const startPromise = ensureServer({
-      fetch: deps.fetch,
-      spawn: deps.spawn,
-      runtimeDir: options.runtimeDir,
-      serverExe: options.serverExe,
-      iniPath: options.iniPath,
-      modelsDir: options.modelsDir,
-      host,
-      port,
-      logFile: options.logFile ?? defaultServerLogPath(),
-    });
-    server = options.ignoreServerErrors
-      ? await startPromise.catch((err) => ({
-          started: false,
-          reason: err instanceof Error ? err.message : String(err),
-        }))
-      : await startPromise;
-  }
-
-  const healthUrl = `http://${host}:${port}/health`;
-  const healthPromise = waitForHealth({
-    fetch: deps.fetch,
-    url: healthUrl,
-    sleep: deps.sleep,
-    now: deps.now,
+  const ready = await backend.ensureReady({
+    host,
+    port,
+    modelsDir: options.modelsDir,
+    iniPath: options.iniPath,
+    logFile: options.logFile,
+    ignoreServerErrors: options.ignoreServerErrors,
   });
-  let health: HealthResult | undefined = options.ignoreServerErrors
-    ? await healthPromise.catch(() => undefined)
-    : await healthPromise;
 
-  let reload: ReloadIfStaleResult = { ...NO_RELOAD };
-  if (!server.started && deps.spawn) {
-    const reloadPromise = reloadServerIfStale({
-      fetch: deps.fetch,
-      spawn: deps.spawn,
-      exec: deps.exec,
-      readFile: deps.readFile,
-      sleep: deps.sleep,
-      runtimeDir: options.runtimeDir,
-      serverExe: options.serverExe,
-      iniPath: options.iniPath,
-      modelsDir: options.modelsDir,
-      host,
-      port,
-      logFile: options.logFile ?? defaultServerLogPath(),
-    });
-    reload = options.ignoreServerErrors
-      ? await reloadPromise.catch((err) => ({
-          reloaded: false,
-          reason: err instanceof Error ? err.message : String(err),
-          missingModels: [],
-          staleModels: [],
-        }))
-      : await reloadPromise;
-
-    if (reload.reloaded) {
-      const postReloadHealth = waitForHealth({
+  if (!backend.supportsLocalIniCatalog && deps.writeFile) {
+    const syncRemoteCatalog = async (): Promise<SyncModelsResult> => {
+      const liveModels = await getLoadedModels({
         fetch: deps.fetch,
-        url: healthUrl,
-        sleep: deps.sleep,
+        host,
+        port,
+        timeoutMs: 1_500,
+      });
+      if (liveModels.length === 0) {
+        return { ...EMPTY_CATALOG };
+      }
+      await installProviderConfig({
+        workspaceDir: options.workspaceDir,
+        configDir: options.configDir,
+        registryPath: options.registryPath,
+        host,
+        port,
+        backend: backend.kind,
+        skipIni: true,
+        liveModels,
+        readFile: deps.readFile,
+        writeFile: deps.writeFile!,
+        exists: deps.exists,
+        mkdir: deps.mkdir,
         now: deps.now,
       });
-      health = options.ignoreServerErrors
-        ? await postReloadHealth.catch(() => undefined)
-        : await postReloadHealth;
-    }
+      return {
+        addedModels: liveModels,
+        removedModels: [],
+        totalModels: liveModels.length,
+        iniUpdated: false,
+      };
+    };
+    catalog = options.ignoreCatalogErrors
+      ? await syncRemoteCatalog().catch(() => ({ ...EMPTY_CATALOG }))
+      : await syncRemoteCatalog();
   }
 
-  return { sync, ini, catalog, server, ...(health ? { health } : {}), reload };
+  return {
+    backend: backend.kind,
+    sync,
+    ini,
+    catalog,
+    server: ready.server,
+    ...(ready.health ? { health: ready.health } : {}),
+    reload: ready.reload,
+  };
 }

@@ -25,6 +25,7 @@ import type {
   MkdirFn,
   ParseGgufFn,
   ReadFileFn,
+  RuntimeBackendKind,
   WriteFileFn,
 } from "./types.js";
 
@@ -708,6 +709,10 @@ export interface SyncModelsOptions {
   configDir?: string;
   registryPath?: string;
   registry?: ModelsRegistry;
+  host?: string;
+  port?: number;
+  backend?: RuntimeBackendKind;
+  binPath?: string;
   deps: SyncModelsDeps;
   inspectScript?: string;
   skipInspection?: boolean;
@@ -954,6 +959,10 @@ export async function syncDiscoveredModelsToIni(
       iniPath,
       registryPath: options.registryPath,
       registry,
+      host: options.host,
+      port: options.port,
+      backend: options.backend,
+      binPath: options.binPath,
       readFile: deps.readFile,
       writeFile: deps.writeFile,
       exists: deps.exists,

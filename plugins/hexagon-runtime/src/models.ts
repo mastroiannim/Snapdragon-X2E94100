@@ -7,6 +7,7 @@
  */
 import { ROUTER_PORT, type ModelsIni } from "./process.js";
 import type { ModelsRegistry } from "./qualify.js";
+import type { RuntimeBackendKind } from "./types.js";
 
 export const LOCAL_PROVIDER_ID = "hexagon";
 
@@ -161,7 +162,13 @@ export function outputLimitFor(contextWindow: number): number {
 export interface HexagonProviderConfig {
   name: string;
   npm: string;
-  options: { baseURL: string; apiKey: string };
+  options: {
+    baseURL: string;
+    apiKey: string;
+    backend?: RuntimeBackendKind;
+    binPath?: string;
+    [key: string]: unknown;
+  };
   models: Record<string, { name: string; limit: { context: number; output: number } }>;
 }
 

@@ -98,6 +98,7 @@ export interface QualifyOptions {
   model: DiscoveredModel;
   workspaceDir: string;
   modelsDir?: string;
+  binPath?: string;
   exec: ExecFn;
   readFile: ReadFileFn;
   writeFile?: WriteFileFn;
@@ -179,6 +180,7 @@ export async function qualifyModel(options: QualifyOptions): Promise<Qualificati
       exec,
       readFile,
       workspaceDir,
+      binPath: options.binPath,
       model: modelArg,
       device: model.device,
       tensorSplit: model.tensorSplit,

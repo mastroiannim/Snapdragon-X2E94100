@@ -7,7 +7,7 @@
  */
 import { dirname, join } from "node:path";
 import { BUNDLED_SYNC_SCRIPT } from "./process.js";
-import type { ExecFn, ExistsFn, ListDirFn } from "./types.js";
+import type { ExecFn, ExistsFn, ListDirFn, RuntimeBackendKind } from "./types.js";
 
 export const REQUIRED_RUNTIME_FILES = [
   "ggml.dll",
@@ -39,6 +39,17 @@ export interface RuntimeCheck {
   serverRunning?: boolean;
   scriptError?: string;
   needsSync: boolean;
+  backend?: RuntimeBackendKind;
+  binPath?: string;
+  devices?: string[];
+  llamaVersion?: string;
+  geniexInstalled?: boolean;
+  llamaServerInstalled?: boolean;
+  llamaBenchInstalled?: boolean;
+  endpointUrl?: string;
+  endpointIdentified?: boolean;
+  endpointReady?: boolean;
+  exposedModels?: string[];
 }
 
 export interface RuntimeDetails extends RuntimeCheck {
@@ -78,7 +89,7 @@ export function extractLlamaCommit(output: string): string | null {
   return match ? (match[1] ?? match[2]) : null;
 }
 
-function extractLabeledField(output: string, label: string): string | null {
+export function extractLabeledField(output: string, label: string): string | null {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const match = new RegExp(`${escaped}:\\s*([^\\r\\n]+)`, "i").exec(output);
   return match ? match[1].trim() : null;
@@ -125,7 +136,7 @@ interface ScriptRuntimeCheckResult {
   scriptError?: string;
 }
 
-async function resolveGeniexExecutable(
+export async function resolveGeniexExecutable(
   paths: RuntimePaths,
   deps: Pick<SyncDeps, "exists" | "exec">,
   options?: { geniexDir?: string; resolveFromPath?: boolean },

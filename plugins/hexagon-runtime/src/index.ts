@@ -7,17 +7,26 @@
  * export nominale per introspection e test.
  *
  * Hook:
- * - config: configurazione dinamica del provider hexagon (catalogo INI +
+ * - config: configurazione dinamica del provider hexagon (catalogo INI/live +
  *   contesti testati), senza scrittura di kilo.json;
- * - event/session.created: bootstrap del server locale (sync -> INI -> avvio
- *   -> health) e watchdog di recupero; session.deleted/server.instance.disposed
- *   fermano il watchdog quando non restano sessioni;
+ * - event/session.created: bootstrap tramite il RuntimeBackend selezionato
+ *   (geniex-graft | llamacpp-native | geniex-native) e watchdog di recupero;
  * - chat.params: reasoning_effort "none" sui modelli locali (tool-calling deterministico);
- * - tool: hexagon_status, hexagon_sync, hexagon_bench.
+ * - tool: hexagon_status, hexagon_sync, hexagon_restart, hexagon_bench,
+ *   hexagon_setup, hexagon_models, hexagon_qualify.
  */
+import { join } from "node:path";
 import type { Hooks, Plugin } from "@kilocode/plugin";
+import {
+  createRuntimeBackend,
+  formatHttpHost,
+  probeGeniexEndpoint,
+  resolveBackendConfig,
+  type ResolvedBackendConfig,
+  type RuntimeBackendKind,
+} from "./backend.js";
 import { runBootstrapCycle, type BootstrapCycleResult } from "./bootstrap.js";
-import { probeHealth, waitForHealth, type HealthResult } from "./health.js";
+import { probeHealth, type HealthResult } from "./health.js";
 import {
   buildCandidatePool,
   buildHexagonProvider,
@@ -38,7 +47,7 @@ import {
   defaultLogsDir,
   defaultPaths,
   defaultServerLogPath,
-  ensureServer,
+  getLoadedModels,
   parseModelsIni,
   type EnsureIniResult,
   type EnsureServerResult,
@@ -49,7 +58,7 @@ import {
   loadRegistry,
   type ModelsRegistry,
 } from "./qualify.js";
-import { checkRuntime, ensureRuntime, type SyncOutcome } from "./sync.js";
+import { type SyncOutcome } from "./sync.js";
 import { createHexagonTools } from "./tools.js";
 import type { MkdirFn, OsDeps } from "./types.js";
 import {
@@ -64,6 +73,7 @@ import {
 } from "./watcher.js";
 
 export interface BootstrapResult {
+  backend?: RuntimeBackendKind;
   sync: SyncOutcome;
   ini: EnsureIniResult;
   server: EnsureServerResult;
@@ -80,12 +90,14 @@ export interface RuntimeOptions {
   registryPath?: string;
   configDir?: string;
   mkdir?: MkdirFn;
+  backend?: RuntimeBackendKind;
+  binPath?: string;
+  host?: string;
+  port?: number;
 }
 
 /**
- * Bootstrap completo e deterministico:
- * ensureRuntime -> syncDiscoveredModelsToIni -> ensureServer -> waitForHealth ->
- * eventuale reloadServerIfStale solo su Router gestito verificato.
+ * Bootstrap completo e deterministico tramite l'adapter backend configurato.
  */
 export async function bootstrapRuntime(
   options: RuntimeOptions,
@@ -94,16 +106,30 @@ export async function bootstrapRuntime(
   const paths = defaultPaths(options.workspaceDir);
   const iniPath = options.iniPath ?? paths.iniPath;
   const modelsDir = options.modelsDir ?? paths.modelsDir;
-  const result = await runBootstrapCycle({
+  const resolved = await resolveBackendConfig({
+    backend: options.backend,
+    binPath: options.binPath,
+    host: options.host,
+    port: options.port,
     workspaceDir: paths.workspaceDir,
-    runtimeDir: paths.binPath,
+    configDir: options.configDir,
+    deps: { exists: deps.exists, readFile: deps.readFile },
+  });
+  const serverExe = join(resolved.binPath, "llama-server.exe");
+  const result = await runBootstrapCycle({
+    backend: resolved.kind,
+    binPath: resolved.binPath,
+    workspaceDir: paths.workspaceDir,
+    runtimeDir: resolved.binPath,
     geniexDir: paths.geniexDir,
     geniexExe: paths.geniexExe,
-    serverExe: paths.serverExe,
+    serverExe,
     modelsDir,
     iniPath,
     registryPath: options.registryPath,
     configDir: options.configDir,
+    host: resolved.host,
+    port: resolved.port,
     forceSync: false,
     ignoreIniErrors: false,
     ignoreCatalogErrors: true,
@@ -123,6 +149,7 @@ export async function bootstrapRuntime(
     },
   });
   return {
+    backend: result.backend,
     sync: result.sync,
     ini: result.ini,
     server: result.server,
@@ -172,23 +199,79 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     process.env.HEXAGON_ENABLE_AUTO_BENCHMARK === "1" ||
     process.env.HEXAGON_ENABLE_AUTO_BENCHMARK === "true";
 
-  const recover = async (): Promise<void> => {
-    await ensureServer({
-      fetch: deps.fetch,
-      spawn: deps.spawn,
-      runtimeDir: paths.binPath,
-      serverExe: paths.serverExe,
-      iniPath,
-      modelsDir,
-      logFile: defaultServerLogPath(),
+  const canReadConfig = Boolean(options.deps?.readFile) || !options.deps;
+  const resolveActiveConfig = (
+    configOptions?: Record<string, unknown>,
+  ): Promise<ResolvedBackendConfig> =>
+    resolveBackendConfig({
+      backend: options.backend,
+      binPath: options.binPath,
+      host: options.host,
+      port: options.port,
+      workspaceDir,
+      configDir: options.configDir,
+      configOptions,
+      deps: canReadConfig
+        ? { exists: deps.exists, readFile: deps.readFile }
+        : { exists: async () => false, readFile: deps.readFile },
     });
-    await waitForHealth({ fetch: deps.fetch, sleep: deps.sleep, now: deps.now });
+
+  const makeBackend = (resolved: ResolvedBackendConfig) =>
+    createRuntimeBackend({
+      kind: resolved.kind,
+      workspaceDir,
+      binPath: resolved.binPath,
+      runtimeDir: resolved.binPath,
+      geniexDir: paths.geniexDir,
+      geniexExe: paths.geniexExe,
+      host: resolved.host,
+      port: resolved.port,
+      deps: {
+        exec: deps.exec,
+        fetch: deps.fetch,
+        spawn: deps.spawn,
+        exists: deps.exists,
+        readFile: deps.readFile,
+        listDir: deps.listDir,
+        mkdir: options.mkdir,
+        sleep: deps.sleep,
+        now: deps.now,
+      },
+    });
+
+  const recover = async (): Promise<void> => {
+    const resolved = await resolveActiveConfig();
+    const backend = makeBackend(resolved);
+    await backend.ensureReady({
+      host: resolved.host,
+      port: resolved.port,
+      modelsDir,
+      iniPath,
+      logFile: defaultServerLogPath(),
+      ignoreServerErrors: false,
+    });
   };
 
-  const ensureWatchdog = (): void => {
+  const ensureWatchdog = (resolved: ResolvedBackendConfig): void => {
     if (watchdog) return;
+    const probe = async (): Promise<"ready" | "loading" | "down"> => {
+      if (resolved.kind === "geniex-native") {
+        const res = await probeGeniexEndpoint({
+          fetch: deps.fetch,
+          host: resolved.host,
+          port: resolved.port,
+          now: deps.now,
+        });
+        if (!res.listening) return "down";
+        return res.ready ? "ready" : "loading";
+      }
+      return probeHealth({
+        fetch: deps.fetch,
+        url: `http://${formatHttpHost(resolved.host)}:${resolved.port}/health`,
+      });
+    };
     watchdog = startWatchdogFn({
-      probe: () => probeHealth({ fetch: deps.fetch }),
+      probe,
       recover,
       intervalMs: options.watchdogIntervalMs,
       onError: (error: unknown) => {
@@ -202,8 +285,10 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     watchdog = null;
   };
 
-  const ensureModelWatcher = (): void => {
-    if (modelWatcher || options.disableModelWatcher) return;
+  const ensureModelWatcher = (resolved: ResolvedBackendConfig): void => {
+    if (modelWatcher || options.disableModelWatcher || resolved.kind === "geniex-native") {
+      return;
+    }
     modelWatcher = startModelWatcherFn({
       modelsDir,
       workspaceDir: paths.workspaceDir,
@@ -213,8 +298,8 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       mkdir: options.mkdir,
       fetch: deps.fetch,
       spawn: deps.spawn,
-      runtimeDir: paths.binPath,
-      serverExe: paths.serverExe,
+      runtimeDir: resolved.binPath,
+      serverExe: join(resolved.binPath, "llama-server.exe"),
       sleep: deps.sleep,
       listDir: deps.listDir,
       exists: deps.exists,
@@ -248,10 +333,11 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       // Serializza il bootstrap: sessioni parallele non avviano sequenze concorrenti
       if (!bootstrapPromise) {
         bootstrapPromise = bootstrap()
-          .then(() => {
+          .then(async () => {
+            const resolved = await resolveActiveConfig();
             if (sessions > 0) {
-              ensureWatchdog();
-              ensureModelWatcher();
+              ensureWatchdog(resolved);
+              ensureModelWatcher(resolved);
             }
           })
           .catch((error: unknown) => {
@@ -277,33 +363,62 @@ export function createHexagonHooks(options: HookOptions): Hooks {
   const registryPath = options.registryPath ?? defaultRegistryPath();
 
   const config: NonNullable<Hooks["config"]> = async (input) => {
-    let ini: ModelsIni | undefined;
-    if (await deps.exists(iniPath)) {
-      const text = await deps.readFile(iniPath).catch(() => "");
-      ini = parseModelsIni(text);
-    }
+    const existing = input.provider?.[LOCAL_PROVIDER_ID];
+    const resolved = await resolveActiveConfig(
+      existing?.options as Record<string, unknown> | undefined,
+    );
+
     let registry: ModelsRegistry | undefined;
     if (await deps.exists(registryPath)) {
       registry = await loadRegistry(registryPath, { readFile: deps.readFile });
     }
-    const canScanModelsDir = Boolean(options.deps?.listDir) || !options.deps;
+
+    let ini: ModelsIni | undefined;
     let discoveredModels: DiscoveredModel[] | undefined;
-    if (canScanModelsDir && (await deps.exists(modelsDir).catch(() => false))) {
-      discoveredModels = await scanModels({
-        modelsDir,
-        registry,
-        deps: {
-          listDir: deps.listDir,
-          exists: deps.exists,
-          exec: deps.exec,
-          isDirectory: deps.isDirectory,
-          readFile: deps.readFile,
-        },
-        skipInspection: true,
-      }).catch(() => undefined);
+    let liveModels: string[] | undefined;
+
+    if (resolved.kind === "geniex-native") {
+      liveModels = await getLoadedModels({
+        fetch: deps.fetch,
+        host: resolved.host,
+        port: resolved.port,
+        timeoutMs: 1_500,
+      }).catch(() => []);
+    } else {
+      if (await deps.exists(iniPath)) {
+        const text = await deps.readFile(iniPath).catch(() => "");
+        ini = parseModelsIni(text);
+      }
+      const canScanModelsDir = Boolean(options.deps?.listDir) || !options.deps;
+      if (canScanModelsDir && (await deps.exists(modelsDir).catch(() => false))) {
+        discoveredModels = await scanModels({
+          modelsDir,
+          registry,
+          deps: {
+            listDir: deps.listDir,
+            exists: deps.exists,
+            exec: deps.exec,
+            isDirectory: deps.isDirectory,
+            readFile: deps.readFile,
+          },
+          skipInspection: true,
+        }).catch(() => undefined);
+      }
     }
-    const provider = buildHexagonProvider(ini, { discoveredModels, registry });
-    const existing = input.provider?.[LOCAL_PROVIDER_ID];
+
+    const provider = buildHexagonProvider(ini, {
+      host: resolved.host,
+      port: resolved.port,
+      liveModels,
+      discoveredModels,
+      registry,
+      backend: resolved.configuredBackend,
+      binPath: resolved.configuredBinPath,
+      includeTestedDefaults: !(
+        resolved.kind === "geniex-native" && (liveModels?.length ?? 0) > 0
+      ),
+    });
+
     const mergedModels = { ...existing?.models, ...provider.models };
     if (registry) {
       for (const [id, prof] of Object.entries(registry)) {
@@ -328,7 +443,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     const { candidateMap, hasRealDiscovery } = buildCandidatePool({
       discoveredModels,
       ini,
-      extraIds: Object.keys(existing?.models ?? {}),
+      extraIds: [...(liveModels ?? []), ...Object.keys(existing?.models ?? {})],
       registry,
       testedIds: TESTED_CONTEXT_WINDOWS,
     });
@@ -411,33 +526,10 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       logPath: defaultServerLogPath(),
       logsDir: defaultLogsDir(),
       workspaceDir: paths.workspaceDir,
-      sync: ({ force, stopServer } = {}) =>
-        ensureRuntime({
-          paths: {
-            geniexExe: paths.geniexExe,
-            llamaServerExe: paths.serverExe,
-            runtimeDir: paths.binPath,
-          },
-          workspaceDir: paths.workspaceDir,
-          binPath: paths.binPath,
-          geniexDir: paths.geniexDir,
-          force,
-          stopServer: stopServer ?? false,
-          deps,
-        }),
-      checkRuntime: () =>
-        checkRuntime(
-          {
-            geniexExe: paths.geniexExe,
-            llamaServerExe: paths.serverExe,
-            runtimeDir: paths.binPath,
-          },
-          deps,
-          {
-            workspaceDir: paths.workspaceDir,
-            geniexDir: paths.geniexDir,
-          },
-        ),
+      backend: options.backend,
+      binPath: options.binPath,
+      host: options.host,
+      port: options.port,
     }),
   };
 }
@@ -453,4 +545,3 @@ export const pluginInit: Plugin = async (input) => {
 export const plugin = { id: "hexagon-runtime", server: pluginInit } as const;
 
 export default pluginInit;
-
