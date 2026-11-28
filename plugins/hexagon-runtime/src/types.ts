@@ -14,6 +14,13 @@ export const RUNTIME_BACKEND_KINDS = [
 export type RuntimeBackendKind = (typeof RUNTIME_BACKEND_KINDS)[number];
 export const DEFAULT_BACKEND_KIND: RuntimeBackendKind = "geniex-graft";
 
+export const ORCHESTRATOR_KINDS = ["llama-server", "llama-swap"] as const;
+export type OrchestratorKind = (typeof ORCHESTRATOR_KINDS)[number];
+export const DEFAULT_ORCHESTRATOR_KIND: OrchestratorKind = "llama-server";
+
+export const ROUTER_PORT = 18803;
+export const ROUTER_HOST = "127.0.0.1";
+
 export interface ExecResult {
   code: number;
   stdout: string;

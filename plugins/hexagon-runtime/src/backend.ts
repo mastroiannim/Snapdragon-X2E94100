@@ -19,6 +19,10 @@ import {
   waitForHealth,
   type HealthResult,
 } from "./health.js";
+import {
+  resolveLlamaSwapConfigPath,
+  resolveOrchestratorConfig,
+} from "./llama-swap.js";
 import { nodeNow, nodeSleep } from "./os.js";
 import {
   defaultPaths,
@@ -47,6 +51,8 @@ import {
 } from "./sync.js";
 import {
   DEFAULT_BACKEND_KIND,
+  DEFAULT_ORCHESTRATOR_KIND,
+  ORCHESTRATOR_KINDS,
   RUNTIME_BACKEND_KINDS,
   type ExecFn,
   type ExistsFn,
@@ -54,6 +60,7 @@ import {
   type ListDirFn,
   type MkdirFn,
   type NowFn,
+  type OrchestratorKind,
   type ReadFileFn,
   type RuntimeBackendKind,
   type SleepFn,
@@ -62,7 +69,14 @@ import {
 import { isLoopbackUrl } from "./validate.js";
 import type { RuntimeTuningConfig } from "./tuning.js";
 
-export { DEFAULT_BACKEND_KIND, RUNTIME_BACKEND_KINDS, type RuntimeBackendKind };
+export {
+  DEFAULT_BACKEND_KIND,
+  DEFAULT_ORCHESTRATOR_KIND,
+  ORCHESTRATOR_KINDS,
+  RUNTIME_BACKEND_KINDS,
+  type OrchestratorKind,
+  type RuntimeBackendKind,
+};
 
 export interface BackendDeps {
   exec: ExecFn;
@@ -85,6 +99,11 @@ export interface BackendReadyContext {
   modelsMax?: number;
   ignoreServerErrors?: boolean;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  watchConfig?: boolean;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface BackendReadyResult {
@@ -102,6 +121,11 @@ export interface BackendRestartContext {
   modelsMax?: number;
   platform?: NodeJS.Platform;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  watchConfig?: boolean;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface RuntimeBackend {
@@ -120,6 +144,8 @@ export interface ResolveBackendConfigOptions {
   binPath?: string;
   host?: string;
   port?: number;
+  orchestrator?: string;
+  llamaSwapExe?: string;
   workspaceDir?: string;
   configDir?: string;
   configOptions?: Record<string, unknown>;
@@ -135,6 +161,8 @@ export interface ResolvedBackendConfig {
   binPath: string;
   host: string;
   port: number;
+  orchestrator: OrchestratorKind;
+  llamaSwapExe?: string;
   source: "option" | "env" | "workspace" | "global" | "default";
   configuredBackend?: RuntimeBackendKind;
   configuredBinPath?: string;
@@ -155,6 +183,11 @@ export interface CreateRuntimeBackendOptions {
   resolveFromPath?: boolean;
   platform?: NodeJS.Platform;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  watchConfig?: boolean;
+  env?: NodeJS.ProcessEnv;
   deps: BackendDeps;
 }
 
@@ -332,12 +365,19 @@ export async function resolveBackendConfig(
     parseEndpointBaseUrl(workspaceOpts?.baseURL) ?? parseEndpointBaseUrl(globalOpts?.baseURL);
   const host = options.host?.trim() || storedEndpoint?.host || ROUTER_HOST;
   const port = options.port ?? storedEndpoint?.port ?? ROUTER_PORT;
+  const orchestrator = resolveOrchestratorConfig({
+    orchestrator: options.orchestrator,
+    env,
+  });
+  const llamaSwapExe = options.llamaSwapExe?.trim() || env.HEXAGON_LLAMA_SWAP_EXE?.trim() || undefined;
 
   return {
     kind,
     binPath,
     host,
     port,
+    orchestrator,
+    ...(llamaSwapExe ? { llamaSwapExe } : {}),
     source,
     ...(configuredBackend ? { configuredBackend } : {}),
     ...(configuredBinPath ? { configuredBinPath } : {}),
@@ -356,15 +396,22 @@ interface SharedLlamaServerParams {
   modelsMax?: number;
   ignoreServerErrors?: boolean;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  watchConfig?: boolean;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
   verifyBeforeSpawn?: () => Promise<void>;
 }
 
-/** Flusso condiviso di readiness/reload per backend basati su llama-server.exe. */
+/** Flusso condiviso di readiness/reload per backend basati su llama-server.exe / llama-swap. */
 async function ensureLlamaServerReady(
   params: SharedLlamaServerParams,
 ): Promise<BackendReadyResult> {
   const { deps, host, port } = params;
   const logFile = params.logFile ?? defaultServerLogPath();
+  const orchestrator = params.orchestrator ?? DEFAULT_ORCHESTRATOR_KIND;
 
   let server: EnsureServerResult = {
     started: false,
@@ -393,6 +440,14 @@ async function ensureLlamaServerReady(
         logFile,
         mkdir: deps.mkdir,
         tuning: params.tuning,
+        orchestrator,
+        llamaSwapExe: params.llamaSwapExe,
+        llamaSwapConfigPath: params.llamaSwapConfigPath,
+        watchConfig: params.watchConfig,
+        exists: deps.exists,
+        exec: deps.exec,
+        env: params.env,
+        platform: params.platform,
       });
     })();
     server = params.ignoreServerErrors
@@ -437,6 +492,13 @@ async function ensureLlamaServerReady(
       modelsMax: params.modelsMax,
       logFile,
       tuning: params.tuning,
+      orchestrator,
+      llamaSwapExe: params.llamaSwapExe,
+      llamaSwapConfigPath: params.llamaSwapConfigPath,
+      watchConfig: params.watchConfig,
+      exists: deps.exists,
+      env: params.env,
+      platform: params.platform,
     });
     reload = params.ignoreServerErrors
       ? await reloadPromise.catch((err) => ({
@@ -481,6 +543,12 @@ export class GeniexGraftBackend implements RuntimeBackend {
   private readonly modelsMax?: number;
   private readonly resolveFromPath?: boolean;
   private readonly tuning?: RuntimeTuningConfig;
+  private readonly orchestrator: OrchestratorKind;
+  private readonly llamaSwapExe?: string;
+  private readonly llamaSwapConfigPath: string;
+  private readonly watchConfig?: boolean;
+  private readonly env?: NodeJS.ProcessEnv;
+  private readonly platform?: NodeJS.Platform;
   private readonly deps: BackendDeps;
 
   constructor(options: CreateRuntimeBackendOptions) {
@@ -498,6 +566,16 @@ export class GeniexGraftBackend implements RuntimeBackend {
     this.modelsMax = options.modelsMax;
     this.resolveFromPath = options.resolveFromPath;
     this.tuning = options.tuning;
+    this.orchestrator = resolveOrchestratorConfig({
+      orchestrator: options.orchestrator,
+      env: options.env,
+    });
+    this.llamaSwapExe = options.llamaSwapExe;
+    this.llamaSwapConfigPath =
+      options.llamaSwapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: options.workspaceDir });
+    this.watchConfig = options.watchConfig;
+    this.env = options.env;
+    this.platform = options.platform;
     this.deps = options.deps;
   }
 
@@ -555,6 +633,12 @@ export class GeniexGraftBackend implements RuntimeBackend {
       modelsMax: ctx.modelsMax ?? this.modelsMax,
       ignoreServerErrors: ctx.ignoreServerErrors,
       tuning: ctx.tuning ?? this.tuning,
+      orchestrator: ctx.orchestrator ?? this.orchestrator,
+      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
+      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
+      watchConfig: ctx.watchConfig ?? this.watchConfig,
+      env: ctx.env ?? this.env,
+      platform: this.platform,
     });
   }
 
@@ -577,8 +661,14 @@ export class GeniexGraftBackend implements RuntimeBackend {
       modelsMax: ctx.modelsMax ?? this.modelsMax,
       logFile: ctx.logFile ?? defaultServerLogPath(),
       mkdir: this.deps.mkdir,
-      platform: ctx.platform,
+      platform: ctx.platform ?? this.platform,
       tuning: ctx.tuning ?? this.tuning,
+      orchestrator: ctx.orchestrator ?? this.orchestrator,
+      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
+      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
+      watchConfig: ctx.watchConfig ?? this.watchConfig,
+      exists: this.deps.exists,
+      env: ctx.env ?? this.env,
     });
   }
 }
@@ -611,6 +701,11 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
   private readonly modelsMax?: number;
   private readonly platform: NodeJS.Platform;
   private readonly tuning?: RuntimeTuningConfig;
+  private readonly orchestrator: OrchestratorKind;
+  private readonly llamaSwapExe?: string;
+  private readonly llamaSwapConfigPath: string;
+  private readonly watchConfig?: boolean;
+  private readonly env?: NodeJS.ProcessEnv;
   private readonly deps: BackendDeps;
 
   constructor(options: CreateRuntimeBackendOptions) {
@@ -623,6 +718,15 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
     this.modelsMax = options.modelsMax;
     this.platform = options.platform ?? process.platform;
     this.tuning = options.tuning;
+    this.orchestrator = resolveOrchestratorConfig({
+      orchestrator: options.orchestrator,
+      env: options.env,
+    });
+    this.llamaSwapExe = options.llamaSwapExe;
+    this.llamaSwapConfigPath =
+      options.llamaSwapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: options.workspaceDir });
+    this.watchConfig = options.watchConfig;
+    this.env = options.env;
     this.deps = options.deps;
   }
 
@@ -748,6 +852,12 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
       modelsMax: ctx.modelsMax ?? this.modelsMax,
       ignoreServerErrors: ctx.ignoreServerErrors,
       tuning: ctx.tuning ?? this.tuning,
+      orchestrator: ctx.orchestrator ?? this.orchestrator,
+      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
+      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
+      watchConfig: ctx.watchConfig ?? this.watchConfig,
+      env: ctx.env ?? this.env,
+      platform: this.platform,
       verifyBeforeSpawn: async () => {
         const serverBin = await this.resolveBinary(this.serverExe, "llama-server");
         if (!serverBin.found) {
@@ -778,8 +888,14 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
       modelsMax: ctx.modelsMax ?? this.modelsMax,
       logFile: ctx.logFile ?? defaultServerLogPath(),
       mkdir: this.deps.mkdir,
-      platform: ctx.platform,
+      platform: ctx.platform ?? this.platform,
       tuning: ctx.tuning ?? this.tuning,
+      orchestrator: ctx.orchestrator ?? this.orchestrator,
+      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
+      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
+      watchConfig: ctx.watchConfig ?? this.watchConfig,
+      exists: this.deps.exists,
+      env: ctx.env ?? this.env,
     });
   }
 }

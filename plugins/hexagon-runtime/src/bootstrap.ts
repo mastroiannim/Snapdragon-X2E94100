@@ -5,6 +5,7 @@
  * selezionato (`geniex-graft` | `llamacpp-native` | `geniex-native`), orchestrando
  * la sincronizzazione del catalogo locale (INI/GGUF) o remoto (/v1/models -> Kilo).
  */
+import { join } from "node:path";
 import {
   createRuntimeBackend,
   resolveBackendConfig,
@@ -18,10 +19,19 @@ import {
 } from "./discovery.js";
 import type { HealthResult } from "./health.js";
 import {
+  resolveConfiguredSmallModel,
+  resolveLlamaSwapConfigPath,
+  resolveOrchestratorConfig,
+  syncLlamaSwapConfig,
+  syncLlamaSwapConfigFromIni,
+  type SyncLlamaSwapConfigResult,
+} from "./llama-swap.js";
+import {
   defaultServerLogPath,
   ensureModelsIni,
   ensureServer,
   getLoadedModels,
+  parseModelsIni,
   ROUTER_HOST,
   ROUTER_PORT,
   stopServer,
@@ -42,6 +52,7 @@ import type {
   ListDirFn,
   MkdirFn,
   NowFn,
+  OrchestratorKind,
   ParseGgufFn,
   ReadFileFn,
   SleepFn,
@@ -79,6 +90,14 @@ export interface BootstrapCycleOptions {
   backend?: RuntimeBackend | RuntimeBackendKind;
   binPath?: string;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  watchConfig?: boolean;
+  smallModel?: string;
+  ttl?: number;
+  healthCheckTimeout?: number;
+  env?: NodeJS.ProcessEnv;
   forceSync?: boolean;
   ignoreIniErrors?: boolean;
   ignoreCatalogErrors?: boolean;
@@ -89,9 +108,11 @@ export interface BootstrapCycleOptions {
 
 export interface BootstrapCycleResult {
   backend: RuntimeBackendKind;
+  orchestrator?: OrchestratorKind;
   sync: SyncOutcome;
   ini: EnsureIniResult;
   catalog: SyncModelsResult;
+  llamaSwapConfig?: SyncLlamaSwapConfigResult;
   server: EnsureServerResult;
   health?: HealthResult;
   reload: ReloadIfStaleResult;
@@ -110,10 +131,20 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
   port: number;
   runtimeDir: string;
   serverExe: string;
+  orchestrator: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath: string;
   configuredBackend?: RuntimeBackendKind;
   configuredBinPath?: string;
 }> {
   const { deps } = options;
+  const orchestrator = resolveOrchestratorConfig({
+    orchestrator: options.orchestrator,
+    env: options.env,
+  });
+  const llamaSwapConfigPath =
+    options.llamaSwapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: options.workspaceDir });
+
   if (options.backend && typeof options.backend === "object") {
     return {
       backend: options.backend,
@@ -121,6 +152,9 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
       port: options.port ?? ROUTER_PORT,
       runtimeDir: options.binPath ?? options.runtimeDir,
       serverExe: options.serverExe,
+      orchestrator,
+      llamaSwapExe: options.llamaSwapExe,
+      llamaSwapConfigPath,
       configuredBackend: options.backend.kind,
       configuredBinPath: options.binPath,
     };
@@ -131,6 +165,9 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     binPath: options.binPath,
     host: options.host,
     port: options.port,
+    orchestrator: options.orchestrator,
+    llamaSwapExe: options.llamaSwapExe,
+    env: options.env,
     workspaceDir: options.workspaceDir,
     configDir: options.configDir,
     deps: { exists: deps.exists, readFile: deps.readFile },
@@ -148,6 +185,11 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     host: resolved.host,
     port: resolved.port,
     tuning: options.tuning,
+    orchestrator: resolved.orchestrator,
+    llamaSwapExe: resolved.llamaSwapExe,
+    llamaSwapConfigPath,
+    watchConfig: options.watchConfig,
+    env: options.env,
     deps: {
       exec: deps.exec,
       fetch: deps.fetch,
@@ -167,6 +209,9 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     port: resolved.port,
     runtimeDir: effectiveBinPath,
     serverExe: options.serverExe,
+    orchestrator: resolved.orchestrator,
+    llamaSwapExe: resolved.llamaSwapExe,
+    llamaSwapConfigPath,
     configuredBackend: resolved.configuredBackend,
     configuredBinPath: resolved.configuredBinPath,
   };
@@ -182,6 +227,9 @@ export async function runBootstrapCycle(
     port,
     runtimeDir,
     serverExe,
+    orchestrator,
+    llamaSwapExe,
+    llamaSwapConfigPath,
     configuredBackend,
     configuredBinPath,
   } = await resolveCycleBackend(options);
@@ -200,9 +248,12 @@ export async function runBootstrapCycle(
       if (options.forceSync && backend.kind === "geniex-graft") {
         stoppedManagedForSync = await stopServer({
           exec: deps.exec,
+          orchestrator,
           serverExe,
           iniPath: options.iniPath,
           modelsDir: options.modelsDir,
+          llamaSwapExe,
+          llamaSwapConfigPath,
           host,
           port,
         });
@@ -216,9 +267,12 @@ export async function runBootstrapCycle(
       if (options.forceSync || before.needsSync) {
         stoppedManagedForSync = await stopServer({
           exec: deps.exec,
+          orchestrator,
           serverExe,
           iniPath: options.iniPath,
           modelsDir: options.modelsDir,
+          llamaSwapExe,
+          llamaSwapConfigPath,
           host,
           port,
         });
@@ -259,6 +313,13 @@ export async function runBootstrapCycle(
         port,
         logFile: options.logFile ?? defaultServerLogPath(),
         tuning: options.tuning,
+        orchestrator,
+        llamaSwapExe,
+        llamaSwapConfigPath,
+        watchConfig: options.watchConfig,
+        exists: deps.exists,
+        exec: deps.exec,
+        env: options.env,
       }).catch(() => {});
     }
     throw err;
@@ -266,6 +327,7 @@ export async function runBootstrapCycle(
 
   let ini: EnsureIniResult = { generated: false, modelCount: 0 };
   let catalog: SyncModelsResult = { ...EMPTY_CATALOG };
+  let llamaSwapConfig: SyncLlamaSwapConfigResult | undefined;
 
   if (backend.supportsLocalIniCatalog && deps.writeFile) {
     const iniPromise = ensureModelsIni({
@@ -312,6 +374,57 @@ export async function runBootstrapCycle(
         ? await syncPromise.catch(() => ({ ...EMPTY_CATALOG }))
         : await syncPromise;
     }
+
+    if (orchestrator === "llama-swap") {
+      const syncSwapPromise = (async (): Promise<SyncLlamaSwapConfigResult> => {
+        const iniText = (await deps.exists(options.iniPath))
+          ? await deps.readFile(options.iniPath).catch(() => "")
+          : "";
+        const parsedIni = parseModelsIni(iniText);
+        const smallModel = await resolveConfiguredSmallModel({
+          explicitSmallModel: options.smallModel,
+          workspaceDir: options.workspaceDir,
+          configDir: options.configDir,
+          exists: deps.exists,
+          readFile: deps.readFile,
+        });
+        const sharedOpts = {
+          configPath: llamaSwapConfigPath,
+          registryPath: options.registryPath,
+          runtimeDir,
+          serverExe,
+          smallModel,
+          ttl: options.ttl,
+          healthCheckTimeout: options.healthCheckTimeout,
+          globals: parsedIni.globals,
+          tuning: options.tuning,
+          env: options.env,
+          deps: {
+            listDir: deps.listDir,
+            exists: deps.exists,
+            readFile: deps.readFile,
+            writeFile: deps.writeFile!,
+            exec: deps.exec,
+            mkdir: deps.mkdir,
+            parseGguf: deps.parseGguf,
+          },
+        };
+        if (deps.listDir && (await deps.exists(options.modelsDir))) {
+          return syncLlamaSwapConfig({
+            ...sharedOpts,
+            modelsDir: options.modelsDir,
+          });
+        }
+        return syncLlamaSwapConfigFromIni({
+          ...sharedOpts,
+          iniText,
+        });
+      })();
+      llamaSwapConfig =
+        options.ignoreCatalogErrors || options.ignoreIniErrors
+          ? await syncSwapPromise.catch(() => undefined)
+          : await syncSwapPromise;
+    }
   }
 
   const ready = await backend.ensureReady({
@@ -322,6 +435,11 @@ export async function runBootstrapCycle(
     logFile: options.logFile,
     ignoreServerErrors: options.ignoreServerErrors,
     tuning: options.tuning,
+    orchestrator,
+    llamaSwapExe,
+    llamaSwapConfigPath,
+    watchConfig: options.watchConfig,
+    env: options.env,
   });
 
   if (!backend.supportsLocalIniCatalog && deps.writeFile) {
@@ -364,9 +482,11 @@ export async function runBootstrapCycle(
 
   return {
     backend: backend.kind,
+    ...(orchestrator === "llama-swap" ? { orchestrator } : {}),
     sync,
     ini,
     catalog,
+    ...(llamaSwapConfig ? { llamaSwapConfig } : {}),
     server: ready.server,
     ...(ready.health ? { health: ready.health } : {}),
     reload: ready.reload,

@@ -46,6 +46,7 @@ import type {
   ListDirFn,
   MkdirFn,
   NowFn,
+  OrchestratorKind,
   ParseGgufFn,
   ReadFileFn,
   SleepFn,
@@ -95,6 +96,10 @@ export interface HexagonToolDeps {
   host?: string;
   port?: number;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  env?: NodeJS.ProcessEnv;
   sync?: (options: { force?: boolean; stopServer?: boolean }) => Promise<SyncOutcome>;
   checkRuntime?: () => Promise<RuntimeCheck>;
 }
@@ -106,32 +111,39 @@ export function createHexagonTools(deps: HexagonToolDeps) {
     host: string;
     port: number;
     binPath: string;
+    orchestrator: OrchestratorKind;
+    llamaSwapExe?: string;
     configuredBackend?: RuntimeBackendKind;
     configuredBinPath?: string;
   }> => {
     const paths = defaultPaths(deps.workspaceDir);
     const exists = deps.exists ?? nodeExists;
     const spawn = deps.spawn ?? nodeSpawn;
+    const resolved = await resolveBackendConfig({
+      backend: typeof deps.backend === "string" ? deps.backend : undefined,
+      binPath: deps.binPath,
+      host: deps.host,
+      port: deps.port,
+      orchestrator: deps.orchestrator,
+      llamaSwapExe: deps.llamaSwapExe,
+      env: deps.env,
+      workspaceDir: deps.workspaceDir,
+      configDir: deps.configDir,
+      deps: { exists, readFile: deps.readFile },
+    });
+
     if (deps.backend && typeof deps.backend === "object") {
       return {
         backend: deps.backend,
         host: deps.host ?? ROUTER_HOST,
         port: deps.port ?? ROUTER_PORT,
         binPath: deps.binPath ?? paths.binPath,
+        orchestrator: resolved.orchestrator,
+        llamaSwapExe: resolved.llamaSwapExe,
         configuredBackend: deps.backend.kind,
         configuredBinPath: deps.binPath,
       };
     }
-
-    const resolved = await resolveBackendConfig({
-      backend: deps.backend,
-      binPath: deps.binPath,
-      host: deps.host,
-      port: deps.port,
-      workspaceDir: deps.workspaceDir,
-      configDir: deps.configDir,
-      deps: { exists, readFile: deps.readFile },
-    });
 
     const backend = createRuntimeBackend({
       kind: resolved.kind,
@@ -142,6 +154,10 @@ export function createHexagonTools(deps: HexagonToolDeps) {
       geniexExe: paths.geniexExe,
       host: resolved.host,
       port: resolved.port,
+      orchestrator: resolved.orchestrator,
+      llamaSwapExe: resolved.llamaSwapExe,
+      llamaSwapConfigPath: deps.llamaSwapConfigPath,
+      env: deps.env,
       deps: {
         exec: deps.exec,
         fetch: deps.fetch,
@@ -160,6 +176,8 @@ export function createHexagonTools(deps: HexagonToolDeps) {
       host: resolved.host,
       port: resolved.port,
       binPath: resolved.binPath,
+      orchestrator: resolved.orchestrator,
+      llamaSwapExe: resolved.llamaSwapExe,
       configuredBackend: resolved.configuredBackend,
       configuredBinPath: resolved.configuredBinPath,
     };
@@ -176,7 +194,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         "hexagon_sync senza eseguire comandi shell manuali.",
       args: {},
       async execute() {
-        const { backend, host, port } = await resolveToolContext();
+        const { backend, host, port, orchestrator } = await resolveToolContext();
         const status = await collectStatus({
           backend: backend.kind,
           fetch: deps.fetch,
@@ -190,6 +208,9 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           listDir: deps.listDir,
         });
         status.backend = backend.kind;
+        if (orchestrator === "llama-swap") {
+          (status as StatusReport & { orchestrator?: OrchestratorKind }).orchestrator = orchestrator;
+        }
         const checkFn = deps.checkRuntime ?? (() => backend.checkRuntime());
         status.runtime = await checkFn().catch((error: unknown) => ({
           error: error instanceof Error ? error.message : String(error),
@@ -204,7 +225,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         "avvio e verifica /health).",
       args: {},
       async execute() {
-        const { backend, host, port, binPath } = await resolveToolContext();
+        const { backend, host, port, binPath, orchestrator, llamaSwapExe } = await resolveToolContext();
         const paths = defaultPaths(deps.workspaceDir);
         const iniPath = deps.iniPath ?? paths.iniPath;
         const modelsDir = deps.modelsDir ?? paths.modelsDir;
@@ -224,6 +245,10 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           host,
           port,
           tuning: deps.tuning,
+          orchestrator,
+          llamaSwapExe,
+          llamaSwapConfigPath: deps.llamaSwapConfigPath,
+          env: deps.env,
           forceSync: true,
           ignoreIniErrors: true,
           ignoreCatalogErrors: true,
@@ -247,6 +272,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         return JSON.stringify(
           {
             backend: cycle.backend,
+            ...(cycle.orchestrator ? { orchestrator: cycle.orchestrator } : {}),
             ...cycle.sync,
             ...(cycle.health ? { health: cycle.health } : {}),
             catalog: {
@@ -265,7 +291,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         "ricaricando hexagon-models.ini e verificando /health al termine.",
       args: {},
       async execute() {
-        const { backend, host, port } = await resolveToolContext();
+        const { backend, host, port, orchestrator, llamaSwapExe } = await resolveToolContext();
         const paths = defaultPaths(deps.workspaceDir);
         const res = await backend.restart({
           host,
@@ -274,6 +300,10 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           modelsDir: deps.modelsDir ?? paths.modelsDir,
           logFile: deps.logPath ?? defaultServerLogPath(),
           tuning: deps.tuning,
+          orchestrator,
+          llamaSwapExe,
+          llamaSwapConfigPath: deps.llamaSwapConfigPath,
+          env: deps.env,
         });
         return JSON.stringify({ backend: backend.kind, ...res }, null, 2);
       },

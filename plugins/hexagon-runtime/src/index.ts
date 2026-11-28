@@ -61,7 +61,7 @@ import {
 import { type SyncOutcome } from "./sync.js";
 import { createHexagonTools } from "./tools.js";
 import type { RuntimeTuningConfig } from "./tuning.js";
-import type { MkdirFn, OsDeps } from "./types.js";
+import type { MkdirFn, OrchestratorKind, OsDeps } from "./types.js";
 import {
   startWatchdog,
   type WatchdogHandle,
@@ -294,6 +294,10 @@ export interface RuntimeOptions {
   host?: string;
   port?: number;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -311,6 +315,9 @@ export async function bootstrapRuntime(
     binPath: options.binPath,
     host: options.host,
     port: options.port,
+    orchestrator: options.orchestrator,
+    llamaSwapExe: options.llamaSwapExe,
+    env: options.env,
     workspaceDir: paths.workspaceDir,
     configDir: options.configDir,
     deps: { exists: deps.exists, readFile: deps.readFile },
@@ -331,6 +338,10 @@ export async function bootstrapRuntime(
     host: resolved.host,
     port: resolved.port,
     tuning: options.tuning,
+    orchestrator: resolved.orchestrator,
+    llamaSwapExe: resolved.llamaSwapExe,
+    llamaSwapConfigPath: options.llamaSwapConfigPath,
+    env: options.env,
     forceSync: false,
     ignoreIniErrors: false,
     ignoreCatalogErrors: true,
@@ -418,6 +429,9 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       binPath: options.binPath,
       host: options.host,
       port: options.port,
+      orchestrator: options.orchestrator,
+      llamaSwapExe: options.llamaSwapExe,
+      env: options.env,
       workspaceDir,
       configDir: options.configDir,
       configOptions,
@@ -437,6 +451,10 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       host: resolved.host,
       port: resolved.port,
       tuning: options.tuning,
+      orchestrator: resolved.orchestrator,
+      llamaSwapExe: resolved.llamaSwapExe,
+      llamaSwapConfigPath: options.llamaSwapConfigPath,
+      env: options.env,
       deps: {
         exec: deps.exec,
         fetch: deps.fetch,
@@ -513,6 +531,11 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       runtimeDir: resolved.binPath,
       serverExe: join(resolved.binPath, "llama-server.exe"),
       sleep: deps.sleep,
+      orchestrator: resolved.orchestrator,
+      llamaSwapExe: resolved.llamaSwapExe,
+      llamaSwapConfigPath: options.llamaSwapConfigPath ?? paths.llamaSwapConfigPath,
+      tuning: options.tuning,
+      env: options.env,
       listDir: deps.listDir,
       exists: deps.exists,
       exec: deps.exec,
@@ -756,6 +779,10 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       host: options.host,
       port: options.port,
       tuning: options.tuning,
+      orchestrator: options.orchestrator,
+      llamaSwapExe: options.llamaSwapExe,
+      llamaSwapConfigPath: options.llamaSwapConfigPath,
+      env: options.env,
     }),
   };
 }

@@ -12,7 +12,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateModelsIni } from "./discovery.js";
 import { waitForHealth, type HealthResult } from "./health.js";
-import { nodeListDir, nodeSpawn, nodeWriteFile } from "./os.js";
+import {
+  buildLlamaSwapArgs,
+  extractModelIdsFromLlamaSwapYaml,
+  findManagedLlamaSwapProcesses,
+  isManagedLlamaSwapProcess,
+  resolveLlamaSwapConfigPath,
+  resolveLlamaSwapExecutable,
+  type ManagedLlamaSwapScope,
+} from "./llama-swap.js";
+import { nodeExists, nodeListDir, nodeSpawn, nodeWriteFile } from "./os.js";
 import type { ModelsRegistry } from "./qualify.js";
 import {
   DEFAULT_RUNTIME_TUNING,
@@ -22,28 +31,45 @@ import {
   type ResolvedRuntimeTuningConfig,
   type RuntimeTuningConfig,
 } from "./tuning.js";
-import type {
-  ExecFn,
-  ExistsFn,
-  FetchFn,
-  IsDirFn,
-  ListDirFn,
-  MkdirFn,
-  NowFn,
-  ParseGgufFn,
-  ReadFileFn,
-  SleepFn,
-  SpawnFn,
-  WriteFileFn,
+import {
+  DEFAULT_ORCHESTRATOR_KIND,
+  ORCHESTRATOR_KINDS,
+  ROUTER_HOST,
+  ROUTER_PORT,
+  type ExecFn,
+  type ExistsFn,
+  type FetchFn,
+  type IsDirFn,
+  type ListDirFn,
+  type MkdirFn,
+  type NowFn,
+  type OrchestratorKind,
+  type ParseGgufFn,
+  type ReadFileFn,
+  type SleepFn,
+  type SpawnFn,
+  type WriteFileFn,
 } from "./types.js";
 
 export type {
   KvCacheType,
   LoadMode,
+  ManagedLlamaSwapScope,
+  OrchestratorKind,
   ResolvedRuntimeTuningConfig,
   RuntimeTuningConfig,
 };
-export { DEFAULT_RUNTIME_TUNING, resolveRuntimeTuningConfig };
+export {
+  DEFAULT_ORCHESTRATOR_KIND,
+  DEFAULT_RUNTIME_TUNING,
+  findManagedLlamaSwapProcesses,
+  isManagedLlamaSwapProcess,
+  ORCHESTRATOR_KINDS,
+  resolveLlamaSwapConfigPath,
+  resolveRuntimeTuningConfig,
+  ROUTER_HOST,
+  ROUTER_PORT,
+};
 
 export const BUNDLED_ASSETS_DIR = fileURLToPath(new URL("../assets", import.meta.url));
 export const BUNDLED_INI_PATH = join(BUNDLED_ASSETS_DIR, "hexagon-models.ini");
@@ -90,9 +116,6 @@ export function resolveIniPath(options: ResolveIniOptions = {}): string {
   }
   return join(homedir(), "AppData", "Local", "Hexagon", "hexagon-models.ini");
 }
-
-export const ROUTER_PORT = 18803;
-export const ROUTER_HOST = "127.0.0.1";
 
 export interface ModelConfig {
   name: string;
@@ -198,7 +221,7 @@ export function buildDirectArgs(
   model: ModelConfig,
   globals: Record<string, string> = {},
   options: {
-    port?: number;
+    port?: number | string;
     host?: string;
     tuning?: RuntimeTuningConfig;
     env?: NodeJS.ProcessEnv;
@@ -288,12 +311,20 @@ export interface ServerProbeOptions {
   timeoutMs?: number;
 }
 
+function formatHttpHostLocal(host: string): string {
+  const trimmed = host.trim();
+  if (trimmed.includes(":") && !trimmed.startsWith("[")) {
+    return `[${trimmed}]`;
+  }
+  return trimmed;
+}
+
 /**
  * True se una qualsiasi risposta HTTP arriva sulla porta router: il processo
  * e' in ascolto (anche 503 durante il warm-up del grafo HTP).
  */
 export async function isServerActive(options: ServerProbeOptions): Promise<boolean> {
-  const host = options.host ?? ROUTER_HOST;
+  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 1_500);
@@ -322,6 +353,14 @@ export interface EnsureServerOptions {
   logFile?: string;
   mkdir?: MkdirFn;
   tuning?: RuntimeTuningConfig;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  watchConfig?: boolean;
+  exists?: ExistsFn;
+  exec?: ExecFn;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
 }
 
 export interface EnsureServerResult {
@@ -333,7 +372,7 @@ export interface EnsureServerResult {
 export interface RouterProbe {
   /** Una qualsiasi risposta HTTP arriva sulla porta router. */
   listening: boolean;
-  /** Il rispondente e' identificato come llama-server (shape /v1/models o /health). */
+  /** Il rispondente e' identificato come llama-server o llama-swap (shape /v1/models o /health). */
   identified: boolean;
 }
 
@@ -350,14 +389,22 @@ async function fetchWithTimeout(
   }
 }
 
+function isIdentifiedHealthPayload(parsed: unknown, ok: boolean): boolean {
+  if (parsed && typeof parsed === "object" && typeof (parsed as { status?: unknown }).status === "string") {
+    return true;
+  }
+  return ok && parsed === "OK";
+}
+
 /**
  * Verifica d'identita' del router: non basta una risposta HTTP qualsiasi.
- * llama-server e' riconosciuto dalla shape OpenAI di /v1/models (`data` array
- * o `object: "list"`) o, in fallback, dal campo `status` di /health. Un
- * processo estraneo che risponde sulla porta viene segnalato, non sovrascritto.
+ * Riconosce sia `llama-server` che `llama-swap` dalla shape OpenAI di `/v1/models`
+ * (`data` array o `object: "list"`) o, in fallback, da `/health` (`{ status: string }`
+ * di llama-server oppure plain-text `"OK"` di llama-swap). Un processo estraneo che
+ * risponde sulla porta viene segnalato, non sovrascritto.
  */
 export async function probeRouter(options: ServerProbeOptions): Promise<RouterProbe> {
-  const host = options.host ?? ROUTER_HOST;
+  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
   const base = `http://${host}:${port}`;
   let listening = false;
@@ -378,11 +425,24 @@ export async function probeRouter(options: ServerProbeOptions): Promise<RouterPr
   try {
     const health = await fetchWithTimeout(options, `${base}/health`);
     listening = true;
-    const body = (await health.json().catch(() => null)) as
-      | { status?: unknown }
-      | null;
-    if (body && typeof body.status === "string") {
-      return { listening: true, identified: true };
+    const rawText = await health.text().catch(() => "");
+    const trimmed = rawText.trim();
+    if (trimmed) {
+      if (health.ok && trimmed === "OK") {
+        return { listening: true, identified: true };
+      }
+      try {
+        if (isIdentifiedHealthPayload(JSON.parse(trimmed), health.ok)) {
+          return { listening: true, identified: true };
+        }
+      } catch {
+        /* testo non JSON diverso da "OK" */
+      }
+    } else {
+      const body = (await health.json().catch(() => null)) as unknown;
+      if (isIdentifiedHealthPayload(body, health.ok)) {
+        return { listening: true, identified: true };
+      }
     }
   } catch {
     /* nessuna risposta nemmeno su /health */
@@ -391,25 +451,59 @@ export async function probeRouter(options: ServerProbeOptions): Promise<RouterPr
 }
 
 /**
- * Avvia il server solo se la porta router e' libera. Se risponde un processo
- * identificato come llama-server non interferisce; se risponde un processo
+ * Avvia il server (llama-server o llama-swap) solo se la porta router e' libera.
+ * Se risponde un processo identificato non interferisce; se risponde un processo
  * estraneo rifiuta l'avvio (niente spawn su una porta occupata).
  */
 export async function ensureServer(
   options: EnsureServerOptions,
 ): Promise<EnsureServerResult> {
+  const orchestrator = options.orchestrator ?? DEFAULT_ORCHESTRATOR_KIND;
+  const label = orchestrator === "llama-swap" ? "llama-swap" : "llama-server";
   const probe = await probeRouter(options);
   if (probe.identified) {
     return {
       started: false,
-      reason: "llama-server identificato sulla porta router: nessuna interferenza",
+      reason: `${label} identificato sulla porta router: nessuna interferenza`,
     };
   }
   if (probe.listening) {
     throw new Error(
       `Porta ${options.port ?? ROUTER_PORT} occupata da un processo non identificato ` +
-      "come llama-server: avvio annullato per non interferire.",
+      `come ${label}: avvio annullato per non interferire.`,
     );
+  }
+  if (orchestrator === "llama-swap") {
+    const resolvedExe = await resolveLlamaSwapExecutable({
+      llamaSwapExe: options.llamaSwapExe,
+      env: options.env,
+      platform: options.platform,
+      exists: options.exists ?? nodeExists,
+      exec: options.exec,
+    });
+    if (!resolvedExe.found) {
+      throw new Error(resolvedExe.reason!);
+    }
+    const configPath = options.llamaSwapConfigPath ?? resolveLlamaSwapConfigPath();
+    const args = buildLlamaSwapArgs({
+      configPath,
+      host: options.host,
+      port: options.port,
+      watchConfig: options.watchConfig,
+    });
+    const child = options.spawn(resolvedExe.exePath, args, {
+      cwd: options.runtimeDir,
+      env: serverEnv(options.runtimeDir, options.env ?? process.env, undefined, options.tuning),
+      detached: true,
+    });
+    return {
+      started: true,
+      pid: child.pid,
+      reason:
+        options.watchConfig === false
+          ? "llama-swap avviato su loopback con ADSP_LIBRARY_PATH"
+          : "llama-swap avviato su loopback con ADSP_LIBRARY_PATH e --watch-config",
+    };
   }
   const args = buildRouterArgs(options);
   if (options.logFile) {
@@ -422,7 +516,7 @@ export async function ensureServer(
   }
   const child = options.spawn(options.serverExe, args, {
     cwd: options.runtimeDir,
-    env: serverEnv(options.runtimeDir, process.env, options.logFile, options.tuning),
+    env: serverEnv(options.runtimeDir, options.env ?? process.env, options.logFile, options.tuning),
     detached: true,
   });
   return {
@@ -450,6 +544,9 @@ export interface ManagedRouterScope {
 export interface StopServerOptions extends ManagedRouterScope {
   exec: ExecFn;
   platform?: NodeJS.Platform;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
 }
 
 function normalizePathForCompare(pathValue: string): string {
@@ -578,8 +675,11 @@ export function isManagedRouterProcess(
   return true;
 }
 
-/** Parsing output JSON (PowerShell Get-CimInstance) o testuale (`ps`) dei processi llama-server. */
-export function parseProcessListPayload(stdout: string): RouterProcessInfo[] {
+/** Parsing output JSON (PowerShell Get-CimInstance) o testuale (`ps`) dei processi router/orchestratore. */
+export function parseProcessListPayload(
+  stdout: string,
+  allowedNames: readonly string[] = ["llama-server"],
+): RouterProcessInfo[] {
   const trimmed = stdout.trim();
   if (!trimmed) return [];
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
@@ -627,7 +727,8 @@ export function parseProcessListPayload(stdout: string): RouterProcessInfo[] {
     const parentPid = Number.parseInt(match[2], 10);
     const commandLine = match[3].trim();
     const firstToken = tokenizeCommandLine(commandLine)[0] ?? "";
-    if (!firstToken.toLowerCase().includes("llama-server")) continue;
+    const firstLower = firstToken.toLowerCase();
+    if (!allowedNames.some((name) => firstLower.includes(name))) continue;
     out.push({
       pid,
       parentPid,
@@ -638,7 +739,9 @@ export function parseProcessListPayload(stdout: string): RouterProcessInfo[] {
   return out;
 }
 
-export async function listLlamaServerProcesses(
+async function listProcessesByWindowsImage(
+  imageName: string,
+  unixNames: readonly string[],
   exec: ExecFn,
   platform: NodeJS.Platform = process.platform,
 ): Promise<RouterProcessInfo[]> {
@@ -648,12 +751,31 @@ export async function listLlamaServerProcesses(
     ? [
         "-NoProfile",
         "-Command",
-        "$p = @(Get-CimInstance Win32_Process -Filter 'Name=''llama-server.exe''' -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine); ConvertTo-Json -InputObject $p -Compress",
+        `$p = @(Get-CimInstance Win32_Process -Filter 'Name=''${imageName}''' -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine); ConvertTo-Json -InputObject $p -Compress`,
       ]
     : ["-eo", "pid=,ppid=,args="];
   const res = await exec(cmd, args, { timeoutMs: 15_000 });
   if (res.code !== 0) return [];
-  return parseProcessListPayload(res.stdout);
+  return parseProcessListPayload(res.stdout, unixNames);
+}
+
+export async function listLlamaServerProcesses(
+  exec: ExecFn,
+  platform: NodeJS.Platform = process.platform,
+): Promise<RouterProcessInfo[]> {
+  return listProcessesByWindowsImage("llama-server.exe", ["llama-server"], exec, platform);
+}
+
+export async function listLlamaSwapProcesses(
+  exec: ExecFn,
+  platform: NodeJS.Platform = process.platform,
+): Promise<RouterProcessInfo[]> {
+  return listProcessesByWindowsImage(
+    "llama-swap.exe",
+    ["llama-swap", "llama-server"],
+    exec,
+    platform,
+  );
 }
 
 export function findManagedRouterProcesses(
@@ -699,13 +821,24 @@ async function stopMatchedRouterProcesses(
 }
 
 /**
- * Termina in modo scoped esclusivamente i processi Router gestiti (verificati per
- * ExecutablePath e argomenti Router --models-preset/--port). Non tocca mai server
- * Direct-mode o istanze esterne su altre porte/directory.
+ * Termina in modo scoped esclusivamente i processi Router / llama-swap gestiti
+ * (verificati per ExecutablePath e argomenti di binding/configurazione). Non tocca
+ * mai server Direct-mode o istanze utente estranee su altre porte/directory.
  */
 export async function stopServer(options: StopServerOptions): Promise<boolean> {
   const platform = options.platform ?? process.platform;
+  const orchestrator = options.orchestrator ?? DEFAULT_ORCHESTRATOR_KIND;
   try {
+    if (orchestrator === "llama-swap") {
+      const allProcs = await listLlamaSwapProcesses(options.exec, platform);
+      const managedRoots = findManagedLlamaSwapProcesses(allProcs, {
+        llamaSwapExe: options.llamaSwapExe,
+        configPath: options.llamaSwapConfigPath,
+        port: options.port,
+        host: options.host,
+      });
+      return await stopMatchedRouterProcesses(allProcs, managedRoots, options.exec, platform);
+    }
     const allProcs = await listLlamaServerProcesses(options.exec, platform);
     const managedRoots = findManagedRouterProcesses(allProcs, options);
     return await stopMatchedRouterProcesses(allProcs, managedRoots, options.exec, platform);
@@ -720,7 +853,7 @@ export async function stopServer(options: StopServerOptions): Promise<boolean> {
 export async function getLoadedModels(
   options: ServerProbeOptions,
 ): Promise<string[]> {
-  const host = options.host ?? ROUTER_HOST;
+  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
   try {
     const res = await fetchWithTimeout(options, `http://${host}:${port}/v1/models`);
@@ -743,10 +876,12 @@ export interface ReloadIfStaleOptions extends EnsureServerOptions {
   readFile?: ReadFileFn;
   sleep?: SleepFn;
   platform?: NodeJS.Platform;
+  forceRestart?: boolean;
 }
 
 export interface ReloadIfStaleResult {
   reloaded: boolean;
+  watchConfigReload?: boolean;
   reason: string;
   missingModels: string[];
   staleModels?: string[];
@@ -770,17 +905,20 @@ export interface RestartServerResult {
 }
 
 /**
- * Riavvia in modo deterministico il router llama-server (stop scoped -> breve pausa ->
- * avvio -> attesa /health -> lettura /v1/models).
+ * Riavvia in modo deterministico il router (llama-server o llama-swap):
+ * stop scoped -> breve pausa -> avvio -> attesa /health -> lettura /v1/models.
  */
 export async function restartServer(
   options: RestartServerOptions,
 ): Promise<RestartServerResult> {
   const stopped = await stopServer({
     exec: options.exec,
+    orchestrator: options.orchestrator,
     serverExe: options.serverExe,
     iniPath: options.iniPath,
     modelsDir: options.modelsDir,
+    llamaSwapExe: options.llamaSwapExe,
+    llamaSwapConfigPath: options.llamaSwapConfigPath,
     port: options.port,
     host: options.host,
     platform: options.platform,
@@ -789,7 +927,7 @@ export async function restartServer(
     await options.sleep(500);
   }
   const startRes = await ensureServer(options);
-  const host = options.host ?? ROUTER_HOST;
+  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
   const health = await waitForHealth({
     url: `http://${host}:${port}/health`,
@@ -809,15 +947,41 @@ export async function restartServer(
   };
 }
 
+async function readConfiguredModelIds(
+  options: ReloadIfStaleOptions,
+  orchestrator: OrchestratorKind,
+): Promise<{ ok: boolean; ids: string[]; errorReason?: string }> {
+  if (!options.readFile) {
+    return { ok: true, ids: [] };
+  }
+  if (orchestrator === "llama-swap" && options.llamaSwapConfigPath) {
+    try {
+      const yamlText = await options.readFile(options.llamaSwapConfigPath);
+      return { ok: true, ids: extractModelIdsFromLlamaSwapYaml(yamlText) };
+    } catch {
+      return { ok: false, ids: [], errorReason: "Impossibile leggere llamaSwapConfigPath" };
+    }
+  }
+  try {
+    const iniText = await options.readFile(options.iniPath);
+    return { ok: true, ids: Object.keys(parseModelsIni(iniText).models) };
+  } catch {
+    return { ok: false, ids: [], errorReason: "Impossibile leggere iniPath" };
+  }
+}
+
 /**
- * Verifica se il router llama-server attivo e' disallineato rispetto ai modelli
- * definiti in hexagon-models.ini (modelli aggiunti o rimossi). Se rileva differenze,
- * verifica che il processo attivo sia un Router gestito (ExecutablePath e argomenti
- * verificati) prima di arrestarlo e riavviarlo con il preset aggiornato.
+ * Verifica se il router attivo e' disallineato rispetto ai modelli configurati
+ * (in hexagon-models.ini o llama-swap.yaml).
+ * - Per `llama-server`: se rileva differenze su un Router gestito, arresta e riavvia.
+ * - Per `llama-swap`: se il processo gestito e' attivo con `--watch-config` (e `forceRestart`
+ *   non e' richiesto), sfrutta l'hot-reload YAML senza riavviare inutilmente il proxy;
+ *   altrimenti esegue il riavvio scoped pulito.
  */
 export async function reloadServerIfStale(
   options: ReloadIfStaleOptions,
 ): Promise<ReloadIfStaleResult> {
+  const orchestrator = options.orchestrator ?? DEFAULT_ORCHESTRATOR_KIND;
   const probe = await probeRouter(options);
   if (!probe.listening || !probe.identified) {
     const startRes = await ensureServer(options);
@@ -829,18 +993,26 @@ export async function reloadServerIfStale(
     };
   }
 
-  let iniText = "";
-  if (options.readFile) {
-    try {
-      iniText = await options.readFile(options.iniPath);
-    } catch {
-      return { reloaded: false, reason: "Impossibile leggere iniPath", missingModels: [], staleModels: [] };
-    }
+  const configured = await readConfiguredModelIds(options, orchestrator);
+  if (!configured.ok) {
+    return {
+      reloaded: false,
+      reason: configured.errorReason!,
+      missingModels: [],
+      staleModels: [],
+    };
   }
-  const ini = parseModelsIni(iniText);
-  const configuredModels = Object.keys(ini.models);
+  const configuredModels = configured.ids;
   if (configuredModels.length === 0) {
-    return { reloaded: false, reason: "Nessun modello configurato nell'INI", missingModels: [], staleModels: [] };
+    return {
+      reloaded: false,
+      reason:
+        orchestrator === "llama-swap"
+          ? "Nessun modello configurato in llama-swap.yaml"
+          : "Nessun modello configurato nell'INI",
+      missingModels: [],
+      staleModels: [],
+    };
   }
 
   const loadedModels = await getLoadedModels(options);
@@ -852,9 +1024,69 @@ export async function reloadServerIfStale(
   if (missingModels.length === 0 && staleModels.length === 0) {
     return {
       reloaded: false,
-      reason: "Tutti i modelli configurati sono già allineati sul router",
+      reason:
+        orchestrator === "llama-swap"
+          ? "Tutti i modelli configurati sono già allineati su llama-swap"
+          : "Tutti i modelli configurati sono già allineati sul router",
       missingModels: [],
       staleModels: [],
+    };
+  }
+
+  if (orchestrator === "llama-swap") {
+    const runningProcs = await listLlamaSwapProcesses(
+      options.exec,
+      options.platform,
+    ).catch(() => []);
+    const managed = findManagedLlamaSwapProcesses(runningProcs, {
+      llamaSwapExe: options.llamaSwapExe,
+      configPath: options.llamaSwapConfigPath,
+      port: options.port,
+      host: options.host,
+    });
+    if (managed.length === 0) {
+      return {
+        reloaded: false,
+        reason:
+          "Server attivo sulla porta router non riconosciuto come llama-swap gestito " +
+          "(ExecutablePath o argomenti non verificati): nessun riavvio eseguito",
+        missingModels,
+        staleModels,
+      };
+    }
+
+    const watchConfigActive = managed.every((proc) =>
+      hasCliFlag(tokenizeCommandLine(proc.commandLine ?? "").slice(1), "--watch-config"),
+    );
+    if (watchConfigActive && !options.forceRestart) {
+      return {
+        reloaded: false,
+        watchConfigReload: true,
+        reason:
+          "llama-swap attivo con --watch-config: configurazione YAML aggiornata senza riavvio del proxy",
+        missingModels,
+        staleModels,
+      };
+    }
+
+    await stopMatchedRouterProcesses(
+      runningProcs,
+      managed,
+      options.exec,
+      options.platform ?? process.platform,
+    ).catch(() => false);
+    if (options.sleep) {
+      await options.sleep(500);
+    }
+    await ensureServer(options);
+    const parts: string[] = [];
+    if (missingModels.length > 0) parts.push(`${missingModels.length} mancanti (${missingModels.join(", ")})`);
+    if (staleModels.length > 0) parts.push(`${staleModels.length} rimossi (${staleModels.join(", ")})`);
+    return {
+      reloaded: true,
+      reason: `llama-swap riavviato per riallineare modelli: ${parts.join("; ")}`,
+      missingModels,
+      staleModels,
     };
   }
 
@@ -1001,6 +1233,7 @@ export interface HexagonPaths {
   serverExe: string;
   modelsDir: string;
   iniPath: string;
+  llamaSwapConfigPath: string;
 }
 
 /** Percorsi standard dello stack Hexagon su Windows ARM64. */
@@ -1021,5 +1254,6 @@ export function defaultPaths(
     serverExe: join(binPath, "llama-server.exe"),
     modelsDir: join(home, ".cache", "geniex", "models"),
     iniPath: resolveIniPath({ workspaceDir: ws, localAppData, exists }),
+    llamaSwapConfigPath: resolveLlamaSwapConfigPath({ workspaceDir: ws, localAppData, exists }),
   };
 }

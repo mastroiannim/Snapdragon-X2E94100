@@ -9,14 +9,17 @@ import {
   syncDiscoveredModelsToIni,
   type DiscoveredModel,
 } from "./discovery.js";
+import { syncLlamaSwapConfig } from "./llama-swap.js";
 import { reloadServerIfStale } from "./process.js";
 import { loadRegistry, qualifyModel, type ModelsRegistry } from "./qualify.js";
+import type { RuntimeTuningConfig } from "./tuning.js";
 import type {
   ExecFn,
   ExistsFn,
   FetchFn,
   ListDirFn,
   MkdirFn,
+  OrchestratorKind,
   ParseGgufFn,
   ReadFileFn,
   SpawnFn,
@@ -50,6 +53,12 @@ export interface ModelWatcherOptions extends ModelWatcherDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Consenso esplicito dell'utente per eseguire benchmark empirici automatici in background. Default: false. */
   enableAutoBenchmark?: boolean;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+  llamaSwapConfigPath?: string;
+  smallModel?: string;
+  tuning?: RuntimeTuningConfig;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface ModelWatcher {
@@ -89,8 +98,34 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
       if (notifyDiscovery && syncRes.addedModels.length > 0 && options.onModelsDiscovered) {
         options.onModelsDiscovered(syncRes.addedModels);
       }
+      let swapUpdated = false;
+      if (options.orchestrator === "llama-swap" && options.llamaSwapConfigPath) {
+        const swapExisted = await options.exists(options.llamaSwapConfigPath);
+        if (syncRes.iniUpdated || !swapExisted) {
+          const swapRes = await syncLlamaSwapConfig({
+            modelsDir: options.modelsDir,
+            configPath: options.llamaSwapConfigPath,
+            registryPath: options.registryPath,
+            runtimeDir: options.runtimeDir,
+            serverExe: options.serverExe,
+            smallModel: options.smallModel,
+            tuning: options.tuning,
+            env: options.env,
+            deps: {
+              listDir: options.listDir,
+              exists: options.exists,
+              readFile: options.readFile,
+              writeFile: options.writeFile,
+              exec: options.exec,
+              mkdir: options.mkdir,
+              parseGguf: options.parseGguf,
+            },
+          });
+          swapUpdated = swapRes.updated;
+        }
+      }
       if (
-        syncRes.iniUpdated &&
+        (syncRes.iniUpdated || swapUpdated) &&
         options.fetch &&
         options.spawn &&
         options.runtimeDir &&
@@ -106,6 +141,11 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
           serverExe: options.serverExe,
           iniPath: options.iniPath,
           modelsDir: options.modelsDir,
+          orchestrator: options.orchestrator,
+          llamaSwapExe: options.llamaSwapExe,
+          llamaSwapConfigPath: options.llamaSwapConfigPath,
+          exists: options.exists,
+          env: options.env,
         });
       }
     } catch (syncErr) {
