@@ -1,0 +1,1561 @@
+﻿{
+  "generatedAt": "2026-11-29T16:01:16.0176946+01:00",
+  "results": [
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "pp512",
+      "tokPerSec": 1604.29,
+      "stdDev": 12.24,
+      "loadTimeMs": 4898.03,
+      "warmUpMs": 4898.03,
+      "benchWallMs": 10683.13,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 37
+        },
+        "modelBuffersMiB": {
+          "HTP0": 2712.47,
+          "HTP0-HOST": 262.5
+        },
+        "kvBuffersMiB": {
+          "HTP0": 54.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 271.0,
+          "HTP0-HOST": 11.03
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152624753_7db23da0331841d38bf4b9c021293f65_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "tg128",
+      "tokPerSec": 38.83,
+      "stdDev": 0.5,
+      "loadTimeMs": 3793.86,
+      "warmUpMs": 3793.86,
+      "benchWallMs": 22472.0,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 37
+        },
+        "modelBuffersMiB": {
+          "HTP0": 2712.47,
+          "HTP0-HOST": 262.5
+        },
+        "kvBuffersMiB": {
+          "HTP0": 27.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 67.75,
+          "HTP0-HOST": 2.63
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152635579_28807ea1e2174b56a2c3a52a0cf793b8_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "pp512",
+      "tokPerSec": 1210.75,
+      "stdDev": 11.8,
+      "loadTimeMs": 7299.88,
+      "warmUpMs": 7299.88,
+      "benchWallMs": 11138.57,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 28,
+          "GPUOpenCL": 9
+        },
+        "modelBuffersMiB": {
+          "HTP0": 1871.91,
+          "HTP0-HOST": 262.5,
+          "GPUOpenCL": 774.74
+        },
+        "kvBuffersMiB": {
+          "HTP0": 42.0,
+          "GPUOpenCL": 12.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 75.0,
+          "GPUOpenCL": 261.0,
+          "HTP0-HOST": 11.03
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152658171_83ebfa04303b421ea7d6e92618ec45f3_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "tg128",
+      "tokPerSec": 36.41,
+      "stdDev": 0.34,
+      "loadTimeMs": 5889.07,
+      "warmUpMs": 5889.07,
+      "benchWallMs": 25209.06,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 28,
+          "GPUOpenCL": 9
+        },
+        "modelBuffersMiB": {
+          "HTP0": 1871.91,
+          "HTP0-HOST": 262.5,
+          "GPUOpenCL": 774.74
+        },
+        "kvBuffersMiB": {
+          "HTP0": 21.0,
+          "GPUOpenCL": 6.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 18.75,
+          "GPUOpenCL": 65.25,
+          "HTP0-HOST": 2.63
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152709433_db3e1cb47ae5405893df7318b68442df_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "pp512",
+      "tokPerSec": 935.4,
+      "stdDev": 2.42,
+      "loadTimeMs": 6835.79,
+      "warmUpMs": 6835.79,
+      "benchWallMs": 11242.83,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 19,
+          "GPUOpenCL": 18
+        },
+        "modelBuffersMiB": {
+          "HTP0": 1278.8,
+          "HTP0-HOST": 262.5,
+          "GPUOpenCL": 1312.33
+        },
+        "kvBuffersMiB": {
+          "HTP0": 30.0,
+          "GPUOpenCL": 24.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 75.0,
+          "GPUOpenCL": 261.0,
+          "HTP0-HOST": 11.03
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152734762_68b440d5a2f246419ae7dc16bb8abba4_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "tg128",
+      "tokPerSec": 35.36,
+      "stdDev": 0.03,
+      "loadTimeMs": 5670.64,
+      "warmUpMs": 5670.64,
+      "benchWallMs": 25376.38,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 19,
+          "GPUOpenCL": 18
+        },
+        "modelBuffersMiB": {
+          "HTP0": 1278.8,
+          "HTP0-HOST": 262.5,
+          "GPUOpenCL": 1312.33
+        },
+        "kvBuffersMiB": {
+          "HTP0": 15.0,
+          "GPUOpenCL": 12.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 18.75,
+          "GPUOpenCL": 65.25,
+          "HTP0-HOST": 2.63
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152746123_6f3d378763ad43a585954b6912316b54_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "pp512",
+      "tokPerSec": 765.29,
+      "stdDev": 3.36,
+      "loadTimeMs": 6329.45,
+      "warmUpMs": 6329.45,
+      "benchWallMs": 10835.83,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 10,
+          "GPUOpenCL": 27
+        },
+        "modelBuffersMiB": {
+          "HTP0": 685.68,
+          "HTP0-HOST": 262.5,
+          "GPUOpenCL": 1849.92
+        },
+        "kvBuffersMiB": {
+          "HTP0": 16.0,
+          "GPUOpenCL": 38.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 75.0,
+          "GPUOpenCL": 261.0,
+          "HTP0-HOST": 11.03
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152811622_02ec1dded51f4341afc4e0c725f28a88_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "tg128",
+      "tokPerSec": 34.17,
+      "stdDev": 0.41,
+      "loadTimeMs": 5889.51,
+      "warmUpMs": 5889.51,
+      "benchWallMs": 25801.16,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 10,
+          "GPUOpenCL": 27
+        },
+        "modelBuffersMiB": {
+          "HTP0": 685.68,
+          "HTP0-HOST": 262.5,
+          "GPUOpenCL": 1849.92
+        },
+        "kvBuffersMiB": {
+          "HTP0": 8.0,
+          "GPUOpenCL": 19.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 18.75,
+          "GPUOpenCL": 65.25,
+          "HTP0-HOST": 2.63
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152822572_a4fe92e2025145d288ae4159b771fddf_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "pp512",
+      "tokPerSec": 637.06,
+      "stdDev": 0.88,
+      "loadTimeMs": 5634.36,
+      "warmUpMs": 5634.36,
+      "benchWallMs": 9933.62,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 37
+        },
+        "modelBuffersMiB": {
+          "CPU": 262.5,
+          "GPUOpenCL": 2474.73
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 54.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 277.02,
+          "CPU": 21.03
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152848498_f442bd8e98a2477eaab165450497368c_stderr.txt"
+      }
+    },
+    {
+      "model": "Spark-X2.5-4B-Q4_K_M.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "tg128",
+      "tokPerSec": 34.09,
+      "stdDev": 0.08,
+      "loadTimeMs": 4827.41,
+      "warmUpMs": 4827.41,
+      "benchWallMs": 24040.98,
+      "offload": {
+        "layersOffloaded": 37,
+        "layersTotal": 37,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 37
+        },
+        "modelBuffersMiB": {
+          "CPU": 262.5,
+          "GPUOpenCL": 2474.73
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 27.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 69.13,
+          "CPU": 5.13
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152858556_5139d9aab3534bd78572870b520908dc_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "pp512",
+      "tokPerSec": 844.52,
+      "stdDev": 2.73,
+      "loadTimeMs": 6661.23,
+      "warmUpMs": 6661.23,
+      "benchWallMs": 12791.26,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 33
+        },
+        "modelBuffersMiB": {
+          "HTP0": 4732.8,
+          "HTP0-HOST": 545.62
+        },
+        "kvBuffersMiB": {
+          "HTP0": 16.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 509.0,
+          "HTP0-HOST": 16.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152922705_f35377f2b3b64a1ea3b9c4f22224c738_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "tg128",
+      "tokPerSec": 18.15,
+      "stdDev": 0.03,
+      "loadTimeMs": 5637.75,
+      "warmUpMs": 5637.75,
+      "benchWallMs": 43858.73,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 33
+        },
+        "modelBuffersMiB": {
+          "HTP0": 4732.8,
+          "HTP0-HOST": 545.62
+        },
+        "kvBuffersMiB": {
+          "HTP0": 8.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 127.25,
+          "HTP0-HOST": 4.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129152935615_38daa74f0f27473392cf93448a713ff5_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "pp512",
+      "tokPerSec": 672.77,
+      "stdDev": 3.71,
+      "loadTimeMs": 9212.28,
+      "warmUpMs": 9212.28,
+      "benchWallMs": 15839.97,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 25,
+          "GPUOpenCL": 8
+        },
+        "modelBuffersMiB": {
+          "HTP0": 3016.18,
+          "HTP0-HOST": 545.62,
+          "GPUOpenCL": 1660.09
+        },
+        "kvBuffersMiB": {
+          "HTP0": 12.0,
+          "GPUOpenCL": 4.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 104.0,
+          "GPUOpenCL": 493.0,
+          "HTP0-HOST": 16.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153019589_6020091468274635977fdcbd2fd527c1_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "tg128",
+      "tokPerSec": 18.73,
+      "stdDev": 0.06,
+      "loadTimeMs": 8498.19,
+      "warmUpMs": 8498.19,
+      "benchWallMs": 45134.67,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 25,
+          "GPUOpenCL": 8
+        },
+        "modelBuffersMiB": {
+          "HTP0": 3016.18,
+          "HTP0-HOST": 545.62,
+          "GPUOpenCL": 1660.09
+        },
+        "kvBuffersMiB": {
+          "HTP0": 6.0,
+          "GPUOpenCL": 2.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 26.0,
+          "GPUOpenCL": 123.25,
+          "HTP0-HOST": 4.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153035545_edc7a94e86fb4b169f3c3f1586aebcb7_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "pp512",
+      "tokPerSec": 536.18,
+      "stdDev": 1.25,
+      "loadTimeMs": 10181.84,
+      "warmUpMs": 10181.84,
+      "benchWallMs": 17162.03,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 17,
+          "GPUOpenCL": 16
+        },
+        "modelBuffersMiB": {
+          "HTP0": 2066.17,
+          "HTP0-HOST": 545.62,
+          "GPUOpenCL": 2610.12
+        },
+        "kvBuffersMiB": {
+          "HTP0": 8.0,
+          "GPUOpenCL": 8.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 104.0,
+          "GPUOpenCL": 493.0,
+          "HTP0-HOST": 16.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153120797_41195ff4433243db8fef2d5c7f16e5ab_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "tg128",
+      "tokPerSec": 19.01,
+      "stdDev": 0.15,
+      "loadTimeMs": 9391.93,
+      "warmUpMs": 9391.93,
+      "benchWallMs": 45290.37,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 17,
+          "GPUOpenCL": 16
+        },
+        "modelBuffersMiB": {
+          "HTP0": 2066.17,
+          "HTP0-HOST": 545.62,
+          "GPUOpenCL": 2610.12
+        },
+        "kvBuffersMiB": {
+          "HTP0": 4.0,
+          "GPUOpenCL": 4.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 26.0,
+          "GPUOpenCL": 123.25,
+          "HTP0-HOST": 4.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153138092_503af353a6ee4c8aa68479364c1b78e6_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "pp512",
+      "tokPerSec": 427.19,
+      "stdDev": 38.61,
+      "loadTimeMs": 9917.44,
+      "warmUpMs": 9917.44,
+      "benchWallMs": 18243.64,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 9,
+          "GPUOpenCL": 24
+        },
+        "modelBuffersMiB": {
+          "HTP0": 1106.17,
+          "HTP0-HOST": 545.62,
+          "GPUOpenCL": 3568.41
+        },
+        "kvBuffersMiB": {
+          "HTP0": 4.0,
+          "GPUOpenCL": 12.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 104.0,
+          "GPUOpenCL": 493.0,
+          "HTP0-HOST": 16.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153223505_f092dd126e3f44489cca3cbf6e84448f_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "tg128",
+      "tokPerSec": 19.35,
+      "stdDev": 0.07,
+      "loadTimeMs": 8386.52,
+      "warmUpMs": 8386.52,
+      "benchWallMs": 43045.71,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 9,
+          "GPUOpenCL": 24
+        },
+        "modelBuffersMiB": {
+          "HTP0": 1106.17,
+          "HTP0-HOST": 545.62,
+          "GPUOpenCL": 3568.41
+        },
+        "kvBuffersMiB": {
+          "HTP0": 2.0,
+          "GPUOpenCL": 6.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 26.0,
+          "GPUOpenCL": 123.25,
+          "HTP0-HOST": 4.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153241866_eed7005412fa4c42ba04370f9bfebc2c_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "pp512",
+      "tokPerSec": 370.42,
+      "stdDev": 0.85,
+      "loadTimeMs": 8873.06,
+      "warmUpMs": 8873.06,
+      "benchWallMs": 16221.36,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 33
+        },
+        "modelBuffersMiB": {
+          "CPU": 545.62,
+          "GPUOpenCL": 4672.85
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 16.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 517.52,
+          "CPU": 32.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153325026_2d117f22710941f18ab9404008216aab_stderr.txt"
+      }
+    },
+    {
+      "model": "Ornith-1.5-9B-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "tg128",
+      "tokPerSec": 19.85,
+      "stdDev": 0.05,
+      "loadTimeMs": 7616.79,
+      "warmUpMs": 7616.79,
+      "benchWallMs": 40438.61,
+      "offload": {
+        "layersOffloaded": 33,
+        "layersTotal": 33,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 33
+        },
+        "modelBuffersMiB": {
+          "CPU": 545.62,
+          "GPUOpenCL": 4672.85
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 8.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 129.32,
+          "CPU": 8.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153341371_42a10385aa4f45289e82ed599bdc5dff_stderr.txt"
+      }
+    },
+    {
+      "model": "LFM2.5-24B-A2B-QAD-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "pp512",
+      "tokPerSec": 781.93,
+      "stdDev": 11.31,
+      "loadTimeMs": 18402.48,
+      "warmUpMs": 18402.48,
+      "benchWallMs": 28291.86,
+      "offload": {
+        "layersOffloaded": 41,
+        "layersTotal": 41,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 41
+        },
+        "modelBuffersMiB": {
+          "HTP0": 12954.98,
+          "HTP0-HOST": 205.08
+        },
+        "kvBuffersMiB": {
+          "HTP0": 10.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 262.0,
+          "HTP0-HOST": 8.52
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153421931_86ea5158fc7647beab17dc783019dcc1_stderr.txt"
+      }
+    },
+    {
+      "model": "LFM2.5-24B-A2B-QAD-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "tg128",
+      "tokPerSec": 42.67,
+      "stdDev": 1.23,
+      "loadTimeMs": 13216.15,
+      "warmUpMs": 13216.15,
+      "benchWallMs": 34507.76,
+      "offload": {
+        "layersOffloaded": 41,
+        "layersTotal": 41,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 41
+        },
+        "modelBuffersMiB": {
+          "HTP0": 12954.98,
+          "HTP0-HOST": 205.08
+        },
+        "kvBuffersMiB": {
+          "HTP0": 5.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 65.5,
+          "HTP0-HOST": 2.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153450344_aad91188644047a588924e11b4faba26_stderr.txt"
+      }
+    },
+    {
+      "model": "LFM2.5-24B-A2B-QAD-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "pp512",
+      "tokPerSec": 848.11,
+      "stdDev": 3.14,
+      "loadTimeMs": 6910.27,
+      "warmUpMs": 6910.27,
+      "benchWallMs": 10855.02,
+      "offload": {
+        "layersOffloaded": 41,
+        "layersTotal": 41,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 41
+        },
+        "modelBuffersMiB": {
+          "CPU": 205.08,
+          "GPUOpenCL": 12941.41
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 10.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 266.52,
+          "CPU": 16.52
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153709477_f5a9746ab4474299aff81a4e9722556d_stderr.txt"
+      }
+    },
+    {
+      "model": "LFM2.5-24B-A2B-QAD-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "tg128",
+      "tokPerSec": 55.61,
+      "stdDev": 0.43,
+      "loadTimeMs": 5970.53,
+      "warmUpMs": 5970.53,
+      "benchWallMs": 18567.27,
+      "offload": {
+        "layersOffloaded": 41,
+        "layersTotal": 41,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 41
+        },
+        "modelBuffersMiB": {
+          "CPU": 205.08,
+          "GPUOpenCL": 12941.41
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 5.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 66.57,
+          "CPU": 4.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153720447_62a0a429d6e54732b6916a4845d33a6f_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "pp512",
+      "tokPerSec": 264.24,
+      "stdDev": 0.62,
+      "loadTimeMs": 23351.74,
+      "warmUpMs": 23351.74,
+      "benchWallMs": 42588.65,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 66
+        },
+        "modelBuffersMiB": {
+          "HTP0": 14763.54,
+          "HTP0-HOST": 682.03
+        },
+        "kvBuffersMiB": {
+          "HTP0": 32.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 627.0,
+          "HTP0-HOST": 20.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153739136_0b2785df6e7d4907833c121616d4dc70_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "tg128",
+      "tokPerSec": 6.12,
+      "stdDev": 0.12,
+      "loadTimeMs": 16538.25,
+      "warmUpMs": 16538.25,
+      "benchWallMs": 130180.2,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 66
+        },
+        "modelBuffersMiB": {
+          "HTP0": 14763.54,
+          "HTP0-HOST": 682.03
+        },
+        "kvBuffersMiB": {
+          "HTP0": 16.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 128.75,
+          "HTP0-HOST": 5.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129153821853_4c1124664c874177b20b73b8513c234b_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "pp512",
+      "tokPerSec": 204.13,
+      "stdDev": 1.35,
+      "loadTimeMs": 24535.74,
+      "warmUpMs": 24535.74,
+      "benchWallMs": 45613.76,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 50,
+          "GPUOpenCL": 16
+        },
+        "modelBuffersMiB": {
+          "HTP0": 10653.58,
+          "HTP0-HOST": 682.03,
+          "GPUOpenCL": 4033.85
+        },
+        "kvBuffersMiB": {
+          "HTP0": 24.0,
+          "GPUOpenCL": 8.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 132.0,
+          "GPUOpenCL": 495.0,
+          "HTP0-HOST": 20.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129154032166_46f0098c8bb94688a01bfbda6da5ae41_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "tg128",
+      "tokPerSec": 6.26,
+      "stdDev": 0.12,
+      "loadTimeMs": 22320.27,
+      "warmUpMs": 22320.27,
+      "benchWallMs": 132885.87,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 50,
+          "GPUOpenCL": 16
+        },
+        "modelBuffersMiB": {
+          "HTP0": 10653.58,
+          "HTP0-HOST": 682.03,
+          "GPUOpenCL": 4033.85
+        },
+        "kvBuffersMiB": {
+          "HTP0": 12.0,
+          "GPUOpenCL": 4.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 33.0,
+          "GPUOpenCL": 123.75,
+          "HTP0-HOST": 5.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129154117913_92159dd834a24deabdacab626b95002b_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "pp512",
+      "tokPerSec": 157.99,
+      "stdDev": 0.67,
+      "loadTimeMs": 25479.35,
+      "warmUpMs": 25479.35,
+      "benchWallMs": 49122.94,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 33,
+          "GPUOpenCL": 33
+        },
+        "modelBuffersMiB": {
+          "HTP0": 7079.92,
+          "HTP0-HOST": 682.03,
+          "GPUOpenCL": 7604.27
+        },
+        "kvBuffersMiB": {
+          "HTP0": 16.0,
+          "GPUOpenCL": 16.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 132.0,
+          "GPUOpenCL": 495.0,
+          "HTP0-HOST": 20.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129154330917_69b7064638494aa0b9222cb754b52d92_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "tg128",
+      "tokPerSec": 6.34,
+      "stdDev": 0.03,
+      "loadTimeMs": 21573.6,
+      "warmUpMs": 21573.6,
+      "benchWallMs": 129846.02,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 33,
+          "GPUOpenCL": 33
+        },
+        "modelBuffersMiB": {
+          "HTP0": 7079.92,
+          "HTP0-HOST": 682.03,
+          "GPUOpenCL": 7604.27
+        },
+        "kvBuffersMiB": {
+          "HTP0": 8.0,
+          "GPUOpenCL": 8.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 33.0,
+          "GPUOpenCL": 123.75,
+          "HTP0-HOST": 5.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129154420154_da6d38499f3d48738890927f0169e4e7_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "pp512",
+      "tokPerSec": 132.21,
+      "stdDev": 0.06,
+      "loadTimeMs": 25464.46,
+      "warmUpMs": 25464.46,
+      "benchWallMs": 50743.83,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 17,
+          "GPUOpenCL": 49
+        },
+        "modelBuffersMiB": {
+          "HTP0": 3694.9,
+          "HTP0-HOST": 682.03,
+          "GPUOpenCL": 10982.78
+        },
+        "kvBuffersMiB": {
+          "HTP0": 8.0,
+          "GPUOpenCL": 24.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 132.0,
+          "GPUOpenCL": 495.0,
+          "HTP0-HOST": 20.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129154630119_dcc994a11da248b4893cc63a47bb30c5_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "tg128",
+      "tokPerSec": 6.37,
+      "stdDev": 0.04,
+      "loadTimeMs": 21250.73,
+      "warmUpMs": 21250.73,
+      "benchWallMs": 127499.52,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 17,
+          "GPUOpenCL": 49
+        },
+        "modelBuffersMiB": {
+          "HTP0": 3694.9,
+          "HTP0-HOST": 682.03,
+          "GPUOpenCL": 10982.78
+        },
+        "kvBuffersMiB": {
+          "HTP0": 4.0,
+          "GPUOpenCL": 12.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 33.0,
+          "GPUOpenCL": 123.75,
+          "HTP0-HOST": 5.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129154720994_f5dc28ab8bf04786a43e09c9517dba54_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "pp512",
+      "tokPerSec": 110.22,
+      "stdDev": 0.15,
+      "loadTimeMs": 21772.37,
+      "warmUpMs": 21772.37,
+      "benchWallMs": 46210.08,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 66
+        },
+        "modelBuffersMiB": {
+          "CPU": 682.03,
+          "GPUOpenCL": 14671.17
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 32.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 525.52,
+          "CPU": 40.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129154928625_e53b4c5b60cf4d08baa0b31c786f7b6d_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen3.8-27B-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "tg128",
+      "tokPerSec": 6.43,
+      "stdDev": 0.04,
+      "loadTimeMs": 17411.72,
+      "warmUpMs": 17411.72,
+      "benchWallMs": 117996.1,
+      "offload": {
+        "layersOffloaded": 66,
+        "layersTotal": 66,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 66
+        },
+        "modelBuffersMiB": {
+          "CPU": 682.03,
+          "GPUOpenCL": 14671.17
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 16.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 131.32,
+          "CPU": 10.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155014972_d83b5085f56b4256b65bc83c0e05bafe_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "pp512",
+      "tokPerSec": 342.7,
+      "stdDev": 5.09,
+      "loadTimeMs": 30106.64,
+      "warmUpMs": 30106.64,
+      "benchWallMs": 51265.89,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 42
+        },
+        "modelBuffersMiB": {
+          "CPU": 41.25,
+          "HTP0": 18720.11,
+          "HTP0-HOST": 272.81
+        },
+        "kvBuffersMiB": {
+          "HTP0": 10.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 501.0,
+          "HTP0-HOST": 12.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155213098_c01dd5839c224c7cb8cc50d5c622811f_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0 (100% NPU)",
+      "test": "tg128",
+      "tokPerSec": 24.07,
+      "stdDev": 0.14,
+      "loadTimeMs": 30205.49,
+      "warmUpMs": 30205.49,
+      "benchWallMs": 69714.01,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 42
+        },
+        "modelBuffersMiB": {
+          "CPU": 41.25,
+          "HTP0": 18720.11,
+          "HTP0-HOST": 272.81
+        },
+        "kvBuffersMiB": {
+          "HTP0": 5.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 124.25,
+          "HTP0-HOST": 3.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155304495_0464efcd2e4545e3b358a5afe3ecad3c_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "pp512",
+      "tokPerSec": 364.15,
+      "stdDev": 6.63,
+      "loadTimeMs": 36345.6,
+      "warmUpMs": 36345.6,
+      "benchWallMs": 56307.97,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 32,
+          "GPUOpenCL": 10
+        },
+        "modelBuffersMiB": {
+          "CPU": 37.12,
+          "HTP0": 14640.41,
+          "HTP0-HOST": 272.81,
+          "GPUOpenCL": 4056.47
+        },
+        "kvBuffersMiB": {
+          "HTP0": 8.0,
+          "GPUOpenCL": 2.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 69.0,
+          "GPUOpenCL": 497.0,
+          "HTP0-HOST": 12.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155414340_59b484859d66433ea8a5a7056894e900_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (75/25)",
+      "test": "tg128",
+      "tokPerSec": 23.95,
+      "stdDev": 0.26,
+      "loadTimeMs": 34896.7,
+      "warmUpMs": 34896.7,
+      "benchWallMs": 74085.48,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 32,
+          "GPUOpenCL": 10
+        },
+        "modelBuffersMiB": {
+          "CPU": 37.12,
+          "HTP0": 14640.41,
+          "HTP0-HOST": 272.81,
+          "GPUOpenCL": 4056.47
+        },
+        "kvBuffersMiB": {
+          "HTP0": 4.0,
+          "GPUOpenCL": 1.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 19.0,
+          "GPUOpenCL": 124.25,
+          "HTP0-HOST": 3.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155510768_3a5bcaf69a8442a58eff56bb0018f979_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "pp512",
+      "tokPerSec": 406.65,
+      "stdDev": 17.8,
+      "loadTimeMs": 34292.93,
+      "warmUpMs": 34292.93,
+      "benchWallMs": 52037.46,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 21,
+          "GPUOpenCL": 21
+        },
+        "modelBuffersMiB": {
+          "CPU": 22.69,
+          "HTP0": 9640.51,
+          "HTP0-HOST": 272.81,
+          "GPUOpenCL": 9069.97
+        },
+        "kvBuffersMiB": {
+          "HTP0": 5.0,
+          "GPUOpenCL": 5.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 69.0,
+          "GPUOpenCL": 497.0,
+          "HTP0-HOST": 12.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155624987_4af53780d2a142fe9e74e71e865b8aa0_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (50/50)",
+      "test": "tg128",
+      "tokPerSec": 23.58,
+      "stdDev": 0.33,
+      "loadTimeMs": 33195.13,
+      "warmUpMs": 33195.13,
+      "benchWallMs": 71468.84,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 21,
+          "GPUOpenCL": 21
+        },
+        "modelBuffersMiB": {
+          "CPU": 22.69,
+          "HTP0": 9640.51,
+          "HTP0-HOST": 272.81,
+          "GPUOpenCL": 9069.97
+        },
+        "kvBuffersMiB": {
+          "HTP0": 2.5,
+          "GPUOpenCL": 2.5
+        },
+        "computeBuffersMiB": {
+          "HTP0": 19.0,
+          "GPUOpenCL": 124.25,
+          "HTP0-HOST": 3.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155717157_b2baf65a863440ff9cbdeebb723bf407_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "pp512",
+      "tokPerSec": 460.38,
+      "stdDev": 7.96,
+      "loadTimeMs": 28445.86,
+      "warmUpMs": 28445.86,
+      "benchWallMs": 42540.92,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 11,
+          "GPUOpenCL": 31
+        },
+        "modelBuffersMiB": {
+          "CPU": 8.25,
+          "HTP0": 5100.46,
+          "HTP0-HOST": 272.81,
+          "GPUOpenCL": 13623.64
+        },
+        "kvBuffersMiB": {
+          "HTP0": 2.0,
+          "GPUOpenCL": 8.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 69.0,
+          "GPUOpenCL": 497.0,
+          "HTP0-HOST": 12.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155828740_fe6e595f054641da9059e21cc74fe146_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "HTP0/GPUOpenCL (25/75)",
+      "test": "tg128",
+      "tokPerSec": 23.55,
+      "stdDev": 0.18,
+      "loadTimeMs": 27131.52,
+      "warmUpMs": 27131.52,
+      "benchWallMs": 62684.46,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "HTP0": 11,
+          "GPUOpenCL": 31
+        },
+        "modelBuffersMiB": {
+          "CPU": 8.25,
+          "HTP0": 5100.46,
+          "HTP0-HOST": 272.81,
+          "GPUOpenCL": 13623.64
+        },
+        "kvBuffersMiB": {
+          "HTP0": 1.0,
+          "GPUOpenCL": 4.0
+        },
+        "computeBuffersMiB": {
+          "HTP0": 19.0,
+          "GPUOpenCL": 124.25,
+          "HTP0-HOST": 3.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129155911402_2d6d7a9e294a4a7db2fde244a0a4fb09_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "pp512",
+      "tokPerSec": 526.57,
+      "stdDev": 2.41,
+      "loadTimeMs": 17402.13,
+      "warmUpMs": 17402.13,
+      "benchWallMs": 23675.19,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 42
+        },
+        "modelBuffersMiB": {
+          "CPU": 272.81,
+          "GPUOpenCL": 18731.52
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 10.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 501.52,
+          "CPU": 16.53
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129160014212_e38ba5fc9d794cd490f84d22b4781d34_stderr.txt"
+      }
+    },
+    {
+      "model": "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "profile": "GPUOpenCL (100% GPU)",
+      "test": "tg128",
+      "tokPerSec": 32.07,
+      "stdDev": 0.07,
+      "loadTimeMs": 16582.23,
+      "warmUpMs": 16582.23,
+      "benchWallMs": 37845.6,
+      "offload": {
+        "layersOffloaded": 42,
+        "layersTotal": 42,
+        "offloadPercent": 100.0,
+        "layersByDevice": {
+          "GPUOpenCL": 42
+        },
+        "modelBuffersMiB": {
+          "CPU": 272.81,
+          "GPUOpenCL": 18731.52
+        },
+        "kvBuffersMiB": {
+          "GPUOpenCL": 5.0
+        },
+        "computeBuffersMiB": {
+          "GPUOpenCL": 125.32,
+          "CPU": 4.07
+        },
+        "cpuFallback": false,
+        "htpArch": "v81",
+        "dma64": true,
+        "source": "20261129160038017_9d82e44a3a934ea5b03204fa735dce97_stderr.txt"
+      }
+    }
+  ]
+}
