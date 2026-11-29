@@ -11,14 +11,18 @@
  *   node dist/cli.js status [--check-runtime] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--workspace [dir]]
  *   node dist/cli.js validate [--workspace [dir]] [--config path] [--portable] [--json]
  */
+import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   assertLoopbackHost,
   createRuntimeBackend,
   formatHttpHost,
+  ORCHESTRATOR_KINDS,
   parseBackendKind,
   pickScopedBackendOverrides,
   resolveBackendConfig,
+  RUNTIME_BACKEND_KINDS,
   type OrchestratorKind,
   type RuntimeBackendKind,
 } from "./backend.js";
@@ -51,7 +55,7 @@ import {
 import { defaultRegistryPath } from "./qualify.js";
 import { validateKiloConfig } from "./validate.js";
 
-interface ParsedFlags {
+export interface ParsedFlags {
   hasWorkspace: boolean;
   workspaceArg?: string;
   isGlobal: boolean;
@@ -76,10 +80,18 @@ interface ParsedFlags {
   json: boolean;
 }
 
+const FLAG_ALLOWED_VALUES: Readonly<Record<string, readonly string[]>> = {
+  "--backend": RUNTIME_BACKEND_KINDS,
+  "--orchestrator": ORCHESTRATOR_KINDS,
+};
+
+/** Legge il valore associato a una flag CLI, elencando eventuali valori ammessi se mancante. */
 function readFlagValue(args: string[], idx: number, flag: string): string {
   const next = args[idx + 1];
   if (next === undefined || next.startsWith("--")) {
-    throw new Error(`Opzione ${flag} richiede un valore.`);
+    const allowed = FLAG_ALLOWED_VALUES[flag];
+    const allowedHint = allowed ? ` Valori ammessi: ${allowed.join(", ")}.` : "";
+    throw new Error(`Opzione ${flag} richiede un valore.${allowedHint}`);
   }
   return next;
 }
@@ -93,7 +105,8 @@ function parseIntFlag(raw: string, flag: string, min: number): number {
   return parsed;
 }
 
-function parseFlags(args: string[]): ParsedFlags {
+/** Analizza gli argomenti CLI successivi al sottocomando. */
+export function parseFlags(args: string[]): ParsedFlags {
   const parsed: ParsedFlags = {
     hasWorkspace: false,
     isGlobal: false,
@@ -654,7 +667,23 @@ async function main(): Promise<void> {
   process.exit(1);
 }
 
-void main().catch((err) => {
-  console.error("[hexagon-plugin] Errore CLI:", err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+function isDirectExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    const selfPath = realpathSync(fileURLToPath(import.meta.url));
+    const entryPath = realpathSync(resolve(entry));
+    return process.platform === "win32"
+      ? selfPath.toLowerCase() === entryPath.toLowerCase()
+      : selfPath === entryPath;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectExecution()) {
+  void main().catch((err) => {
+    console.error("[hexagon-plugin] Errore CLI:", err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}
