@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Snapdragon X2 Elite hardware orchestrator for Kilo Code",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/plugin.js",
   "types": "dist/index.d.ts",
   "bin": {
     "hexagon-setup": "dist/cli.js"

@@ -68,6 +68,13 @@
             "output": 16384
           }
         },
+        "LFM3-1.7B-QAD-Q4_0": {
+          "name": "LFM3-1.7B-QAD-Q4_0 (HTP0)",
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          }
+        },
         "Qwen3.5-0.8B-WSP-Q4_0": {
           "name": "Qwen3.5-0.8B-WSP-Q4_0 (HTP0)",
           "limit": {
@@ -91,13 +98,6 @@
         },
         "Spark-X2.5-4B-Q4_K_M": {
           "name": "Spark-X2.5-4B-Q4_K_M (HTP0)",
-          "limit": {
-            "context": 131072,
-            "output": 16384
-          }
-        },
-        "LFM3-1.7B-QAD-Q4_0": {
-          "name": "LFM3-1.7B-QAD-Q4_0 (HTP0)",
           "limit": {
             "context": 131072,
             "output": 16384

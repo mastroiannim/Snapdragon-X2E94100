@@ -239,12 +239,25 @@ if (-not $CheckOnly) {
     }
 }
 
+$ExplicitModel = $Model
+$DisplayModel = $Model
 $KiloJsonPath = Join-Path $ScriptDir "kilo.json"
-if (($Model -eq "" -or $SmallModel -eq "") -and (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf)) {
+if (($DisplayModel -eq "" -or $SmallModel -eq "") -and (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf)) {
     try {
         $resolvedCfg = Get-Content -LiteralPath $KiloJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($Model -eq "" -and $resolvedCfg.model) {
-            $Model = [string]$resolvedCfg.model
+        if ($DisplayModel -eq "") {
+            $agentModel = $null
+            if ($Agent -and $resolvedCfg.agent) {
+                $agentProp = $resolvedCfg.agent.PSObject.Properties[$Agent]
+                if ($agentProp -and $agentProp.Value -and $agentProp.Value.model) {
+                    $agentModel = [string]$agentProp.Value.model
+                }
+            }
+            if ($agentModel) {
+                $DisplayModel = "$agentModel (agente $Agent)"
+            } elseif ($resolvedCfg.model) {
+                $DisplayModel = [string]$resolvedCfg.model
+            }
         }
         if ($SmallModel -eq "" -and $resolvedCfg.small_model) {
             $SmallModel = [string]$resolvedCfg.small_model
@@ -287,7 +300,7 @@ if ($CheckOnly) {
 
 # 4. Avvio di Kilo Code
 Write-Host "--------------------------------------------------------" -ForegroundColor DarkGray
-Write-Host " Modello Principale:  $(if ($Model -ne '') { $Model } else { '(auto da kilo.json)' })" -ForegroundColor White
+Write-Host " Modello Principale:  $(if ($DisplayModel -ne '') { $DisplayModel } else { '(auto da kilo.json)' })" -ForegroundColor White
 Write-Host " Modello Ausiliario:  $(if ($SmallModel -ne '') { $SmallModel } else { '(auto da kilo.json)' })" -ForegroundColor White
 if ($Agent) {
     Write-Host " Ruolo Agente:        $Agent" -ForegroundColor White
@@ -297,8 +310,8 @@ Write-Host "========================================================`n" -Foregro
 if ($Message -ne "") {
     Write-Host "Esecuzione prompt singolo non interattivo..." -ForegroundColor Cyan
     $runArgs = @("run", $Message)
-    if ($Model -ne "") {
-        $runArgs += @("-m", $Model)
+    if ($ExplicitModel -ne "") {
+        $runArgs += @("-m", $ExplicitModel)
     }
     if ($Agent) {
         $runArgs += @("--agent", $Agent)
@@ -310,8 +323,8 @@ if ($Message -ne "") {
     exit $LASTEXITCODE
 } else {
     $startArgs = @()
-    if ($Model -ne "") {
-        $startArgs += @("-m", $Model)
+    if ($ExplicitModel -ne "") {
+        $startArgs += @("-m", $ExplicitModel)
     }
     if ($Agent) {
         $startArgs += @("--agent", $Agent)

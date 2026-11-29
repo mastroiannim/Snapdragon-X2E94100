@@ -16,7 +16,7 @@
  *   hexagon_setup, hexagon_models, hexagon_qualify.
  */
 import { join } from "node:path";
-import type { Hooks, Plugin } from "@kilocode/plugin";
+import type { Hooks, Plugin, PluginInput } from "@kilocode/plugin";
 import {
   createRuntimeBackend,
   formatHttpHost,
@@ -387,6 +387,8 @@ export async function bootstrapRuntime(
  * vengono risolte in modo isolato da `options.env` invece che da `process.env`.
  */
 export interface HookOptions extends RuntimeOptions {
+  /** Client SDK Kilo opzionale (usato da pluginInit per log strutturati senza sporcare la TUI). */
+  client?: PluginInput["client"];
   /** Override iniettabile del bootstrap (test del hook session.created). */
   bootstrap?: () => Promise<unknown>;
   /** Intervallo del watchdog (default 15 s). */
@@ -411,6 +413,82 @@ export interface HookOptions extends RuntimeOptions {
   reasoningEffort?: ReasoningEffortPolicyInput;
 }
 
+/** Formatta un titolo sintetico leggibile per i tool hexagon_* nell'hook tool.execute.after. */
+export function formatHexagonToolTitle(
+  toolName: string,
+  rawOutput: string,
+): string | undefined {
+  if (!toolName.startsWith("hexagon_")) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawOutput);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object") return undefined;
+
+  if (toolName === "hexagon_models" && Array.isArray(parsed)) {
+    if (parsed.length === 0) return "Nessun modello GGUF in cache";
+    let certified = 0;
+    let untested = 0;
+    let incompatible = 0;
+    for (const item of parsed as Array<{ status?: unknown }>) {
+      if (item?.status === "certified") certified++;
+      else if (item?.status === "incompatible") incompatible++;
+      else untested++;
+    }
+    const parts = [`${certified} certificati`, `${untested} non testati`];
+    if (incompatible > 0) parts.push(`${incompatible} incompatibili`);
+    return `${parsed.length} modelli GGUF (${parts.join(", ")})`;
+  }
+
+  const rec = parsed as Record<string, unknown>;
+  if (typeof rec.error === "string" && rec.error) {
+    return rec.error;
+  }
+
+  switch (toolName) {
+    case "hexagon_status": {
+      const router = rec.router as { ready?: unknown; active?: unknown } | undefined;
+      const loaded = Array.isArray(rec.loadedModels) ? rec.loadedModels.length : 0;
+      const backend = typeof rec.backend === "string" ? rec.backend : "hexagon";
+      const latency = typeof rec.latencyMs === "number" ? `${rec.latencyMs} ms` : "n/d";
+      const rt = rec.runtime as { needsSync?: unknown } | undefined;
+      const syncNote = rt?.needsSync ? ", sync richiesto" : "";
+      if (router?.ready) return `Router pronto (${loaded} modelli, ${latency}, ${backend}${syncNote})`;
+      if (router?.active) return `Router in warm-up (${backend})`;
+      return `Router offline (${backend})`;
+    }
+    case "hexagon_sync": {
+      const msg = typeof rec.message === "string" ? rec.message : "Sync completato";
+      const cat = rec.catalog as { totalModels?: unknown } | undefined;
+      const total = typeof cat?.totalModels === "number" ? ` (${cat.totalModels} modelli)` : "";
+      return `${msg}${total}`;
+    }
+    case "hexagon_restart": {
+      const loaded = Array.isArray(rec.loadedModels) ? rec.loadedModels.length : 0;
+      return `Router riavviato (${loaded} modelli)`;
+    }
+    case "hexagon_bench": {
+      const model = typeof rec.model === "string" && rec.model ? rec.model : "suite";
+      const count = Array.isArray(rec.results) ? rec.results.length : 0;
+      return `Benchmark ${model} (${count} risultati)`;
+    }
+    case "hexagon_setup": {
+      const count = typeof rec.modelCount === "number" ? rec.modelCount : 0;
+      return `${rec.updated ? "Configurazione aggiornata" : "Configurazione allineata"} (${count} modelli)`;
+    }
+    case "hexagon_qualify": {
+      const modelId = typeof rec.modelId === "string" ? rec.modelId : "modello";
+      const status = typeof rec.status === "string" ? rec.status : "completato";
+      const device = typeof rec.device === "string" ? ` (${rec.device})` : "";
+      return `${modelId}: ${status}${device}`;
+    }
+    default:
+      return undefined;
+  }
+}
+
 export function createHexagonHooks(options: HookOptions): Hooks {
   if (options.reasoningEffort !== undefined) {
     normalizeReasoningEffortPolicy(options.reasoningEffort, "opzione reasoningEffort");
@@ -431,6 +509,47 @@ export function createHexagonHooks(options: HookOptions): Hooks {
   let bootstrapPromise: Promise<unknown> | null = null;
 
   const effectiveEnv = options.env ?? process.env;
+  const appClient = (
+    options.client as
+      | {
+          app?: {
+            log?: (opts: {
+              body: {
+                service: string;
+                level: "debug" | "info" | "warn" | "error";
+                message: string;
+              };
+            }) => unknown;
+          };
+        }
+      | undefined
+  )?.app;
+  const emitLog = (
+    level: "info" | "warn" | "error",
+    message: string,
+    error?: unknown,
+  ): void => {
+    if (typeof appClient?.log === "function") {
+      const suffix = error !== undefined ? ` ${error instanceof Error ? error.message : String(error)}` : "";
+      Promise.resolve(
+        appClient.log({
+          body: {
+            service: "hexagon-runtime",
+            level,
+            message: `${message}${suffix}`,
+          },
+        }),
+      ).catch(() => {});
+      return;
+    }
+    if (level === "error") {
+      console.error(message, error);
+    } else if (level === "warn") {
+      console.warn(message);
+    } else {
+      console.log(message);
+    }
+  };
   const userConsentedAutoBenchmark =
     options.enableAutoBenchmark === true ||
     effectiveEnv.HEXAGON_ENABLE_AUTO_BENCHMARK === "1" ||
@@ -511,7 +630,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       recover,
       intervalMs: options.watchdogIntervalMs,
       onError: (error: unknown) => {
-        console.error("[hexagon-runtime] watchdog: recupero fallito:", error);
+        emitLog("error", "[hexagon-runtime] watchdog: recupero fallito:", error);
       },
     });
   };
@@ -550,14 +669,18 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       parseGguf: deps.parseGguf,
       enableAutoBenchmark: userConsentedAutoBenchmark,
       onModelsDiscovered: (newModels) => {
-        console.log(
+        emitLog(
+          "info",
           `[hexagon-runtime] Rilevati e configurati ${newModels.length} nuovi modelli: ${newModels.join(", ")}`,
         );
       },
       onQualified: (modelId, success) => {
         if (success) {
-          console.log(`[hexagon-runtime] Modello ${modelId} qualificato con successo.`);
+          emitLog("info", `[hexagon-runtime] Modello ${modelId} qualificato con successo.`);
         }
+      },
+      onUntestedIgnored: (_modelIds, message) => {
+        emitLog("warn", message);
       },
     });
     void modelWatcher?.checkNow?.();
@@ -582,7 +705,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
             }
           })
           .catch((error: unknown) => {
-            console.error("[hexagon-runtime] bootstrap runtime fallito:", error);
+            emitLog("error", "[hexagon-runtime] bootstrap runtime fallito:", error);
           })
           .finally(() => {
             bootstrapPromise = null;
@@ -755,7 +878,19 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       env: effectiveEnv,
     });
     if (effort !== "preserve") {
+      // @ai-sdk/openai-compatible legge camelCase (reasoningEffort) e sovrascrive reasoning_effort
+      output.options.reasoningEffort = effort;
       output.options.reasoning_effort = effort;
+    }
+  };
+
+  const toolExecuteAfter: NonNullable<Hooks["tool.execute.after"]> = async (
+    input,
+    output,
+  ) => {
+    const title = formatHexagonToolTitle(input.tool, output.output);
+    if (title) {
+      output.title = title;
     }
   };
 
@@ -763,6 +898,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     event,
     config,
     "chat.params": chatParams,
+    "tool.execute.after": toolExecuteAfter,
     tool: createHexagonTools({
       fetch: deps.fetch,
       exec: deps.exec,
@@ -799,7 +935,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
 export const pluginInit: Plugin = async (input) => {
   const workspaceDir =
     (input && (input.worktree || input.directory)) || process.cwd();
-  return createHexagonHooks({ workspaceDir });
+  return createHexagonHooks({ workspaceDir, client: input?.client });
 };
 
 /** Descrittore stabile richiesto dal piano di pivot (introspection/test). */

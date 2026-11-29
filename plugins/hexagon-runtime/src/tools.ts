@@ -439,8 +439,9 @@ export function createHexagonTools(deps: HexagonToolDeps) {
     }),
     hexagon_models: tool({
       description:
-        "Elenca tutti i modelli GGUF presenti nella cache locale, stato di certificazione " +
-        "(certified, untested o incompatible da models-registry.json), dimensione e allocazione hardware (HTP0/GPU).",
+        "Elenca tutti i modelli GGUF presenti nella cache locale tramite scansione diretta su disco, " +
+        "con percorso file, stato di certificazione (certified, untested o incompatible da models-registry.json), " +
+        "dimensione in GB e allocazione hardware (HTP0/GPU). Risultato autorevole: non eseguire bash/ls per ricontrollare i file.",
       args: {},
       async execute() {
         const modelsDir = deps.modelsDir ?? defaultPaths(deps.workspaceDir).modelsDir;

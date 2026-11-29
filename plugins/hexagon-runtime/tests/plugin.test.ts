@@ -4,9 +4,11 @@ import type { Hooks, PluginInput } from "@kilocode/plugin";
 import pluginInit, {
   bootstrapRuntime,
   createHexagonHooks,
+  formatHexagonToolTitle,
   plugin,
   resolveReasoningEffort,
 } from "../src/index.js";
+import * as pluginEntryModule from "../src/plugin.js";
 import { defaultPaths } from "../src/process.js";
 import type { WatchdogOptions } from "../src/watchdog.js";
 import type { ModelWatcherOptions } from "../src/watcher.js";
@@ -66,9 +68,11 @@ function chatIO(providerID: string, overrides?: { agent?: string; modelID?: stri
 }
 
 describe("descrittore e ingresso del plugin", () => {
-  it("espone { id: hexagon-runtime, server } come export nominale", () => {
+  it("espone { id: hexagon-runtime, server } come export nominale e plugin.ts esporta solo default", () => {
     expect(plugin.id).toBe("hexagon-runtime");
     expect(plugin.server).toBe(pluginInit);
+    expect(Object.keys(pluginEntryModule)).toEqual(["default"]);
+    expect(pluginEntryModule.default).toBe(pluginInit);
   });
 
   it("pluginInit ritorna gli hook con i sette tool agent", async () => {
@@ -83,6 +87,7 @@ describe("descrittore e ingresso del plugin", () => {
       "hexagon_sync",
     ]);
     expect(typeof hooks["chat.params"]).toBe("function");
+    expect(typeof hooks["tool.execute.after"]).toBe("function");
     expect(typeof hooks.event).toBe("function");
     expect(typeof hooks.config).toBe("function");
   });
@@ -94,10 +99,11 @@ describe("descrittore e ingresso del plugin", () => {
 });
 
 describe("hook chat.params", () => {
-  it("modello locale: reasoning_effort none per tool-calling deterministico", async () => {
+  it("modello locale: reasoningEffort e reasoning_effort none per tool-calling deterministico", async () => {
     const hooks = createHexagonHooks({ workspaceDir: "/virtual/repo" });
     const { input, output } = chatIO("hexagon");
     await hooks["chat.params"]!(input, output);
+    expect(output.options.reasoningEffort).toBe("none");
     expect(output.options.reasoning_effort).toBe("none");
     expect(output.temperature).toBe(0.7);
   });
@@ -1601,5 +1607,143 @@ describe("wiring tool sync e status negli hook", () => {
     );
     expect(status.router.ready).toBe(true);
     expect(status.runtime.commitAligned).toBe(true);
+  });
+
+  it("client.app.log instrada i log del plugin senza scrivere su console stdout/stderr", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const appLog = vi.fn(async () => undefined);
+    let capturedWatcherOpts: ModelWatcherOptions | undefined;
+
+    try {
+      const hooks = createHexagonHooks({
+        workspaceDir: "/virtual/repo",
+        client: { app: { log: appLog } } as unknown as PluginInput["client"],
+        bootstrap: async () => {
+          throw new Error("boom");
+        },
+      });
+      await hooks.event!({ event: { type: "session.created" } as EventInput });
+      await vi.waitFor(() => expect(appLog).toHaveBeenCalled());
+      expect(appLog).toHaveBeenCalledWith({
+        body: {
+          service: "hexagon-runtime",
+          level: "error",
+          message: expect.stringContaining("boom"),
+        },
+      });
+
+      const hooksOk = createHexagonHooks({
+        workspaceDir: "/virtual/repo",
+        client: { app: { log: appLog } } as unknown as PluginInput["client"],
+        bootstrap: async () => undefined,
+        startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+        startModelWatcherFn: (opts) => {
+          capturedWatcherOpts = opts;
+          return { checkNow: vi.fn(async () => []), stop: vi.fn() };
+        },
+      });
+      await hooksOk.event!({ event: { type: "session.created" } as EventInput });
+      await vi.waitFor(() => expect(capturedWatcherOpts).toBeDefined());
+      capturedWatcherOpts!.onModelsDiscovered!(["m1"]);
+      capturedWatcherOpts!.onQualified!("m1", true);
+      capturedWatcherOpts!.onUntestedIgnored!(["u1"], "Avviso test");
+      expect(appLog).toHaveBeenCalledWith({
+        body: { service: "hexagon-runtime", level: "info", message: expect.stringContaining("m1") },
+      });
+      expect(appLog).toHaveBeenCalledWith({
+        body: { service: "hexagon-runtime", level: "warn", message: "Avviso test" },
+      });
+      expect(logSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+      await hooksOk.event!({ event: { type: "server.instance.disposed" } as EventInput });
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("tool.execute.after valorizza titoli leggibili per tutti i tool hexagon_*", async () => {
+    const hooks = createHexagonHooks({ workspaceDir: "/virtual/repo" });
+    const after = hooks["tool.execute.after"]!;
+
+    const runAfter = async (tool: string, payload: unknown, initialTitle = "") => {
+      const output = {
+        title: initialTitle,
+        output: typeof payload === "string" ? payload : JSON.stringify(payload),
+        metadata: {},
+      };
+      await after({ tool, sessionID: "s1", callID: "c1", args: {} }, output);
+      return output.title;
+    };
+
+    expect(await runAfter("bash", { ok: true }, "orig")).toBe("orig");
+    expect(await runAfter("hexagon_status", "not-json", "orig")).toBe("orig");
+    expect(await runAfter("hexagon_status", "42", "orig")).toBe("orig");
+    expect(await runAfter("hexagon_models", [])).toBe("Nessun modello GGUF in cache");
+    expect(
+      await runAfter("hexagon_models", [
+        { status: "certified" },
+        { status: "untested" },
+        { status: "incompatible" },
+      ]),
+    ).toBe("3 modelli GGUF (1 certificati, 1 non testati, 1 incompatibili)");
+    expect(
+      await runAfter("hexagon_status", {
+        backend: "geniex-graft",
+        router: { ready: true, active: true },
+        latencyMs: 2,
+        loadedModels: ["a", "b"],
+        runtime: { needsSync: true },
+      }),
+    ).toBe("Router pronto (2 modelli, 2 ms, geniex-graft, sync richiesto)");
+    expect(
+      await runAfter("hexagon_status", {
+        backend: "geniex-graft",
+        router: { ready: false, active: true },
+        latencyMs: null,
+        loadedModels: [],
+      }),
+    ).toBe("Router in warm-up (geniex-graft)");
+    expect(
+      await runAfter("hexagon_status", {
+        router: { ready: false, active: false },
+      }),
+    ).toBe("Router offline (hexagon)");
+    expect(
+      await runAfter("hexagon_sync", {
+        message: "Allineato",
+        catalog: { totalModels: 5 },
+      }),
+    ).toBe("Allineato (5 modelli)");
+    expect(await runAfter("hexagon_sync", {})).toBe("Sync completato");
+    expect(await runAfter("hexagon_restart", { loadedModels: ["a"] })).toBe(
+      "Router riavviato (1 modelli)",
+    );
+    expect(
+      await runAfter("hexagon_bench", { model: "m1", results: [1, 2] }),
+    ).toBe("Benchmark m1 (2 risultati)");
+    expect(await runAfter("hexagon_bench", {})).toBe("Benchmark suite (0 risultati)");
+    expect(
+      await runAfter("hexagon_setup", { updated: true, modelCount: 4 }),
+    ).toBe("Configurazione aggiornata (4 modelli)");
+    expect(
+      await runAfter("hexagon_setup", { updated: false }),
+    ).toBe("Configurazione allineata (0 modelli)");
+    expect(
+      await runAfter("hexagon_qualify", {
+        modelId: "m1",
+        status: "certified",
+        device: "HTP0",
+      }),
+    ).toBe("m1: certified (HTP0)");
+    expect(await runAfter("hexagon_qualify", {})).toBe("modello: completato");
+    expect(await runAfter("hexagon_qualify", { error: "Modello non trovato" })).toBe(
+      "Modello non trovato",
+    );
+    expect(formatHexagonToolTitle("hexagon_unknown", "{}")).toBeUndefined();
   });
 });

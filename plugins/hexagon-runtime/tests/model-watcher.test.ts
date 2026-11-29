@@ -420,4 +420,50 @@ describe("watcher.ts — startModelWatcher", () => {
       watcher.stop();
     }
   });
+
+  it("riconosce TESTED_CONTEXT_WINDOWS come certificati e deduplica avvisi su tick ripetuti", async () => {
+    let models = ["Ornith-1.5-9B-Q4_0.gguf", "nuovo-modello.gguf"];
+    const listDir = vi.fn(async () => models);
+    const exists = vi.fn(async () => true);
+    const onUntestedIgnored = vi.fn();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => { });
+
+    const watcher = startModelWatcher({
+      modelsDir: "/virtual/models",
+      workspaceDir: "/virtual/workspace",
+      listDir,
+      exists,
+      exec: vi.fn(async () => okExec("")),
+      readFile: async () => "{}",
+      registryPath: "/virtual/registry.json",
+      intervalMs: 100_000,
+      onUntestedIgnored,
+    });
+
+    try {
+      const tick1 = await watcher.checkNow();
+      expect(tick1.find((m) => m.id === "Ornith-1.5-9B-Q4_0")?.status).toBe("certified");
+      expect(tick1.find((m) => m.id === "nuovo-modello")?.status).toBe("untested");
+      expect(onUntestedIgnored).toHaveBeenCalledTimes(1);
+      expect(onUntestedIgnored).toHaveBeenCalledWith(
+        ["nuovo-modello"],
+        expect.stringContaining("Rilevati 1 modelli non testati"),
+      );
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      // Tick 2 con gli stessi modelli non testati: nessun duplicato
+      await watcher.checkNow();
+      expect(onUntestedIgnored).toHaveBeenCalledTimes(1);
+
+      // Azzeramento e successiva ricomparsa di un modello non testato: ri-notifica
+      models = ["Ornith-1.5-9B-Q4_0.gguf"];
+      await watcher.checkNow();
+      models = ["Ornith-1.5-9B-Q4_0.gguf", "altro-nuovo.gguf"];
+      await watcher.checkNow();
+      expect(onUntestedIgnored).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+      watcher.stop();
+    }
+  });
 });

@@ -85,7 +85,8 @@ try {
     Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\assets\scripts\*') -Destination (Join-Path $ws 'plugins\hexagon-runtime\assets\scripts') -Recurse -Force
 
     # 2. Stub kilo.cmd e fixture eseguibili GenieX / llama-server (compilati con C# come entrypoints.ps1)
-    [IO.File]::WriteAllText((Join-Path $binStub 'kilo.cmd'), "@echo off`r\nif `"%1`"==`"--version`" echo 7.8.32`r\nexit /b 0`r\n")
+    $kiloArgsLog = Join-Path $root 'kilo-args.txt'
+    [IO.File]::WriteAllText((Join-Path $binStub 'kilo.cmd'), "@echo off`r`nif `"%1`"==`"--version`" echo 7.8.32`r`nif `"%1`"==`"run`" echo %*>>`"$kiloArgsLog`"`r`nexit /b 0`r`n")
 
     $fixtureExe = Join-Path $root 'fixture.exe'
     Add-Type -TypeDefinition @'
@@ -239,6 +240,22 @@ public class HexagonCliFixture {
     Assert-True ($altCfg.agent.explore.model -eq 'hexagon/Spark-X2.5-4B-Q4_K_M') "agent.explore.model non differenziato: $($altCfg.agent.explore.model)"
     Assert-True ($altCfg.agent.ask.model -eq 'hexagon/Spark-X2.5-4B-Q4_K_M') "agent.ask.model non differenziato: $($altCfg.agent.ask.model)"
     Write-Host 'PASS auto-discovery cache e differenziazione explore/ask'
+
+    # 11. launch-kilo.ps1 non sovrascrive agent.<name>.model con -m quando -Model e' omesso
+    $regenRes = Invoke-IsolatedPs (Join-Path $ws 'launch-kilo.ps1') @('-GenerateConfigOnly', '-Port', "$port", '-BindHost', '127.0.0.1') $cleanPath $profileDir $appDataDir
+    Assert-True ($regenRes.Code -eq 0) "Rigenerazione kilo.json fallita: $($regenRes.Out) $($regenRes.Err)"
+    if (Test-Path -LiteralPath $kiloArgsLog) { Remove-Item -LiteralPath $kiloArgsLog -Force }
+    $askRes = Invoke-IsolatedPs (Join-Path $ws 'launch-kilo.ps1') @('-Agent', 'ask', '-Message', 'ping', '-Port', "$port", '-BindHost', '127.0.0.1') $cleanPath $profileDir $appDataDir
+    Assert-True ($askRes.Code -eq 0) "launch-kilo.ps1 -Agent ask fallito: $($askRes.Out) $($askRes.Err)"
+    $askArgs = (Get-Content -LiteralPath $kiloArgsLog -Raw).Trim()
+    Assert-True ($askArgs -match '--agent\s+ask' -and $askArgs -notmatch '(^|\s)-m(\s|$)') "Atteso nessun -m implicito per -Agent ask, ottenuto: $askArgs"
+
+    if (Test-Path -LiteralPath $kiloArgsLog) { Remove-Item -LiteralPath $kiloArgsLog -Force }
+    $overrideRes = Invoke-IsolatedPs (Join-Path $ws 'launch-kilo.ps1') @('-Agent', 'ask', '-Model', 'hexagon/Custom', '-Message', 'ping', '-Port', "$port", '-BindHost', '127.0.0.1') $cleanPath $profileDir $appDataDir
+    Assert-True ($overrideRes.Code -eq 0) "launch-kilo.ps1 -Agent ask -Model fallito: $($overrideRes.Out) $($overrideRes.Err)"
+    $overrideArgs = (Get-Content -LiteralPath $kiloArgsLog -Raw).Trim()
+    Assert-True ($overrideArgs -match '-m\s+hexagon/Custom' -and $overrideArgs -match '--agent\s+ask') "Atteso -m esplicito con -Model, ottenuto: $overrideArgs"
+    Write-Host 'PASS launch-kilo.ps1 preserva agent.ask.model senza -m implicito'
 
     Write-Host 'NO_PYTHON_CLI_TESTS=PASS (setup-kilo.ps1, launch-kilo.ps1, cli.js senza Python nel PATH)'
 } finally {

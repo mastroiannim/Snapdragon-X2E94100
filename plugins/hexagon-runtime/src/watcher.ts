@@ -37,6 +37,7 @@ export interface ModelWatcherDeps {
   parseGguf?: ParseGgufFn;
   onQualified?: (modelId: string, success: boolean) => void;
   onModelsDiscovered?: (newModels: string[]) => void;
+  onUntestedIgnored?: (modelIds: string[], message: string) => void;
   onError?: (error: unknown) => void;
 }
 
@@ -75,6 +76,7 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
   const interval = options.intervalMs ?? WATCHER_DEFAULT_INTERVAL_MS;
   let running = false;
   let stopped = false;
+  let lastUntestedSignature = "";
 
   const syncCatalogAndReload = async (notifyDiscovery: boolean): Promise<void> => {
     if (!options.writeFile || !options.iniPath) return;
@@ -163,16 +165,6 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
       const registry: ModelsRegistry = await loadRegistry(options.registryPath, {
         readFile: options.readFile,
       });
-      const certifiedIds = new Set(
-        Object.entries(registry)
-          .filter(([_, prof]) => prof?.status === "certified")
-          .map(([id]) => id),
-      );
-      const incompatibleIds = new Set(
-        Object.entries(registry)
-          .filter(([_, prof]) => prof?.status === "incompatible")
-          .map(([id]) => id),
-      );
 
       const discovered = await scanModels({
         modelsDir: options.modelsDir,
@@ -184,8 +176,6 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
           parseGguf: options.parseGguf,
         },
         registry,
-        certifiedIds,
-        incompatibleIds,
       });
 
       const untested = discovered.filter((m) => m.status === "untested");
@@ -213,9 +203,23 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
           }
         }
       } else if (untested.length > 0) {
-        console.warn(
-          `[hexagon-runtime] Rilevati ${untested.length} modelli non testati. Benchmark automatico ignorato (richiede consenso esplicito per evitare saturazione memoria).`,
-        );
+        const signature = untested.map((m) => m.id).sort().join("\0");
+        if (signature !== lastUntestedSignature) {
+          lastUntestedSignature = signature;
+          const message =
+            `[hexagon-runtime] Rilevati ${untested.length} modelli non testati. ` +
+            "Benchmark automatico ignorato (richiede consenso esplicito per evitare saturazione memoria).";
+          if (options.onUntestedIgnored) {
+            options.onUntestedIgnored(
+              untested.map((m) => m.id),
+              message,
+            );
+          } else {
+            console.warn(message);
+          }
+        }
+      } else {
+        lastUntestedSignature = "";
       }
 
       if (markedIncompatible && !stopped) {
