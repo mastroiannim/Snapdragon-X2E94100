@@ -27,6 +27,8 @@ import {
   nodeSleep,
   nodeSpawn,
   nodeWriteFile,
+  resolveExecEnv,
+  sanitizeWindowsPowerShellModulePath,
 } from "../src/os.js";
 import { fakeResponse } from "./helpers.js";
 
@@ -99,6 +101,50 @@ describe("nodeExec", () => {
     });
     const result = await nodeExec("x", []);
     expect(result).toEqual({ code: 1, stdout: "", stderr: "" });
+  });
+
+  it("powershell: rimuove i path moduli pwsh da PSModulePath senza toccare WindowsPowerShell", async () => {
+    execFileMock.mockImplementation((_cmd, _args, _opts, callback) => {
+      (callback as (e: unknown, out: string, err: string) => void)(null, "ok", "");
+      return {} as never;
+    });
+    const poisoned = [
+      "C:\\Users\\ioxdu\\Documents\\PowerShell\\Modules",
+      "C:\\Program Files\\PowerShell\\7\\Modules",
+      "c:\\program files\\windowsapps\\microsoft.powershell_7.7.0.0_arm64__8wekyb3d8bbwe\\Modules",
+      "C:\\Users\\ioxdu\\Documents\\WindowsPowerShell\\Modules",
+      "C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules",
+    ].join(";");
+    await nodeExec("powershell", ["-NoProfile"], {
+      env: { PSModulePath: poisoned, PATH: "C:\\Windows\\System32" },
+    });
+    const options = execFileMock.mock.calls[0][2] as { env?: Record<string, string> };
+    expect(options.env?.PSModulePath).toBe(
+      "C:\\Users\\ioxdu\\Documents\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules",
+    );
+    expect(options.env?.PATH).toBe("C:\\Windows\\System32");
+  });
+
+  it("sanitizeWindowsPowerShellModulePath e resolveExecEnv: no-op su pwsh o path gia' puliti", () => {
+    const clean = "C:\\Users\\x\\Documents\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules";
+    expect(sanitizeWindowsPowerShellModulePath(clean)).toBe(clean);
+    expect(sanitizeWindowsPowerShellModulePath("")).toBe("");
+    const env = { PSModulePath: "C:\\Program Files\\PowerShell\\Modules" };
+    expect(resolveExecEnv("pwsh", env)).toBe(env);
+    expect(resolveExecEnv("powershell.exe", { PSModulePath: clean })).toEqual({
+      PSModulePath: clean,
+    });
+    expect(resolveExecEnv("powershell", { OTHER: "1" })).toEqual({ OTHER: "1" });
+    const sanitizedOnlyPs7 = sanitizeWindowsPowerShellModulePath(
+      "C:\\Program Files\\PowerShell\\7\\Modules",
+    );
+    if (process.env.SystemRoot) {
+      expect(sanitizedOnlyPs7).toBe(
+        `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\Modules`,
+      );
+    } else {
+      expect(sanitizedOnlyPs7).toBe("");
+    }
   });
 });
 

@@ -106,7 +106,20 @@ function Get-RuntimeProcesses($Directory) { return @() }
     if ($result.Code -ne 7) { throw "Direct server exit code lost: $($result.Code) $($result.Output) $($result.Error)" }
     $env:HEXAGON_TEST_EXIT = $savedExit
     Write-Host 'PASS direct launcher propagates server exit code'
-    Write-Host 'ENTRYPOINT_TESTS=PASS (3 Windows process scenarios)'
+
+    $ps7Shadow = Join-Path $root 'PowerShell\7\Modules\Microsoft.PowerShell.Utility'
+    [void][IO.Directory]::CreateDirectory($ps7Shadow)
+    [IO.File]::WriteAllText((Join-Path $ps7Shadow 'Microsoft.PowerShell.Utility.psd1'), "@{ ModuleVersion = '7.0.0.0' }`r`n")
+    $savedModPath = $env:PSModulePath
+    try {
+        $env:PSModulePath = (Join-Path $root 'PowerShell\7\Modules') + ';' + $savedModPath
+        $result = Run-Entry ('-NoProfile -File "' + (Join-Path $checkout 'sync-geniex.ps1') + '" -CheckOnly')
+        if ($result.Code -ne 0) { throw "sync-geniex.ps1 failed under shadowed PSModulePath: $($result.Output) $($result.Error)" }
+    } finally {
+        $env:PSModulePath = $savedModPath
+    }
+    Write-Host 'PASS sync-geniex.ps1 works even when PSModulePath shadows Get-FileHash'
+    Write-Host 'ENTRYPOINT_TESTS=PASS (4 Windows process scenarios)'
 } finally {
     $env:USERPROFILE=$savedProfile; $env:LOCALAPPDATA=$savedAppData
     $env:HEXAGON_TEST_MARKER=$savedMarker

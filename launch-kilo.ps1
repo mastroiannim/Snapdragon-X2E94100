@@ -70,6 +70,21 @@ function Invoke-CliCaptured([string]$NodePath, [string[]]$CliArgs) {
     }
 }
 
+# Rimuove i path moduli di PowerShell 7 (pwsh) prima di lanciare powershell.exe 5.1,
+# evitando lo shadowing di Microsoft.PowerShell.Utility (Get-FileHash) e Security.
+function Get-WindowsPowerShellModulePath([string]$ModulePath) {
+    if ([string]::IsNullOrWhiteSpace($ModulePath)) { return $ModulePath }
+    $ps7Pattern = '(?i)(?:^|[\\/])PowerShell[\\/](?:Modules|\d[^\\/]*[\\/]Modules)(?:[\\/]|$)|(?:^|[\\/])Microsoft\.PowerShell(?:Preview)?_[^\\/]*[\\/]Modules(?:[\\/]|$)'
+    $entries = @($ModulePath -split ';')
+    if (-not ($entries | Where-Object { $_ -match $ps7Pattern })) { return $ModulePath }
+    $kept = @($entries | Where-Object { $_ -and $_ -notmatch $ps7Pattern })
+    if ($kept.Count -eq 0 -and $env:SystemRoot) {
+        $sysModules = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+        if (Test-Path -LiteralPath $sysModules -PathType Container) { $kept = @($sysModules) }
+    }
+    return ($kept -join ';')
+}
+
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host " HEXAGON LOCAL CODING AGENT (Kilo Code + Hexagon GGUF)" -ForegroundColor Cyan
 Write-Host " Target: Windows 11 ARM64 (Qualcomm Snapdragon)" -ForegroundColor Cyan
@@ -168,7 +183,20 @@ if (-not $IsOnline) {
     }
 
     # Avvio router in background console separata (con -NoExit per ispezione log)
-    Start-Process powershell -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$LaunchHexagon`" -Mode Router -Port $Port -BindHost $BindHost" -WorkingDirectory $ScriptDir
+    $prevPSModulePath = $env:PSModulePath
+    try {
+        $cleanPSModulePath = Get-WindowsPowerShellModulePath $prevPSModulePath
+        if ($cleanPSModulePath -ne $prevPSModulePath) {
+            $env:PSModulePath = $cleanPSModulePath
+        }
+        Start-Process powershell -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$LaunchHexagon`" -Mode Router -Port $Port -BindHost $BindHost" -WorkingDirectory $ScriptDir
+    } finally {
+        if ($null -eq $prevPSModulePath) {
+            Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+        } else {
+            $env:PSModulePath = $prevPSModulePath
+        }
+    }
 
     Write-Host " In attesa del router su $BaseUrl (warm-up NPU Hexagon)..." -ForegroundColor Cyan
     $Retries = 45

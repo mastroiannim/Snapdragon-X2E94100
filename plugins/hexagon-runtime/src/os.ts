@@ -19,6 +19,56 @@ import type {
   WriteFileFn,
 } from "./types.js";
 
+const PS7_MODULE_PATH_RE =
+  /(?:^|[\\/])PowerShell[\\/](?:Modules|\d[^\\/]*[\\/]Modules)(?:[\\/]|$)|(?:^|[\\/])Microsoft\.PowerShell(?:Preview)?_[^\\/]*[\\/]Modules(?:[\\/]|$)/i;
+
+function isWindowsPowerShellCommand(command: string): boolean {
+  return /^(?:.*[\\/])?powershell(?:\.exe)?$/i.test(command.trim());
+}
+
+/** Rimuove i path moduli di PowerShell 7 per evitare shadowing in Windows PowerShell 5.1. */
+export function sanitizeWindowsPowerShellModulePath(modulePath: string): string {
+  if (!modulePath) return modulePath;
+  const entries = modulePath.split(";");
+  if (!entries.some((entry) => PS7_MODULE_PATH_RE.test(entry))) {
+    return modulePath;
+  }
+  const kept = entries.filter(
+    (entry) => entry.trim().length > 0 && !PS7_MODULE_PATH_RE.test(entry),
+  );
+  if (kept.length === 0 && process.env.SystemRoot) {
+    return `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\Modules`;
+  }
+  return kept.join(";");
+}
+
+/** Prepara l'env per processi figli Windows PowerShell ripulendo PSModulePath da eventuali path pwsh. */
+export function resolveExecEnv(
+  command: string,
+  env?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv | undefined {
+  if (!isWindowsPowerShellCommand(command)) {
+    return env;
+  }
+  const baseEnv = env ?? process.env;
+  const modulePathKey = Object.keys(baseEnv).find((k) => /^psmodulepath$/i.test(k));
+  if (!modulePathKey) {
+    return env;
+  }
+  const currentValue = baseEnv[modulePathKey];
+  if (typeof currentValue !== "string") {
+    return env;
+  }
+  const sanitized = sanitizeWindowsPowerShellModulePath(currentValue);
+  if (sanitized === currentValue) {
+    return env;
+  }
+  return {
+    ...baseEnv,
+    [modulePathKey]: sanitized,
+  };
+}
+
 export const nodeExec: ExecFn = (command, args, options = {}) =>
   new Promise((resolve) => {
     execFile(
@@ -26,7 +76,7 @@ export const nodeExec: ExecFn = (command, args, options = {}) =>
       args,
       {
         cwd: options.cwd,
-        env: options.env,
+        env: resolveExecEnv(command, options.env),
         timeout: options.timeoutMs ?? 60_000,
         windowsHide: true,
         maxBuffer: 16 * 1024 * 1024,
@@ -50,7 +100,7 @@ export const nodeExec: ExecFn = (command, args, options = {}) =>
 export const nodeSpawn: SpawnFn = (command, args, options = {}) => {
   const child = spawn(command, args, {
     cwd: options.cwd,
-    env: options.env,
+    env: resolveExecEnv(command, options.env),
     detached: options.detached ?? true,
     stdio: "ignore",
     windowsHide: true,

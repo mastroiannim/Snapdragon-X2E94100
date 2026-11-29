@@ -8,6 +8,18 @@ function Test-CommitEqual([string]$Left, [string]$Right) {
          $Right.StartsWith($Left, [StringComparison]::OrdinalIgnoreCase)))
 }
 
+function Get-FileSha256([string]$Path) {
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($resolved)
+    try {
+        return [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $stream.Dispose()
+        $sha256.Dispose()
+    }
+}
+
 function Invoke-RuntimeNative([string]$File, [string]$Arguments, [string]$Directory, [int]$Timeout = 30000) {
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $File
@@ -93,8 +105,8 @@ function Get-GenieFileDrift($Genie, [string]$Directory) {
             continue
         }
         if ((Get-Item -LiteralPath $target).Length -ne $file.Length -or
-            (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne
-            (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) {
+            (Get-FileSha256 $file.FullName) -ne
+            (Get-FileSha256 $target)) {
             $stale.Add($file.Name)
         }
     }
@@ -209,7 +221,7 @@ function Get-RuntimeArchive($Asset, [string]$Destination) {
 
 function Assert-RuntimeArchive($Asset, [string]$Path) {
     if ((Get-Item -LiteralPath $Path).Length -ne $Asset.Size -or
-        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Asset.Sha256) {
+        (Get-FileSha256 $Path) -ne $Asset.Sha256) {
         throw 'Archivio incompleto o SHA-256 differente: nessuna installazione eseguita.'
     }
 }
@@ -373,7 +385,7 @@ function Sync-HexagonRuntime {
         $stagedFrontend = Get-FrontendRuntime $stage
         if (-not (Test-FrontendRuntime $stagedFrontend $genie.Commit)) { throw 'Frontend in staging non allineato o device HTP0/GPUOpenCL non enumerati.' }
         $manifestFiles = @(Get-ChildItem -LiteralPath $stage -File | Where-Object { $_.Name -ne 'hexagon-runtime.json' } | ForEach-Object {
-            [pscustomobject]@{ Name = $_.Name; Size = $_.Length; Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+            [pscustomobject]@{ Name = $_.Name; Size = $_.Length; Sha256 = (Get-FileSha256 $_.FullName) }
         })
         $manifest = [pscustomobject]@{ GenieXCommit = $genie.Commit; FrontendVersion = $stagedFrontend.Version;
             Release = $asset; InstalledUtc = [DateTime]::UtcNow.ToString('o'); Files = $manifestFiles }
