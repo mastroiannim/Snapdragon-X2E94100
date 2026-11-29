@@ -32,6 +32,7 @@ import type {
   IsDirFn,
   ListDirFn,
   MkdirFn,
+  OrchestratorKind,
   ParseGgufFn,
   ReadFileFn,
   RuntimeBackendKind,
@@ -811,6 +812,8 @@ export interface SyncModelsOptions {
   port?: number;
   backend?: RuntimeBackendKind;
   binPath?: string;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
   deps: SyncModelsDeps;
   inspectScript?: string;
   skipInspection?: boolean;
@@ -1136,6 +1139,8 @@ export async function syncDiscoveredModelsToIni(
       port: options.port,
       backend: options.backend,
       binPath: options.binPath,
+      orchestrator: options.orchestrator,
+      llamaSwapExe: options.llamaSwapExe,
       readFile: deps.readFile,
       writeFile: deps.writeFile,
       exists: deps.exists,

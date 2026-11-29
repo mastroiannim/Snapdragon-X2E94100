@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeBackend, resolveBackendConfig } from "../src/backend.js";
 import { runBootstrapCycle } from "../src/bootstrap.js";
@@ -396,6 +399,86 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
     });
     expect(iniSync2.updated).toBe(false);
   });
+
+  it("syncLlamaSwapConfigFromIni popola sizeGb tramite stat (incluso fallback fs.stat) e stima da ID, generando il gruppo heavy", async () => {
+    const iniMem = new Map<string, string>();
+    const iniText = [
+      "[custom-large]",
+      "model = /models/custom-large.gguf",
+      "device = HTP0,GPUOpenCL",
+      "",
+      "[Qwen3.8-27B-Q4_0]",
+      "model = /models/missing-27b.gguf",
+      "device = HTP0,GPUOpenCL",
+      "",
+      "[zero-size-2b-model]",
+      "model = /models/zero-size.gguf",
+      "device = HTP0",
+      "",
+      "[Ornith-1.5-9B-Q4_0]",
+      "model = /models/err-9b.gguf",
+      "device = HTP0",
+      "",
+    ].join("\n");
+
+    const statRes = await syncLlamaSwapConfigFromIni({
+      iniText,
+      configPath: "/virtual/heavy-swap.yaml",
+      runtimeDir: "C:\\bin",
+      env: {},
+      deps: {
+        exists: async (p) => iniMem.has(p) || p === "/virtual",
+        readFile: async (p) => iniMem.get(p) ?? "",
+        writeFile: async (p, c) => {
+          iniMem.set(p, c);
+        },
+        stat: async (p) => {
+          if (p === "/models/custom-large.gguf") return { size: 16 * 1_073_741_824 };
+          if (p === "/models/zero-size.gguf") return { size: 0 };
+          throw new Error("ENOENT");
+        },
+      },
+    });
+
+    expect(statRes.updated).toBe(true);
+    // custom-large (16 GB via stat) e Qwen3.8-27B-Q4_0 (15.12 GB stimati da ID) entrano in heavy; gli altri in standard
+    expect(statRes.yamlContent).toContain(
+      '  heavy:\n    swap: true\n    exclusive: true\n    members:\n      - "custom-large"\n      - "Qwen3.8-27B-Q4_0"',
+    );
+    expect(statRes.yamlContent).toContain(
+      '  standard:\n    swap: true\n    exclusive: true\n    members:\n      - "zero-size-2b-model"\n      - "Ornith-1.5-9B-Q4_0"',
+    );
+
+    // Verifica fallback automatico su node:fs/promises stat quando deps.stat e' omesso e il file esiste su disco
+    const tempDir = mkdtempSync(join(tmpdir(), "hexagon-ini-stat-"));
+    try {
+      const realModelPath = join(tempDir, "real-small.gguf");
+      writeFileSync(realModelPath, "1234", "utf-8");
+      const swapOut = join(tempDir, "llama-swap.yaml");
+      const diskFiles = new Map<string, string>();
+      const diskRes = await syncLlamaSwapConfigFromIni({
+        iniText: `[real-small]\nmodel = ${realModelPath}\ndevice = HTP0\n[Qwen3.8-27B-Q4_0]\nmodel = ${join(tempDir, "absent-27b.gguf")}\ndevice = HTP0\n`,
+        configPath: swapOut,
+        runtimeDir: "C:\\bin",
+        env: {},
+        deps: {
+          exists: async (p) => p === realModelPath || p === tempDir || diskFiles.has(p),
+          readFile: async (p) => diskFiles.get(p) ?? "",
+          writeFile: async (p, c) => {
+            diskFiles.set(p, c);
+          },
+        },
+      });
+      expect(diskRes.yamlContent).toContain(
+        '  heavy:\n    swap: true\n    exclusive: true\n    members:\n      - "Qwen3.8-27B-Q4_0"',
+      );
+      expect(diskRes.yamlContent).toContain(
+        '  standard:\n    swap: true\n    exclusive: true\n    members:\n      - "real-small"',
+      );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("llama-swap.ts — buildLlamaSwapArgs, parsing orchestratore, risoluzione binario e config path", () => {
@@ -417,6 +500,20 @@ describe("llama-swap.ts — buildLlamaSwapArgs, parsing orchestratore, risoluzio
         env: { HEXAGON_ORCHESTRATOR: "llama-swap" },
       }),
     ).toBe("llama-server");
+    expect(
+      resolveOrchestratorConfig({
+        env: {},
+        workspaceOptions: { orchestrator: "llama-swap" },
+        globalOptions: { orchestrator: "llama-server" },
+      }),
+    ).toBe("llama-swap");
+    expect(
+      resolveOrchestratorConfig({
+        env: {},
+        workspaceOptions: {},
+        globalOptions: { orchestrator: "llama-swap" },
+      }),
+    ).toBe("llama-swap");
   });
 
   it("resolveLlamaSwapConfigPath risolve workspace > LOCALAPPDATA > homedir", () => {

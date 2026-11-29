@@ -6,9 +6,14 @@
  * mutua (>13.5 GB), convivenza persistente dello small_model e unload per TTL.
  */
 import { existsSync, mkdirSync } from "node:fs";
+import { stat as fsStat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { stripJsonComments, stripTrailingCommas } from "./config.js";
+import {
+  estimateSizeGbFromId,
+  stripJsonComments,
+  stripTrailingCommas,
+} from "./config.js";
 import { scanModels, type DiscoveredModel, type ScanDeps } from "./discovery.js";
 import { nodeListDir, nodeWriteFile } from "./os.js";
 import {
@@ -132,11 +137,13 @@ export function parseOrchestratorKind(
 
 /**
  * Risolve l'orchestratore attivo con precedenza:
- * opzione esplicita/CLI > `HEXAGON_ORCHESTRATOR` > `"llama-server"`.
+ * opzione esplicita/CLI > `HEXAGON_ORCHESTRATOR` > config workspace (`provider.hexagon.options.orchestrator`) > config globale > `"llama-server"`.
  */
 export function resolveOrchestratorConfig(options: {
   orchestrator?: string;
   env?: NodeJS.ProcessEnv;
+  workspaceOptions?: Record<string, unknown>;
+  globalOptions?: Record<string, unknown>;
 } = {}): OrchestratorKind {
   const explicit = options.orchestrator?.trim();
   if (explicit) {
@@ -145,6 +152,20 @@ export function resolveOrchestratorConfig(options: {
   const envVal = (options.env ?? process.env).HEXAGON_ORCHESTRATOR?.trim();
   if (envVal) {
     return parseOrchestratorKind(envVal, "HEXAGON_ORCHESTRATOR");
+  }
+  const wsVal =
+    typeof options.workspaceOptions?.orchestrator === "string"
+      ? options.workspaceOptions.orchestrator.trim()
+      : "";
+  if (wsVal) {
+    return parseOrchestratorKind(wsVal, "config workspace");
+  }
+  const globalVal =
+    typeof options.globalOptions?.orchestrator === "string"
+      ? options.globalOptions.orchestrator.trim()
+      : "";
+  if (globalVal) {
+    return parseOrchestratorKind(globalVal, "config globale");
   }
   return DEFAULT_ORCHESTRATOR_KIND;
 }
@@ -792,6 +813,7 @@ export interface SyncLlamaSwapConfigDeps {
   mkdir?: MkdirFn;
   isDirectory?: IsDirFn;
   parseGguf?: ParseGgufFn;
+  stat?: (path: string) => Promise<{ size: number }> | { size: number };
 }
 
 export interface SyncLlamaSwapConfigOptions extends LlamaSwapConfigOptions {
@@ -935,28 +957,51 @@ export async function syncLlamaSwapConfig(
   });
 }
 
+async function resolveIniModelSizeGb(
+  modelId: string,
+  modelPath: string,
+  deps: Pick<SyncLlamaSwapConfigDeps, "exists" | "stat">,
+): Promise<number> {
+  try {
+    const statFn = deps.stat ?? ((await deps.exists(modelPath)) ? fsStat : undefined);
+    if (statFn) {
+      const st = await statFn(modelPath);
+      if (st && typeof st.size === "number" && Number.isFinite(st.size) && st.size > 0) {
+        return Math.round((st.size / 1_073_741_824) * 100) / 100;
+      }
+    }
+  } catch {
+    /* file assente o illeggibile: usa la stima dal nome/ID del modello */
+  }
+  return estimateSizeGbFromId(modelId);
+}
+
 /**
  * Fallback sincronizzazione `llama-swap.yaml` da `hexagon-models.ini` quando la
  * directory modelli non e' accessibile/disponibile via `listDir`.
+ * Per classificare i modelli nel gruppo esclusivo `heavy` (`> 13.5 GB`), determina `sizeGb`
+ * tramite dimensione reale su disco (`deps.stat` o `node:fs/promises` `stat` se accessibile)
+ * oppure, se non disponibile, tramite stima parametrica dal nome/ID (`estimateSizeGbFromId`).
  */
 export async function syncLlamaSwapConfigFromIni(
   options: Omit<SyncLlamaSwapConfigOptions, "modelsDir"> & { iniText: string },
 ): Promise<SyncLlamaSwapConfigResult> {
   const parsedIni = parseModelsIni(options.iniText);
-  const iniModels: DiscoveredModel[] = Object.values(parsedIni.models)
-    .filter((m) => Boolean(m.model))
-    .map((m) => ({
+  const iniEntries = Object.values(parsedIni.models).filter((m) => Boolean(m.model));
+  const iniModels: DiscoveredModel[] = await Promise.all(
+    iniEntries.map(async (m) => ({
       id: m.name,
       fileName: `${m.name}.gguf`,
       filePath: m.model,
-      sizeGb: 0,
-      status: "untested",
+      sizeGb: await resolveIniModelSizeGb(m.name, m.model, options.deps),
+      status: "untested" as const,
       device: m.device,
       tensorSplit: m.tensorSplit,
       contextWindow: m.ctxSize ?? 65_536,
       strategy: "INI",
       mmprojPath: m.mmproj,
-    }));
+    })),
+  );
   const yamlContent = renderLlamaSwapConfig(iniModels, {
     ...options,
     globals: options.globals ?? parsedIni.globals,

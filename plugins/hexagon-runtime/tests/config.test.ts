@@ -757,4 +757,62 @@ describe("installProviderConfig", () => {
     const parsedCustom = JSON.parse(fs.files.get(target)!);
     expect(parsedCustom.provider.hexagon.options.binPath).toBe("C:/custom-llama/bin");
   });
+
+  it("buildHexagonProvider e installProviderConfig salvano e preservano orchestrator e llamaSwapExe", async () => {
+    const prov = buildHexagonProvider(undefined, {
+      orchestrator: "llama-swap",
+      llamaSwapExe: "C:/tools/llama-swap.exe",
+    });
+    expect(prov.options.orchestrator).toBe("llama-swap");
+    expect(prov.options.llamaSwapExe).toBe("C:/tools/llama-swap.exe");
+
+    const wsDir = "/virtual-orch";
+    const target = join(wsDir, "kilo.json");
+    const fs = createMemoryFs();
+
+    const first = await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath: "/virtual-orch/missing.ini",
+      orchestrator: "llama-swap",
+      llamaSwapExe: "C:/tools/llama-swap.exe",
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+    expect(first.orchestrator).toBe("llama-swap");
+    const written1 = JSON.parse(fs.files.get(target)!);
+    expect(written1.provider.hexagon.options.orchestrator).toBe("llama-swap");
+    expect(written1.provider.hexagon.options.llamaSwapExe).toBe("C:/tools/llama-swap.exe");
+
+    // Riallineamento senza flag: preserva orchestrator e llamaSwapExe gia' presenti
+    const second = await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath: "/virtual-orch/missing.ini",
+      mainModel: "Ornith-1.5-9B-Q4_0",
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+    expect(second.orchestrator).toBe("llama-swap");
+    const written2 = JSON.parse(fs.files.get(target)!);
+    expect(written2.provider.hexagon.options.orchestrator).toBe("llama-swap");
+    expect(written2.provider.hexagon.options.llamaSwapExe).toBe("C:/tools/llama-swap.exe");
+
+    // Override esplicito verso llama-server aggiorna l'opzione mantenendo llamaSwapExe se non sovrascritto
+    const third = await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath: "/virtual-orch/missing.ini",
+      orchestrator: "llama-server",
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+    expect(third.orchestrator).toBe("llama-server");
+    const written3 = JSON.parse(fs.files.get(target)!);
+    expect(written3.provider.hexagon.options.orchestrator).toBe("llama-server");
+    expect(written3.provider.hexagon.options.llamaSwapExe).toBe("C:/tools/llama-swap.exe");
+  });
 });

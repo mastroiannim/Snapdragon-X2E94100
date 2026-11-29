@@ -20,6 +20,7 @@ import {
   type HealthResult,
 } from "./health.js";
 import {
+  parseOrchestratorKind,
   resolveLlamaSwapConfigPath,
   resolveOrchestratorConfig,
 } from "./llama-swap.js";
@@ -169,31 +170,46 @@ export interface ResolvedBackendConfig {
   source: ConfigValueSource | "default";
   configuredBackend?: RuntimeBackendKind;
   configuredBinPath?: string;
+  configuredOrchestrator?: OrchestratorKind;
+  configuredLlamaSwapExe?: string;
   backendSource?: ConfigValueSource;
   binPathSource?: ConfigValueSource;
+  orchestratorSource?: ConfigValueSource;
+  llamaSwapExeSource?: ConfigValueSource;
 }
 
 /**
- * Filtra `configuredBackend` e `configuredBinPath` per la persistenza su `kilo.json` / `kilo.jsonc`:
+ * Filtra `configuredBackend`, `configuredBinPath`, `configuredOrchestrator` e
+ * `configuredLlamaSwapExe` per la persistenza su `kilo.json` / `kilo.jsonc`:
  * accetta solo override espliciti (`option`) o valori gia' appartenenti allo stesso scope target,
  * impedendo la propagazione di percorsi locali da config globali o variabili d'ambiente nel workspace.
  */
 export function pickScopedBackendOverrides(
   resolved: Pick<
     ResolvedBackendConfig,
-    "configuredBackend" | "configuredBinPath" | "backendSource" | "binPathSource"
+    | "configuredBackend"
+    | "configuredBinPath"
+    | "configuredOrchestrator"
+    | "configuredLlamaSwapExe"
+    | "backendSource"
+    | "binPathSource"
+    | "orchestratorSource"
+    | "llamaSwapExeSource"
   >,
   targetScope: ConfigScope,
-): { backend?: RuntimeBackendKind; binPath?: string } {
+): {
+  backend?: RuntimeBackendKind;
+  binPath?: string;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
+} {
+  const pick = <T>(val: T | undefined, src: ConfigValueSource | undefined): T | undefined =>
+    src === "option" || src === targetScope ? val : undefined;
   return {
-    backend:
-      resolved.backendSource === "option" || resolved.backendSource === targetScope
-        ? resolved.configuredBackend
-        : undefined,
-    binPath:
-      resolved.binPathSource === "option" || resolved.binPathSource === targetScope
-        ? resolved.configuredBinPath
-        : undefined,
+    backend: pick(resolved.configuredBackend, resolved.backendSource),
+    binPath: pick(resolved.configuredBinPath, resolved.binPathSource),
+    orchestrator: pick(resolved.configuredOrchestrator, resolved.orchestratorSource),
+    llamaSwapExe: pick(resolved.configuredLlamaSwapExe, resolved.llamaSwapExeSource),
   };
 }
 
@@ -325,9 +341,35 @@ async function findFirstProviderOptions(
   return undefined;
 }
 
+function resolveScopedValue<T>(
+  sources: {
+    option?: string;
+    env?: string;
+    workspace?: unknown;
+    global?: unknown;
+  },
+  labels: { option: string; env: string },
+  parse: (raw: string, sourceLabel: string) => T,
+): { value?: T; source?: ConfigValueSource } {
+  const entries: Array<{ raw: unknown; source: ConfigValueSource; label: string }> = [
+    { raw: sources.option, source: "option", label: labels.option },
+    { raw: sources.env, source: "env", label: labels.env },
+    { raw: sources.workspace, source: "workspace", label: "config workspace" },
+    { raw: sources.global, source: "global", label: "config globale" },
+  ];
+  for (const entry of entries) {
+    const trimmed = typeof entry.raw === "string" ? entry.raw.trim() : "";
+    if (trimmed) {
+      return { value: parse(trimmed, entry.label), source: entry.source };
+    }
+  }
+  return {};
+}
+
 /**
- * Risolve la configurazione del backend runtime rispettando la precedenza:
- * opzione esplicita/CLI > HEXAGON_BACKEND > configurazione workspace > configurazione globale > "geniex-graft".
+ * Risolve la configurazione del backend runtime, `binPath`, `orchestrator` e `llamaSwapExe`
+ * rispettando la precedenza:
+ * opzione esplicita/CLI > variabile `HEXAGON_*` > configurazione workspace > configurazione globale > default.
  */
 export async function resolveBackendConfig(
   options: ResolveBackendConfigOptions = {},
@@ -350,73 +392,58 @@ export async function resolveBackendConfig(
     options.deps,
   );
 
-  let kind: RuntimeBackendKind = DEFAULT_BACKEND_KIND;
-  let source: ResolvedBackendConfig["source"] = "default";
-  let configuredBackend: RuntimeBackendKind | undefined;
-  let backendSource: ConfigValueSource | undefined;
+  const backendRes = resolveScopedValue(
+    {
+      option: options.backend,
+      env: env.HEXAGON_BACKEND,
+      workspace: workspaceOpts?.backend,
+      global: globalOpts?.backend,
+    },
+    { option: "opzione/--backend", env: "HEXAGON_BACKEND" },
+    parseBackendKind,
+  );
+  const kind = backendRes.value ?? DEFAULT_BACKEND_KIND;
+  const source: ResolvedBackendConfig["source"] = backendRes.source ?? "default";
 
-  const explicitBackend = options.backend?.trim();
-  const envBackend = env.HEXAGON_BACKEND?.trim();
-  const wsBackend =
-    typeof workspaceOpts?.backend === "string" ? workspaceOpts.backend.trim() : "";
-  const globalBackend =
-    typeof globalOpts?.backend === "string" ? globalOpts.backend.trim() : "";
-
-  if (explicitBackend) {
-    kind = parseBackendKind(explicitBackend, "opzione/--backend");
-    source = "option";
-    configuredBackend = kind;
-    backendSource = "option";
-  } else if (envBackend) {
-    kind = parseBackendKind(envBackend, "HEXAGON_BACKEND");
-    source = "env";
-    configuredBackend = kind;
-    backendSource = "env";
-  } else if (wsBackend) {
-    kind = parseBackendKind(wsBackend, "config workspace");
-    source = "workspace";
-    configuredBackend = kind;
-    backendSource = "workspace";
-  } else if (globalBackend) {
-    kind = parseBackendKind(globalBackend, "config globale");
-    source = "global";
-    configuredBackend = kind;
-    backendSource = "global";
-  }
-
-  const explicitBinPath = options.binPath?.trim();
-  const envBinPath = env.HEXAGON_BIN_PATH?.trim();
-  const wsBinPath =
-    typeof workspaceOpts?.binPath === "string" ? workspaceOpts.binPath.trim() : "";
-  const globalBinPath =
-    typeof globalOpts?.binPath === "string" ? globalOpts.binPath.trim() : "";
-
-  let configuredBinPath: string | undefined;
-  let binPathSource: ConfigValueSource | undefined;
-  if (explicitBinPath) {
-    configuredBinPath = explicitBinPath;
-    binPathSource = "option";
-  } else if (envBinPath) {
-    configuredBinPath = envBinPath;
-    binPathSource = "env";
-  } else if (wsBinPath) {
-    configuredBinPath = wsBinPath;
-    binPathSource = "workspace";
-  } else if (globalBinPath) {
-    configuredBinPath = globalBinPath;
-    binPathSource = "global";
-  }
-  const binPath = configuredBinPath ?? defaultPaths(wsDir).binPath;
+  const binPathRes = resolveScopedValue(
+    {
+      option: options.binPath,
+      env: env.HEXAGON_BIN_PATH,
+      workspace: workspaceOpts?.binPath,
+      global: globalOpts?.binPath,
+    },
+    { option: "opzione/--bin-path", env: "HEXAGON_BIN_PATH" },
+    (raw) => raw,
+  );
+  const binPath = binPathRes.value ?? defaultPaths(wsDir).binPath;
 
   const storedEndpoint =
     parseEndpointBaseUrl(workspaceOpts?.baseURL) ?? parseEndpointBaseUrl(globalOpts?.baseURL);
   const host = options.host?.trim() || storedEndpoint?.host || ROUTER_HOST;
   const port = options.port ?? storedEndpoint?.port ?? ROUTER_PORT;
-  const orchestrator = resolveOrchestratorConfig({
-    orchestrator: options.orchestrator,
-    env,
-  });
-  const llamaSwapExe = options.llamaSwapExe?.trim() || env.HEXAGON_LLAMA_SWAP_EXE?.trim() || undefined;
+
+  const orchestratorRes = resolveScopedValue(
+    {
+      option: options.orchestrator,
+      env: env.HEXAGON_ORCHESTRATOR,
+      workspace: workspaceOpts?.orchestrator,
+      global: globalOpts?.orchestrator,
+    },
+    { option: "opzione/--orchestrator", env: "HEXAGON_ORCHESTRATOR" },
+    parseOrchestratorKind,
+  );
+  const orchestrator = orchestratorRes.value ?? DEFAULT_ORCHESTRATOR_KIND;
+
+  const llamaSwapExeRes = resolveScopedValue(
+    {
+      option: options.llamaSwapExe,
+      env: env.HEXAGON_LLAMA_SWAP_EXE,
+      workspace: workspaceOpts?.llamaSwapExe,
+      global: globalOpts?.llamaSwapExe,
+    },
+    { option: "opzione/--llama-swap-exe", env: "HEXAGON_LLAMA_SWAP_EXE" },
+    (raw) => raw,
+  );
 
   return {
     kind,
@@ -424,12 +451,16 @@ export async function resolveBackendConfig(
     host,
     port,
     orchestrator,
-    ...(llamaSwapExe ? { llamaSwapExe } : {}),
+    ...(llamaSwapExeRes.value ? { llamaSwapExe: llamaSwapExeRes.value } : {}),
     source,
-    ...(configuredBackend ? { configuredBackend } : {}),
-    ...(configuredBinPath ? { configuredBinPath } : {}),
-    ...(backendSource ? { backendSource } : {}),
-    ...(binPathSource ? { binPathSource } : {}),
+    ...(backendRes.value ? { configuredBackend: backendRes.value } : {}),
+    ...(binPathRes.value ? { configuredBinPath: binPathRes.value } : {}),
+    ...(orchestratorRes.value ? { configuredOrchestrator: orchestratorRes.value } : {}),
+    ...(llamaSwapExeRes.value ? { configuredLlamaSwapExe: llamaSwapExeRes.value } : {}),
+    ...(backendRes.source ? { backendSource: backendRes.source } : {}),
+    ...(binPathRes.source ? { binPathSource: binPathRes.source } : {}),
+    ...(orchestratorRes.source ? { orchestratorSource: orchestratorRes.source } : {}),
+    ...(llamaSwapExeRes.source ? { llamaSwapExeSource: llamaSwapExeRes.source } : {}),
   };
 }
 
@@ -889,10 +920,11 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
   }
 
   async ensureReady(ctx: BackendReadyContext): Promise<BackendReadyResult> {
+    const serverBin = await this.resolveBinary(this.serverExe, "llama-server");
     return ensureLlamaServerReady({
       deps: this.deps,
       runtimeDir: this.binPath,
-      serverExe: this.serverExe,
+      serverExe: serverBin.path,
       host: ctx.host ?? this.defaultHost,
       port: ctx.port ?? this.defaultPort,
       modelsDir: ctx.modelsDir,
@@ -908,7 +940,6 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
       env: ctx.env ?? this.env,
       platform: this.platform,
       verifyBeforeSpawn: async () => {
-        const serverBin = await this.resolveBinary(this.serverExe, "llama-server");
         if (!serverBin.found) {
           throw new Error(
             `llama-server.exe non trovato in ${this.binPath}: configurare --bin-path o HEXAGON_BIN_PATH.`,
@@ -922,6 +953,7 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
     if (!this.deps.spawn) {
       throw new Error("spawn non configurato per il riavvio di llama-server");
     }
+    const serverBin = await this.resolveBinary(this.serverExe, "llama-server");
     return restartServer({
       fetch: this.deps.fetch,
       spawn: this.deps.spawn,
@@ -929,7 +961,7 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
       sleep: this.deps.sleep,
       now: this.deps.now,
       runtimeDir: this.binPath,
-      serverExe: this.serverExe,
+      serverExe: serverBin.path,
       iniPath: ctx.iniPath,
       modelsDir: ctx.modelsDir,
       host: ctx.host ?? this.defaultHost,

@@ -5,7 +5,7 @@
  * selezionato (`geniex-graft` | `llamacpp-native` | `geniex-native`), orchestrando
  * la sincronizzazione del catalogo locale (INI/GGUF) o remoto (/v1/models -> Kilo).
  */
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   createRuntimeBackend,
   pickScopedBackendOverrides,
@@ -137,22 +137,29 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
   llamaSwapConfigPath: string;
   configuredBackend?: RuntimeBackendKind;
   configuredBinPath?: string;
+  configuredOrchestrator?: OrchestratorKind;
+  configuredLlamaSwapExe?: string;
 }> {
   const { deps } = options;
-  const orchestrator = resolveOrchestratorConfig({
-    orchestrator: options.orchestrator,
-    env: options.env,
-  });
   const llamaSwapConfigPath =
     options.llamaSwapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: options.workspaceDir });
 
   if (options.backend && typeof options.backend === "object") {
+    const orchestrator = resolveOrchestratorConfig({
+      orchestrator: options.orchestrator,
+      env: options.env,
+    });
+    const effectiveBinPath = options.binPath ?? options.runtimeDir;
+    const effectiveServerExe =
+      effectiveBinPath !== options.runtimeDir
+        ? join(effectiveBinPath, basename(options.serverExe))
+        : options.serverExe;
     return {
       backend: options.backend,
       host: options.host ?? ROUTER_HOST,
       port: options.port ?? ROUTER_PORT,
-      runtimeDir: options.binPath ?? options.runtimeDir,
-      serverExe: options.serverExe,
+      runtimeDir: effectiveBinPath,
+      serverExe: effectiveServerExe,
       orchestrator,
       llamaSwapExe: options.llamaSwapExe,
       llamaSwapConfigPath,
@@ -174,7 +181,11 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     deps: { exists: deps.exists, readFile: deps.readFile },
   });
 
-  const effectiveBinPath = options.binPath ?? options.runtimeDir;
+  const effectiveBinPath = options.binPath ?? resolved.configuredBinPath ?? options.runtimeDir;
+  const effectiveServerExe =
+    effectiveBinPath !== options.runtimeDir
+      ? join(effectiveBinPath, basename(options.serverExe))
+      : options.serverExe;
   const backend = createRuntimeBackend({
     kind: resolved.kind,
     workspaceDir: options.workspaceDir,
@@ -182,7 +193,7 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     runtimeDir: effectiveBinPath,
     geniexDir: options.geniexDir,
     geniexExe: options.geniexExe,
-    serverExe: options.serverExe,
+    serverExe: effectiveServerExe,
     host: resolved.host,
     port: resolved.port,
     tuning: options.tuning,
@@ -211,12 +222,14 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     host: resolved.host,
     port: resolved.port,
     runtimeDir: effectiveBinPath,
-    serverExe: options.serverExe,
+    serverExe: effectiveServerExe,
     orchestrator: resolved.orchestrator,
     llamaSwapExe: resolved.llamaSwapExe,
     llamaSwapConfigPath,
     configuredBackend: scoped.backend,
     configuredBinPath: scoped.binPath,
+    configuredOrchestrator: scoped.orchestrator,
+    configuredLlamaSwapExe: scoped.llamaSwapExe,
   };
 }
 
@@ -235,6 +248,8 @@ export async function runBootstrapCycle(
     llamaSwapConfigPath,
     configuredBackend,
     configuredBinPath,
+    configuredOrchestrator,
+    configuredLlamaSwapExe,
   } = await resolveCycleBackend(options);
 
   const runtimePaths: RuntimePaths = {
@@ -362,6 +377,8 @@ export async function runBootstrapCycle(
         port,
         backend: configuredBackend,
         binPath: configuredBinPath,
+        orchestrator: configuredOrchestrator,
+        llamaSwapExe: configuredLlamaSwapExe,
         tuning: options.tuning,
         deps: {
           listDir: deps.listDir,
@@ -463,6 +480,8 @@ export async function runBootstrapCycle(
         host,
         port,
         backend: configuredBackend,
+        orchestrator: configuredOrchestrator,
+        llamaSwapExe: configuredLlamaSwapExe,
         skipIni: true,
         liveModels,
         readFile: deps.readFile,

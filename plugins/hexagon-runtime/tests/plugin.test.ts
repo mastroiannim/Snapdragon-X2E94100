@@ -232,6 +232,79 @@ describe("hook chat.params", () => {
       }),
     ).toBe("low");
   });
+
+  it("createHexagonHooks isola options.env da process.env per HEXAGON_REASONING_EFFORT* e HEXAGON_ENABLE_AUTO_BENCHMARK", async () => {
+    const savedBench = process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+    const savedEffort = process.env.HEXAGON_REASONING_EFFORT;
+    const savedAgents = process.env.HEXAGON_REASONING_EFFORT_AGENTS;
+    const savedModels = process.env.HEXAGON_REASONING_EFFORT_MODELS;
+
+    process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = "1";
+    process.env.HEXAGON_REASONING_EFFORT = "high";
+    process.env.HEXAGON_REASONING_EFFORT_AGENTS = "build=high";
+    process.env.HEXAGON_REASONING_EFFORT_MODELS = "Ornith-1.5-9B-Q4_0=high";
+
+    try {
+      let capturedOpts: ModelWatcherOptions | undefined;
+      const hooksIsolatedEmpty = createHexagonHooks({
+        workspaceDir: "/virtual/repo",
+        env: {},
+        bootstrap: async () => undefined,
+        startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+        startModelWatcherFn: (opts) => {
+          capturedOpts = opts;
+          return { checkNow: vi.fn(async () => []), stop: vi.fn() };
+        },
+      });
+
+      const ioIsolated = chatIO("hexagon");
+      await hooksIsolatedEmpty["chat.params"]!(ioIsolated.input, ioIsolated.output);
+      expect(ioIsolated.output.options.reasoning_effort).toBe("none");
+
+      await hooksIsolatedEmpty.event!({ event: { type: "session.created" } as EventInput });
+      await vi.waitFor(() => expect(capturedOpts).toBeDefined());
+      expect(capturedOpts?.enableAutoBenchmark).toBe(false);
+      await hooksIsolatedEmpty.event!({ event: { type: "server.instance.disposed" } as EventInput });
+    } finally {
+      if (savedBench === undefined) delete process.env.HEXAGON_ENABLE_AUTO_BENCHMARK;
+      else process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = savedBench;
+      if (savedEffort === undefined) delete process.env.HEXAGON_REASONING_EFFORT;
+      else process.env.HEXAGON_REASONING_EFFORT = savedEffort;
+      if (savedAgents === undefined) delete process.env.HEXAGON_REASONING_EFFORT_AGENTS;
+      else process.env.HEXAGON_REASONING_EFFORT_AGENTS = savedAgents;
+      if (savedModels === undefined) delete process.env.HEXAGON_REASONING_EFFORT_MODELS;
+      else process.env.HEXAGON_REASONING_EFFORT_MODELS = savedModels;
+    }
+
+    let capturedEnabledOpts: ModelWatcherOptions | undefined;
+    const hooksCustomEnv = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      env: {
+        HEXAGON_ENABLE_AUTO_BENCHMARK: "true",
+        HEXAGON_REASONING_EFFORT: "medium",
+        HEXAGON_REASONING_EFFORT_AGENTS: "plan=high",
+      },
+      bootstrap: async () => undefined,
+      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+      startModelWatcherFn: (opts) => {
+        capturedEnabledOpts = opts;
+        return { checkNow: vi.fn(async () => []), stop: vi.fn() };
+      },
+    });
+
+    const ioBuild = chatIO("hexagon", { agent: "build" });
+    await hooksCustomEnv["chat.params"]!(ioBuild.input, ioBuild.output);
+    expect(ioBuild.output.options.reasoning_effort).toBe("medium");
+
+    const ioPlan = chatIO("hexagon", { agent: "plan" });
+    await hooksCustomEnv["chat.params"]!(ioPlan.input, ioPlan.output);
+    expect(ioPlan.output.options.reasoning_effort).toBe("high");
+
+    await hooksCustomEnv.event!({ event: { type: "session.created" } as EventInput });
+    await vi.waitFor(() => expect(capturedEnabledOpts).toBeDefined());
+    expect(capturedEnabledOpts?.enableAutoBenchmark).toBe(true);
+    await hooksCustomEnv.event!({ event: { type: "server.instance.disposed" } as EventInput });
+  });
 });
 
 describe("hook event / session.created", () => {
@@ -1447,6 +1520,33 @@ describe("wiring watchdog negli hook", () => {
       expect(spawnCalls).toHaveLength(1);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("geniex-native: session.created non avvia il watchdog di recovery", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { factory } = watchdogSpy();
+    const watcherFactory = vi.fn(() => ({ stop: vi.fn(), checkNow: vi.fn(async () => []) }));
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      backend: "geniex-native",
+      bootstrap: async () => undefined,
+      startWatchdogFn: factory,
+      startModelWatcherFn: watcherFactory,
+      deps: {
+        exists: async () => false,
+        readFile: async () => "",
+      },
+    });
+    try {
+      await hooks.event!({ event: { type: "session.created" } as EventInput });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(factory).not.toHaveBeenCalled();
+      expect(watcherFactory).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+      await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
+    } finally {
+      errorSpy.mockRestore();
     }
   });
 });

@@ -1,6 +1,6 @@
 # Contratto di compatibilità CPU / Adreno / Hexagon (Windows ARM64)
 
-**Scopo.** Documentare le condizioni necessarie per tentare l'esecuzione GGUF con `llama.cpp` su Snapdragon X2E94100. Nessuna singola verifica garantisce la riuscita dell'inferenza. La seguente matrice separa: *requisito*, *evidenza controllabile*, *cosa non dimostra*.
+**Scopo.** Documentare le condizioni necessarie per tentare l'esecuzione GGUF con `llama.cpp` su Snapdragon X2E94100. Nessuna singola verifica garantisce la riuscita dell'inferenza. La seguente matrice separa: *requisito*, *evidenza controllabile*, *cosa non dimostra*. Anche se l'adapter `llamacpp-native` del plugin TypeScript supporta la risoluzione simmetrica dei binari senza estensione (`llama-server` / `llama-bench`) in ambienti di sviluppo o test non-Windows, **l'accelerazione hardware Hexagon HTP/FastRPC e Adreno OpenCL resta specifica di questo contratto Windows 11 ARM64**.
 
 | Ambito | Verifica minima | Limite dell'evidenza |
 | --- | --- | --- |

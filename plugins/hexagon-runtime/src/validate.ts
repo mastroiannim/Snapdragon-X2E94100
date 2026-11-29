@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { stripJsonComments, stripTrailingCommas } from "./config.js";
 import { nodeExists, nodeIsDirectory, nodeListDir, nodeReadFile } from "./os.js";
 import {
+  ORCHESTRATOR_KINDS,
   RUNTIME_BACKEND_KINDS,
   type ExistsFn,
   type IsDirFn,
@@ -530,15 +531,24 @@ export async function validateKiloConfig(
             );
           }
         }
-        if (
-          deps.portable &&
-          typeof opts.llamaSwapExe === "string" &&
-          opts.llamaSwapExe.trim() &&
-          isLocalFilesystemPath(opts.llamaSwapExe)
-        ) {
-          issues.push(
-            `Provider ${pname}.options.llamaSwapExe contiene un percorso filesystem locale non portabile '${opts.llamaSwapExe}'.`,
-          );
+        if ("orchestrator" in opts && opts.orchestrator !== undefined) {
+          if (
+            typeof opts.orchestrator !== "string" ||
+            !(ORCHESTRATOR_KINDS as readonly string[]).includes(opts.orchestrator)
+          ) {
+            issues.push(
+              `Provider ${pname}.options.orchestrator non valido '${String(opts.orchestrator)}' (atteso uno di: ${ORCHESTRATOR_KINDS.join(", ")}).`,
+            );
+          }
+        }
+        if ("llamaSwapExe" in opts && opts.llamaSwapExe !== undefined) {
+          if (typeof opts.llamaSwapExe !== "string" || !opts.llamaSwapExe.trim()) {
+            issues.push(`Provider ${pname}.options.llamaSwapExe deve essere un percorso non vuoto.`);
+          } else if (deps.portable && isLocalFilesystemPath(opts.llamaSwapExe)) {
+            issues.push(
+              `Provider ${pname}.options.llamaSwapExe contiene un percorso filesystem locale non portabile '${opts.llamaSwapExe}' (usare ~/.config/kilo/kilo.jsonc o HEXAGON_LLAMA_SWAP_EXE).`,
+            );
+          }
         }
       }
       const npmPkg = typeof pcfg.npm === "string" ? pcfg.npm : "";

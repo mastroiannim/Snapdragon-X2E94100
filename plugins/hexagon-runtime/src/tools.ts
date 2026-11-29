@@ -4,6 +4,7 @@
  * La logica di report e' separata dai wrapper zod cosi' i test verificano
  * formattazione JSON e parsing senza il runtime Kilo.
  */
+import { join } from "node:path";
 import { tool } from "@kilocode/plugin";
 import {
   createRuntimeBackend,
@@ -119,8 +120,12 @@ export function createHexagonTools(deps: HexagonToolDeps) {
     llamaSwapExe?: string;
     configuredBackend?: RuntimeBackendKind;
     configuredBinPath?: string;
+    configuredOrchestrator?: OrchestratorKind;
+    configuredLlamaSwapExe?: string;
     backendSource?: ConfigValueSource;
     binPathSource?: ConfigValueSource;
+    orchestratorSource?: ConfigValueSource;
+    llamaSwapExeSource?: ConfigValueSource;
   }> => {
     const paths = defaultPaths(deps.workspaceDir);
     const exists = deps.exists ?? nodeExists;
@@ -148,8 +153,12 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         llamaSwapExe: resolved.llamaSwapExe,
         configuredBackend: deps.backend.kind,
         configuredBinPath: deps.binPath,
+        configuredOrchestrator: resolved.configuredOrchestrator,
+        configuredLlamaSwapExe: resolved.configuredLlamaSwapExe,
         backendSource: "option",
         binPathSource: deps.binPath ? "option" : undefined,
+        orchestratorSource: resolved.orchestratorSource,
+        llamaSwapExeSource: resolved.llamaSwapExeSource,
       };
     }
 
@@ -188,8 +197,12 @@ export function createHexagonTools(deps: HexagonToolDeps) {
       llamaSwapExe: resolved.llamaSwapExe,
       configuredBackend: resolved.configuredBackend,
       configuredBinPath: resolved.configuredBinPath,
+      configuredOrchestrator: resolved.configuredOrchestrator,
+      configuredLlamaSwapExe: resolved.configuredLlamaSwapExe,
       backendSource: resolved.backendSource,
       binPathSource: resolved.binPathSource,
+      orchestratorSource: resolved.orchestratorSource,
+      llamaSwapExeSource: resolved.llamaSwapExeSource,
     };
   };
 
@@ -246,7 +259,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           runtimeDir: binPath,
           geniexDir: paths.geniexDir,
           geniexExe: paths.geniexExe,
-          serverExe: paths.serverExe,
+          serverExe: join(binPath, "llama-server.exe"),
           modelsDir,
           iniPath,
           registryPath: deps.registryPath,
@@ -378,11 +391,24 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           port,
           configuredBackend,
           configuredBinPath,
+          configuredOrchestrator,
+          configuredLlamaSwapExe,
           backendSource,
           binPathSource,
+          orchestratorSource,
+          llamaSwapExeSource,
         } = await resolveToolContext();
         const scoped = pickScopedBackendOverrides(
-          { configuredBackend, configuredBinPath, backendSource, binPathSource },
+          {
+            configuredBackend,
+            configuredBinPath,
+            configuredOrchestrator,
+            configuredLlamaSwapExe,
+            backendSource,
+            binPathSource,
+            orchestratorSource,
+            llamaSwapExeSource,
+          },
           args.workspace ? "workspace" : "global",
         );
         const paths = defaultPaths(deps.workspaceDir);
@@ -398,6 +424,8 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           port: deps.port ?? (port !== ROUTER_PORT ? port : undefined),
           backend: scoped.backend,
           binPath: scoped.binPath,
+          orchestrator: scoped.orchestrator,
+          llamaSwapExe: scoped.llamaSwapExe,
           skipIni: backend.kind === "geniex-native",
           liveModels,
           readFile: deps.readFile,

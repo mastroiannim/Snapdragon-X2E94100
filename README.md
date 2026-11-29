@@ -16,7 +16,7 @@ Puoi usare questo progetto in **due modalità**, entrambe 100% locali su `http:/
 
 - **Windows 11 ARM64** su Qualcomm Snapdragon supportato, con driver NPU/FastRPC e OpenCL installati.
 - **Qualcomm GenieX CLI** in `%LOCALAPPDATA%\GenieX CLI` (o nel `PATH`) e almeno un modello `.gguf` in `%USERPROFILE%\.cache\geniex\models` (es. scaricato con `geniex pull`).
-  - *Nota:* Internet serve solo alla prima preparazione per scaricare i frontend `llama.cpp` Windows ARM64 allineati al runtime GenieX; in alternativa puoi usare una build standalone con `--backend llamacpp-native` (dettagli in [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md)).
+  - *Nota:* Internet serve solo alla prima preparazione per scaricare i frontend `llama.cpp` Windows ARM64 allineati al runtime GenieX; in alternativa puoi usare una build standalone con `--backend llamacpp-native` (e `--bin-path` o `HEXAGON_BIN_PATH`, dettagli in [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md)).
 - **Solo per Kilo Code:** **Node.js (v20+)** e **Kilo Code CLI** (`kilo` / `kilo.cmd` da `@kilocode/cli` nel `PATH`).
 
 ### Opzione A — Coding agent locale con Kilo Code
@@ -38,7 +38,8 @@ cd ..\..
 ```
 
 - **Usare un ruolo specifico o un singolo prompt:** `.\launch-kilo.ps1 -Agent plan` oppure `.\launch-kilo.ps1 -Agent ask -Message "Verifica i modelli GGUF disponibili"`.
-- **Usare Hexagon in qualsiasi progetto sul PC:** esegui una volta `node .\plugins\hexagon-runtime\dist\cli.js setup --global`, poi lancia `kilo` in qualunque cartella.
+- **Usare Hexagon in qualsiasi progetto sul PC:** esegui una volta `node .\plugins\hexagon-runtime\dist\cli.js setup --global` (eventualmente con `--backend`, `--orchestrator llama-swap`, `--bin-path` o `--llama-swap-exe`), poi lancia `kilo` in qualunque cartella.
+- **Validazione portabile di `kilo.json`:** `node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable`.
 
 ### Opzione B — Server locale standalone (senza Kilo Code)
 

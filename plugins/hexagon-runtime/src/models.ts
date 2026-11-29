@@ -7,7 +7,7 @@
  */
 import { ROUTER_PORT, type ModelsIni } from "./process.js";
 import type { ModelsRegistry } from "./qualify.js";
-import type { RuntimeBackendKind } from "./types.js";
+import type { OrchestratorKind, RuntimeBackendKind } from "./types.js";
 
 export const LOCAL_PROVIDER_ID = "hexagon";
 
@@ -167,6 +167,8 @@ export interface HexagonProviderConfig {
     apiKey: string;
     backend?: RuntimeBackendKind;
     binPath?: string;
+    orchestrator?: OrchestratorKind;
+    llamaSwapExe?: string;
     [key: string]: unknown;
   };
   models: Record<string, { name: string; limit: { context: number; output: number } }>;

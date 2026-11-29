@@ -20,7 +20,6 @@ import type { Hooks, Plugin } from "@kilocode/plugin";
 import {
   createRuntimeBackend,
   formatHttpHost,
-  probeGeniexEndpoint,
   resolveBackendConfig,
   type ResolvedBackendConfig,
   type RuntimeBackendKind,
@@ -281,6 +280,14 @@ export interface BootstrapResult {
   reload?: BootstrapCycleResult["reload"];
 }
 
+/**
+ * Opzioni di configurazione per il bootstrap del runtime Hexagon.
+ *
+ * La proprietà `env` controlla in modo isolato tutte le variabili d'ambiente `HEXAGON_*`
+ * lette dal plugin (inclusi `HEXAGON_BACKEND`, `HEXAGON_BIN_PATH`, `HEXAGON_ORCHESTRATOR`,
+ * `HEXAGON_LLAMA_SWAP_EXE`, `HEXAGON_ENABLE_AUTO_BENCHMARK`, `HEXAGON_REASONING_EFFORT*`
+ * e i parametri di tuning runtime), usando `process.env` come fallback predefinito.
+ */
 export interface RuntimeOptions {
   workspaceDir: string;
   deps?: Partial<OsDeps>;
@@ -297,6 +304,7 @@ export interface RuntimeOptions {
   orchestrator?: OrchestratorKind;
   llamaSwapExe?: string;
   llamaSwapConfigPath?: string;
+  /** Ambiente isolato per leggere tutte le variabili `HEXAGON_*` al posto di `process.env`. */
   env?: NodeJS.ProcessEnv;
 }
 
@@ -338,8 +346,8 @@ export async function bootstrapRuntime(
     host: resolved.host,
     port: resolved.port,
     tuning: options.tuning,
-    orchestrator: resolved.orchestrator,
-    llamaSwapExe: resolved.llamaSwapExe,
+    orchestrator: options.orchestrator,
+    llamaSwapExe: options.llamaSwapExe,
     llamaSwapConfigPath: options.llamaSwapConfigPath,
     env: options.env,
     forceSync: false,
@@ -371,6 +379,13 @@ export async function bootstrapRuntime(
   };
 }
 
+/**
+ * Opzioni estese per gli hook del plugin Kilo (`createHexagonHooks`).
+ *
+ * Eredita `env` da {@link RuntimeOptions}: se fornito, tutte le variabili `HEXAGON_*`
+ * lette dagli hook (inclusi `HEXAGON_ENABLE_AUTO_BENCHMARK` e `HEXAGON_REASONING_EFFORT*`)
+ * vengono risolte in modo isolato da `options.env` invece che da `process.env`.
+ */
 export interface HookOptions extends RuntimeOptions {
   /** Override iniettabile del bootstrap (test del hook session.created). */
   bootstrap?: () => Promise<unknown>;
@@ -415,10 +430,11 @@ export function createHexagonHooks(options: HookOptions): Hooks {
   let modelWatcher: ModelWatcher | null = null;
   let bootstrapPromise: Promise<unknown> | null = null;
 
+  const effectiveEnv = options.env ?? process.env;
   const userConsentedAutoBenchmark =
     options.enableAutoBenchmark === true ||
-    process.env.HEXAGON_ENABLE_AUTO_BENCHMARK === "1" ||
-    process.env.HEXAGON_ENABLE_AUTO_BENCHMARK === "true";
+    effectiveEnv.HEXAGON_ENABLE_AUTO_BENCHMARK === "1" ||
+    effectiveEnv.HEXAGON_ENABLE_AUTO_BENCHMARK === "true";
 
   const canReadConfig = Boolean(options.deps?.readFile) || !options.deps;
   const resolveActiveConfig = (
@@ -431,7 +447,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       port: options.port,
       orchestrator: options.orchestrator,
       llamaSwapExe: options.llamaSwapExe,
-      env: options.env,
+      env: effectiveEnv,
       workspaceDir,
       configDir: options.configDir,
       configOptions,
@@ -454,7 +470,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       orchestrator: resolved.orchestrator,
       llamaSwapExe: resolved.llamaSwapExe,
       llamaSwapConfigPath: options.llamaSwapConfigPath,
-      env: options.env,
+      env: effectiveEnv,
       deps: {
         exec: deps.exec,
         fetch: deps.fetch,
@@ -479,27 +495,17 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       logFile: defaultServerLogPath(),
       ignoreServerErrors: false,
       tuning: options.tuning,
+      env: effectiveEnv,
     });
   };
 
   const ensureWatchdog = (resolved: ResolvedBackendConfig): void => {
-    if (watchdog) return;
-    const probe = async (): Promise<"ready" | "loading" | "down"> => {
-      if (resolved.kind === "geniex-native") {
-        const res = await probeGeniexEndpoint({
-          fetch: deps.fetch,
-          host: resolved.host,
-          port: resolved.port,
-          now: deps.now,
-        });
-        if (!res.listening) return "down";
-        return res.ready ? "ready" : "loading";
-      }
-      return probeHealth({
+    if (watchdog || resolved.kind === "geniex-native") return;
+    const probe = (): Promise<"ready" | "loading" | "down"> =>
+      probeHealth({
         fetch: deps.fetch,
         url: `http://${formatHttpHost(resolved.host)}:${resolved.port}/health`,
       });
-    };
     watchdog = startWatchdogFn({
       probe,
       recover,
@@ -535,7 +541,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       llamaSwapExe: resolved.llamaSwapExe,
       llamaSwapConfigPath: options.llamaSwapConfigPath ?? paths.llamaSwapConfigPath,
       tuning: options.tuning,
-      env: options.env,
+      env: effectiveEnv,
       listDir: deps.listDir,
       exists: deps.exists,
       exec: deps.exec,
@@ -649,6 +655,8 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       registry,
       backend: resolved.configuredBackend,
       binPath: resolved.configuredBinPath,
+      orchestrator: resolved.configuredOrchestrator,
+      llamaSwapExe: resolved.configuredLlamaSwapExe,
       includeTestedDefaults: !(
         resolved.kind === "geniex-native" && (liveModels?.length ?? 0) > 0
       ),
@@ -744,7 +752,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       providerOptions: input.provider?.options as Record<string, unknown> | undefined,
       agent: input.agent,
       modelId,
-      env: process.env,
+      env: effectiveEnv,
     });
     if (effort !== "preserve") {
       output.options.reasoning_effort = effort;
@@ -782,7 +790,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       orchestrator: options.orchestrator,
       llamaSwapExe: options.llamaSwapExe,
       llamaSwapConfigPath: options.llamaSwapConfigPath,
-      env: options.env,
+      env: effectiveEnv,
     }),
   };
 }

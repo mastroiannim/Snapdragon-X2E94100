@@ -57,7 +57,7 @@ In alternativa puoi avviare direttamente con il launcher PowerShell o con doppio
 1. **Allineamento runtime (`sync`):** controlla il commit tra `geniex.exe` e `%USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64`; se mancante o disallineato esegue l'aggiornamento atomico con backup e rollback automatico (`sync-geniex.ps1`).
 2. **Catalogo modelli (`hexagon-models.ini`):** scansiona `%USERPROFILE%\.cache\geniex\models` (associando eventuali `mmproj*.gguf` multimodali) e assegna a ciascun modello il backend (`HTP0`, `GPUOpenCL` o split ibrido) e il contesto supportato.
 3. **Avvio router (`127.0.0.1:18803`):** se la porta è libera, avvia `llama-server.exe` con `ADSP_LIBRARY_PATH` impostato sulla directory runtime e attende `/health` (fino a 30 secondi per il warm-up del grafo HTP). Se sulla porta risponde già un altro `llama-server`, lo riusa senza interferire; se risponde un processo estraneo, annulla l'avvio.
-4. **Continuità e tool calling:** un watchdog controlla `/health` ogni 15 secondi e sui modelli locali viene impostato `reasoning_effort: "none"` per rendere affidabili le chiamate ai tool.
+4. **Continuità e tool calling:** sui backend con server gestito localmente (`geniex-graft` e `llamacpp-native`), un watchdog controlla `/health` ogni 15 secondi per il recupero automatico (disattivato su `geniex-native`, il cui endpoint è gestito esternamente); inoltre sui modelli locali viene impostato di default `reasoning_effort: "none"` per rendere affidabili le chiamate ai tool.
 
 ---
 
@@ -122,7 +122,7 @@ Durante una sessione, l'agente dispone di 7 tool dedicati per gestire e diagnost
 | `hexagon_setup` | Allinea il provider `hexagon` in `kilo.json` (`workspace: true`) o nella configurazione globale (`workspace: false`). |
 
 > [!TIP]
-> Il watcher periodico in background sincronizza il catalogo modelli senza eseguire benchmark pesanti automatici. Per abilitare anche la qualificazione automatica in background sui nuovi `.gguf`, imposta la variabile d'ambiente `HEXAGON_ENABLE_AUTO_BENCHMARK=1` prima di avviare `kilo`.
+> Il watcher periodico in background sincronizza il catalogo modelli senza eseguire benchmark pesanti automatici (default disabilitato: `enableAutoBenchmark: false`). Per abilitare anche la qualificazione automatica in background sui nuovi `.gguf` (solo sui backend locali `geniex-graft` e `llamacpp-native`), imposta la variabile d'ambiente `HEXAGON_ENABLE_AUTO_BENCHMARK=1` (oppure `true`) prima di avviare `kilo`, oppure passa `enableAutoBenchmark: true` nelle opzioni del plugin.
 
 ---
 
@@ -178,9 +178,14 @@ Il plugin astrae il runtime di inferenza dietro tre backend selezionabili (tutti
 | :--- | :--- | :--- | :--- |
 | **`geniex-graft`** *(default)* | Ricompone i runtime `GenieX CLI\llama_cpp` con i frontend `llama.cpp` tramite `sync-geniex.ps1` e gestisce `llama-server.exe` + `hexagon-models.ini`. | Setup standard Windows ARM64 con accelerazione NPU/GPU e catalogo GGUF locale. | `geniex.exe`, `sync-geniex.ps1`, modelli `.gguf`. |
 | **`llamacpp-native`** | Usa un'installazione standalone di `llama-server.exe` e `llama-bench.exe` (`--bin-path` o `HEXAGON_BIN_PATH`) con `hexagon-models.ini`. | Build `llama.cpp` ARM64 native pronte all'uso senza dipendere da GenieX o innesti binari. | `llama-server.exe`, `llama-bench.exe`, modelli `.gguf`. |
-| **`geniex-native`** | Si collega a un endpoint OpenAI-compatible servito direttamente da GenieX (`/health` o `/v1/models`), senza innesti binari, spawn di `llama-server.exe` o `taskkill`. | Quando il server GenieX diretto è già avviato e gestito esternamente su loopback. | `geniex.exe` + server OpenAI-compatible GenieX attivo su loopback. |
+| **`geniex-native`** | Si collega a un endpoint OpenAI-compatible servito direttamente da GenieX (`/health` o `/v1/models`), senza innesti binari, spawn di `llama-server.exe` o `taskkill`. Essendo il server GenieX esterno e non gestito dal plugin, restano disattivati sia il watchdog di recovery automatico sia il model watcher locale. | Quando il server GenieX diretto è già avviato e gestito esternamente su loopback. | `geniex.exe` + server OpenAI-compatible GenieX attivo su loopback. |
 
-**Ordine di precedenza:** `--backend <kind>` / opzione esplicita > variabile d'ambiente `HEXAGON_BACKEND` > configurazione workspace (`kilo.json` → `provider.hexagon.options.backend`) > configurazione globale (`~/.config/kilo/kilo.jsonc`) > `"geniex-graft"`. Per i binari standalone è analoga la precedenza `--bin-path <dir>` > `HEXAGON_BIN_PATH` > `provider.hexagon.options.binPath`.
+**Ordine di precedenza (`backend` e `binPath`):**
+- `backend`: `--backend <kind>` / opzione esplicita > `HEXAGON_BACKEND` > configurazione workspace (`kilo.json` → `provider.hexagon.options.backend`) > configurazione globale (`~/.config/kilo/kilo.jsonc` → `provider.hexagon.options.backend`) > `"geniex-graft"`.
+- `binPath`: `--bin-path <dir>` / opzione esplicita > `HEXAGON_BIN_PATH` > configurazione workspace (`kilo.json` → `provider.hexagon.options.binPath`) > configurazione globale (`~/.config/kilo/kilo.jsonc` → `provider.hexagon.options.binPath`) > percorso predefinito (`%USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64`). Questa precedenza si applica uniformemente a CLI, bootstrap di sessione (`runBootstrapCycle` / `bootstrapRuntime`) e tool del plugin (`hexagon_sync`, `hexagon_restart`, `hexagon_status`).
+
+> [!NOTE]
+> **Risoluzione binari `llamacpp-native`:** su Windows ARM64 vengono risolti `llama-server.exe` e `llama-bench.exe`, mentre in ambienti non-Windows (es. Linux/macOS di sviluppo o test) il backend risolve simmetricamente i binari senza estensione (`llama-server` / `llama-bench`). L'accelerazione hardware Hexagon HTP/FastRPC resta comunque specifica del contratto Windows ARM64 documentato in [COMPATIBILITA.md](COMPATIBILITA.md).
 
 ```powershell
 # Esempi di configurazione backend
@@ -194,10 +199,18 @@ node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --backend geniex-na
 
 Per scenari multi-modello intensivi in RAM (soprattutto con modelli `> 13.5 GB`), al posto del router integrato `llama-server` puoi usare **`llama-swap`** (`--orchestrator llama-swap` oppure `HEXAGON_ORCHESTRATOR=llama-swap`):
 
-- **Come funziona:** il plugin genera automaticamente `llama-swap.yaml` (in `<workspace>\llama-swap.yaml` se già presente, altrimenti in `%LOCALAPPDATA%\Hexagon\llama-swap.yaml`) usando le configurazioni hardware ottimali per ciascun modello, mantiene gruppi di esclusione mutua per evitare conflitti di memoria e scarica i modelli inattivi dopo un TTL (default `300` s; `healthCheckTimeout` default `60` s; lo `small_model` resta persistente).
-- **Requisito binario:** `llama-swap.exe` installato manualmente nel `PATH` oppure indicato con `--llama-swap-exe <percorso>` / `HEXAGON_LLAMA_SWAP_EXE` (nessun download automatico).
+- **Come funziona:** il plugin genera automaticamente `llama-swap.yaml` (in `<workspace>\llama-swap.yaml` se già presente, altrimenti in `%LOCALAPPDATA%\Hexagon\llama-swap.yaml`) usando le configurazioni hardware ottimali per ciascun modello, mantiene gruppi di esclusione mutua per evitare conflitti di memoria e scarica i modelli inattivi dopo un TTL (default `300` s; `healthCheckTimeout` default `60` s; lo `small_model` resta persistente). Quando `llama-swap.yaml` viene generato in fallback da `hexagon-models.ini` senza scansione GGUF diretta, la classificazione dei modelli nel gruppo esclusivo `heavy` (`> 13.5 GB`) usa la dimensione reale su disco (`stat`) o, se il file non è accessibile, una stima basata sul numero di parametri nel nome del modello.
+- **Requisito binario:** `llama-swap.exe` (o `llama-swap` fuori da Windows) installato manualmente nel `PATH` oppure indicato tramite opzione/CLI `--llama-swap-exe`, variabile d'ambiente `HEXAGON_LLAMA_SWAP_EXE` o `provider.hexagon.options.llamaSwapExe` (nessun download automatico).
+- **Ordine di precedenza e persistenza:**
+  - `orchestrator`: `--orchestrator <kind>` / opzione esplicita > `HEXAGON_ORCHESTRATOR` > configurazione workspace (`kilo.json` → `provider.hexagon.options.orchestrator`) > configurazione globale (`~/.config/kilo/kilo.jsonc` → `provider.hexagon.options.orchestrator`) > `"llama-server"`.
+  - `llamaSwapExe`: `--llama-swap-exe <percorso>` / opzione esplicita > `HEXAGON_LLAMA_SWAP_EXE` > configurazione workspace (`kilo.json` → `provider.hexagon.options.llamaSwapExe`) > configurazione globale (`~/.config/kilo/kilo.jsonc` → `provider.hexagon.options.llamaSwapExe`) > ricerca nel `PATH`.
+  - Eseguendo `setup --workspace` o `setup --global` con `--orchestrator` e/o `--llama-swap-exe`, i valori vengono salvati in `provider.hexagon.options` rispettando lo scope di destinazione (senza copiare percorsi locali globali o variabili d'ambiente nel workspace). Per configurazioni workspace condivise su repository pubblici, evita percorsi macchina-specifici in `provider.hexagon.options.llamaSwapExe` (e usa `~/.config/kilo/kilo.jsonc` o `HEXAGON_LLAMA_SWAP_EXE`): `validate --portable` segnala qualsiasi percorso filesystem locale in `plugin`, `binPath` e `llamaSwapExe`.
 - **Uso rapido:**
   ```powershell
+  # Persiste l'orchestratore llama-swap nella configurazione del workspace o globale
+  node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --orchestrator llama-swap
+  node .\plugins\hexagon-runtime\dist\cli.js setup --global --orchestrator llama-swap --llama-swap-exe C:\tools\llama-swap.exe
+
   # Anteprima o scrittura del file llama-swap.yaml
   node .\plugins\hexagon-runtime\dist\cli.js llama-swap
   node .\plugins\hexagon-runtime\dist\cli.js llama-swap --write --ttl 300 --health-check-timeout 60
@@ -227,10 +240,14 @@ Precedenza: opzioni programmatiche > variabili `HEXAGON_*` > sezione `[*]` di `h
 
 ### Controllo `reasoning_effort`
 
-Di default il plugin imposta `reasoning_effort: "none"` sui modelli del provider `hexagon` per evitare output di ragionamento che interferiscono con il tool calling. Puoi sovrascriverlo con la precedenza `HEXAGON_REASONING_EFFORT*` > `provider.hexagon.options.reasoningEffort` in `kilo.json`:
+Di default il plugin imposta `reasoning_effort: "none"` sui modelli del provider `hexagon` per evitare output di ragionamento che interferiscono con il tool calling. Puoi sovrascriverlo con la precedenza tra livelli **opzione plugin `reasoningEffort` > variabili d'ambiente `HEXAGON_REASONING_EFFORT*` > `provider.hexagon.options.reasoningEffort` (in `kilo.json` / `kilo.jsonc`) > `"none"`**, e all'interno della policy con precedenza **`agents[agent]` > `models[modelId]` > `default`**:
 
 - Valori ammessi: `none`, `low`, `medium`, `high`, `preserve` (lascia invariato il valore di Kilo).
-- Override globale, per agente o per modello:
+- Variabili supportate:
+  - `HEXAGON_REASONING_EFFORT`: scalare (`none` | `low` | `medium` | `high` | `preserve`) oppure oggetto JSON `{ "default": ..., "agents": {...}, "models": {...} }`.
+  - `HEXAGON_REASONING_EFFORT_AGENTS`: mappa `agente=valore` (separata da `,` o `;`) oppure JSON.
+  - `HEXAGON_REASONING_EFFORT_MODELS`: mappa `modelId=valore` (separata da `,` o `;`) oppure JSON.
+- Esempio:
   ```powershell
   $env:HEXAGON_REASONING_EFFORT = "none"
   $env:HEXAGON_REASONING_EFFORT_AGENTS = "plan=medium,debug=low"
@@ -245,22 +262,27 @@ Di default il plugin imposta `reasoning_effort: "none"` sui modelli del provider
 
 ```powershell
 # Configura il workspace o il profilo globale
-# Opzioni: --backend, --orchestrator, --bin-path, --llama-swap-exe, --port, --host, --models-dir, --ini, --main-model, --small-model, --json
+# Opzioni setup: [--workspace [dir]] [--global] [--backend geniex-graft|llamacpp-native|geniex-native] [--orchestrator llama-server|llama-swap] [--bin-path dir] [--llama-swap-exe path] [--port 18803] [--host 127.0.0.1] [--models-dir dir] [--ini path] [--main-model id] [--small-model id] [--json]
 node .\plugins\hexagon-runtime\dist\cli.js setup --workspace
 node .\plugins\hexagon-runtime\dist\cli.js setup --global
 
 # Stato completo di router, backend attivo, modelli caricati e runtime
+# Opzioni status: [--check-runtime] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--workspace [dir]]
 node .\plugins\hexagon-runtime\dist\cli.js status --check-runtime
 
 # Aggiorna hexagon-models.ini (o llama-swap.yaml / modelli geniex-native) e riallinea il router
+# Opzioni sync: [--workspace [dir]] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--models-dir dir] [--ini path] [--small-model id] [--ttl sec] [--health-check-timeout sec] [--dry-run] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--json]
 node .\plugins\hexagon-runtime\dist\cli.js sync
 node .\plugins\hexagon-runtime\dist\cli.js sync --orchestrator llama-swap --dry-run
 
 # Genera o scrive llama-swap.yaml
+# Opzioni llama-swap: [--workspace [dir]] [--models-dir dir] [--bin-path dir] [--ini path] [--swap-config path] [--small-model id] [--ttl sec] [--health-check-timeout sec] [--write] [--json]
 node .\plugins\hexagon-runtime\dist\cli.js llama-swap --write
 
-# Valida schema kilo.json, loopback obbligatorio e agenti .kilo/agents/*.md
+# Valida schema kilo.json, loopback obbligatorio, portabilita' e agenti .kilo/agents/*.md
+# Opzioni validate: [--workspace [dir]] [--config path] [--portable] [--json]
 node .\plugins\hexagon-runtime\dist\cli.js validate --workspace .
+node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable
 ```
 
 ### Script wrapper Windows

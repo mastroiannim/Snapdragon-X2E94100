@@ -340,13 +340,39 @@ describe("validateKiloConfig e validateKiloAgents", () => {
     expect(resPortable.issues.some((i) => i.includes("Campo 'plugin'"))).toBe(true);
     expect(resPortable.issues.some((i) => i.includes("options.binPath"))).toBe(true);
     expect(resPortable.issues.some((i) => i.includes("options.llamaSwapExe"))).toBe(true);
+    expect(resPortable.issues.some((i) => i.includes("HEXAGON_LLAMA_SWAP_EXE"))).toBe(true);
 
-    // Senza portable=true i percorsi binPath assoluti restano ammessi per workspace privati locali
+    // Senza portable=true i percorsi binPath/llamaSwapExe assoluti restano ammessi per workspace privati locali
     const resLocal = await validateKiloConfig("/virtual/leaky.json", {
       exists: async () => true,
       readFile: async () => JSON.stringify(leaky),
       isDirectory: async () => false,
     });
     expect(resLocal.valid).toBe(true);
+  });
+
+  it("validateKiloConfig valida provider.hexagon.options.orchestrator e llamaSwapExe non vuoto", async () => {
+    const validSwap = validConfigObject();
+    (validSwap.provider.hexagon.options as Record<string, unknown>).orchestrator = "llama-swap";
+    const okRes = await validateKiloConfig("/virtual/swap-ok.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify(validSwap),
+      isDirectory: async () => false,
+      portable: true,
+    });
+    expect(okRes.valid).toBe(true);
+    expect(okRes.issues).toEqual([]);
+
+    const badOpts = validConfigObject();
+    (badOpts.provider.hexagon.options as Record<string, unknown>).orchestrator = "kubernetes";
+    (badOpts.provider.hexagon.options as Record<string, unknown>).llamaSwapExe = "   ";
+    const badRes = await validateKiloConfig("/virtual/swap-bad.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify(badOpts),
+      isDirectory: async () => false,
+    });
+    expect(badRes.valid).toBe(false);
+    expect(badRes.issues.some((i) => i.includes("options.orchestrator"))).toBe(true);
+    expect(badRes.issues.some((i) => i.includes("options.llamaSwapExe deve essere un percorso non vuoto"))).toBe(true);
   });
 });

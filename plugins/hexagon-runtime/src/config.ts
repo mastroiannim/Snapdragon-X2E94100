@@ -32,6 +32,7 @@ import {
 import type {
   MkdirFn,
   NowFn,
+  OrchestratorKind,
   ReadFileFn,
   RuntimeBackendKind,
   WriteFileFn,
@@ -56,7 +57,7 @@ export interface SelectedModels {
 }
 
 /** Stima approssimativa della dimensione in GB dal tag parametri nel nome (es. 27B, 9B, 2B, 0.8B). */
-function estimateSizeGbFromId(id: string): number {
+export function estimateSizeGbFromId(id: string): number {
   const m = /(?:^|[-_])(\d+(?:\.\d+)?)b(?:[-_]|$)/i.exec(id);
   if (!m) return 5.0;
   const billions = Number.parseFloat(m[1]);
@@ -284,6 +285,8 @@ export function buildHexagonProvider(
     registry?: ModelsRegistry;
     backend?: RuntimeBackendKind;
     binPath?: string;
+    orchestrator?: OrchestratorKind;
+    llamaSwapExe?: string;
     includeTestedDefaults?: boolean;
   } = {},
 ): HexagonProviderConfig {
@@ -342,6 +345,12 @@ export function buildHexagonProvider(
   if (options.binPath) {
     base.options.binPath = options.binPath;
   }
+  if (options.orchestrator) {
+    base.options.orchestrator = options.orchestrator;
+  }
+  if (options.llamaSwapExe) {
+    base.options.llamaSwapExe = options.llamaSwapExe;
+  }
   return base;
 }
 
@@ -380,6 +389,8 @@ export interface SetupConfigOptions {
   port?: number;
   backend?: RuntimeBackendKind;
   binPath?: string;
+  orchestrator?: OrchestratorKind;
+  llamaSwapExe?: string;
   skipIni?: boolean;
   liveModels?: string[];
   discoveredModels?: DiscoveredModel[];
@@ -401,6 +412,7 @@ export interface SetupResult {
   mainModel?: string;
   smallModel?: string;
   backend?: RuntimeBackendKind;
+  orchestrator?: OrchestratorKind;
 }
 
 /**
@@ -656,6 +668,15 @@ export async function installProviderConfig(
     rawResolvedBinPath && !isDefaultBinPath(rawResolvedBinPath)
       ? rawResolvedBinPath
       : undefined;
+  const resolvedOrchestrator =
+    options.orchestrator ??
+    (typeof existingHexOpts?.orchestrator === "string" && existingHexOpts.orchestrator.trim()
+      ? (existingHexOpts.orchestrator.trim() as OrchestratorKind)
+      : undefined);
+  const resolvedLlamaSwapExe =
+    options.llamaSwapExe?.trim() ||
+    (typeof existingHexOpts?.llamaSwapExe === "string" ? existingHexOpts.llamaSwapExe.trim() : "") ||
+    undefined;
 
   const provider = buildHexagonProvider(ini, {
     host: options.host,
@@ -665,6 +686,8 @@ export async function installProviderConfig(
     registry,
     backend: resolvedBackend,
     binPath: resolvedBinPath,
+    orchestrator: resolvedOrchestrator,
+    llamaSwapExe: resolvedLlamaSwapExe,
     includeTestedDefaults: !(
       resolvedBackend === "geniex-native" && (options.liveModels?.length ?? 0) > 0
     ),
@@ -804,6 +827,7 @@ export async function installProviderConfig(
       mainModel,
       smallModel,
       ...(resolvedBackend ? { backend: resolvedBackend } : {}),
+      ...(resolvedOrchestrator ? { orchestrator: resolvedOrchestrator } : {}),
     };
   }
 
@@ -834,5 +858,6 @@ export async function installProviderConfig(
     mainModel,
     smallModel,
     ...(resolvedBackend ? { backend: resolvedBackend } : {}),
+    ...(resolvedOrchestrator ? { orchestrator: resolvedOrchestrator } : {}),
   };
 }

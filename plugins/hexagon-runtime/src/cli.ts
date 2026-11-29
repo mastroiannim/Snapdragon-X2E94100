@@ -5,11 +5,11 @@
  * Gestisce configurazione Kilo, sync modelli/runtime, orchestratore (llama-server | llama-swap),
  * stato e validazione offline.
  * Uso:
- *   node dist/cli.js setup [--workspace [dir]] [--global] [--backend geniex-graft|llamacpp-native|geniex-native] [--orchestrator llama-server|llama-swap] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--models-dir dir] [--ini path] [--main-model id] [--small-model id] [--json]
- *   node dist/cli.js sync [--workspace [dir]] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--ttl sec] [--health-check-timeout sec] [--dry-run] [--bin-path dir] [--port 18803] [--host 127.0.0.1]
+ *   node dist/cli.js setup [--workspace [dir]] [--global] [--backend geniex-graft|llamacpp-native|geniex-native] [--orchestrator llama-server|llama-swap] [--bin-path dir] [--llama-swap-exe path] [--port 18803] [--host 127.0.0.1] [--models-dir dir] [--ini path] [--main-model id] [--small-model id] [--json]
+ *   node dist/cli.js sync [--workspace [dir]] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--models-dir dir] [--ini path] [--small-model id] [--ttl sec] [--health-check-timeout sec] [--dry-run] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--json]
  *   node dist/cli.js llama-swap [--workspace [dir]] [--models-dir dir] [--bin-path dir] [--ini path] [--swap-config path] [--small-model id] [--ttl sec] [--health-check-timeout sec] [--write] [--json]
- *   node dist/cli.js status [--check-runtime] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--workspace [dir]]
- *   node dist/cli.js validate [--workspace [dir]] [--config path] [--json]
+ *   node dist/cli.js status [--check-runtime] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--workspace [dir]]
+ *   node dist/cli.js validate [--workspace [dir]] [--config path] [--portable] [--json]
  */
 import { join, resolve } from "node:path";
 import {
@@ -275,6 +275,8 @@ async function main(): Promise<void> {
       port: flags.port ?? (port !== ROUTER_PORT ? port : undefined),
       backend: scoped.backend,
       binPath: scoped.binPath,
+      orchestrator: scoped.orchestrator,
+      llamaSwapExe: scoped.llamaSwapExe,
       skipIni: resolved.kind === "geniex-native",
       mainModel: flags.mainModel,
       smallModel: flags.smallModel,
@@ -437,6 +439,8 @@ async function main(): Promise<void> {
           host: resolved.host,
           port: resolved.port,
           backend: scopedRemote.backend,
+          orchestrator: scopedRemote.orchestrator,
+          llamaSwapExe: scopedRemote.llamaSwapExe,
           skipIni: true,
           liveModels,
         });
@@ -501,6 +505,8 @@ async function main(): Promise<void> {
       port: resolved.port,
       backend: scopedLocal.backend,
       binPath: scopedLocal.binPath,
+      orchestrator: scopedLocal.orchestrator,
+      llamaSwapExe: scopedLocal.llamaSwapExe,
       deps: nodeDeps,
     });
     console.log(`[hexagon-plugin] Modelli totali nel catalogo: ${res.totalModels}`);
