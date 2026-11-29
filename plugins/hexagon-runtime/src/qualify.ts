@@ -42,6 +42,8 @@ export interface BenchmarkMetrics {
   layersOffloaded?: number;
   layersTotal?: number;
   offloadPercent?: number;
+  cpuFallback?: boolean;
+  cpuSpillMiB?: number;
   warmUpMs?: number;
   htpWarmUpMs?: number;
   loadTimeMs?: number;
@@ -201,9 +203,11 @@ function pushUniqueCandidate(list: CandidateProfile[], candidate: CandidateProfi
 /**
  * Genera da 1 a 3 profili candidati sicuri per l'auto-tuner empirico.
  * Rispetta sempre le invarianti di sicurezza hardware:
- * - `arch === "lfm2moe"` -> solo `HTP0` (evita crash 0xC0000005 su ibrido GPUOpenCL);
+ * - `arch === "lfm2moe"` -> `[GPUOpenCL, HTP0]` (mai split ibrido `HTP0,GPUOpenCL` per crash `0xC0000005`);
  * - `IQ-Quants` diversi da `IQ4_NL` -> solo `GPUOpenCL`;
- * - Dense `K-Quants` (e `Type_36+` non-MXFP4) > 13.5 GB -> solo `HTP0` (evita overflow buffer OpenCL 2 GB).
+ * - Dense `K-Quants` (e `Type_36+` non-MXFP4) > 13.5 GB -> solo `HTP0` (evita overflow buffer OpenCL 2 GB);
+ * - Dense <= 13.5 GB -> `[HTP0, GPUOpenCL]`; Dense > 13.5 GB non-KQuant -> `[HTP0, GPUOpenCL, HTP0,GPUOpenCL (50,50)]`;
+ * - Altri MoE -> `[GPUOpenCL, HTP0]` (o `[HTP0, GPUOpenCL]` per guardia OpenCL 2 GB su K-Quants/Type_36+ > 13.5 GB).
  */
 export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile[] {
   const meta = model.metadata;
@@ -216,9 +220,14 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
     if (cls.archLower === "lfm2moe") {
       return [
         {
+          device: "GPUOpenCL",
+          reason:
+            "MoE lfm2moe: GPUOpenCL primario (nessun crash su GPU pura; l'ibrido HTP0,GPUOpenCL causa 0xC0000005)",
+        },
+        {
           device: "HTP0",
           reason:
-            "Invariante architettura lfm2moe: solo HTP0 (l'ibrido GPUOpenCL causa crash 0xC0000005)",
+            "Alternativa eco 100% NPU HTP0 per lfm2moe (split ibridi vietati per crash 0xC0000005)",
         },
       ];
     }
@@ -251,64 +260,32 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
     });
 
     if (cls.isMoE) {
-      if (effectiveSizeGb <= 13.5) {
-        pushUniqueCandidate(candidates, {
-          device: "HTP0",
-          reason: "Alternativa 100% NPU HTP0 per confronto banda crossbar MoE",
-        });
-        pushUniqueCandidate(candidates, {
-          device: "HTP0,GPUOpenCL",
-          tensorSplit: "50,50",
-          reason: "Alternativa ibrida 50/50 per bilanciamento prefill/decode",
-        });
-      } else {
-        pushUniqueCandidate(candidates, {
-          device: "HTP0,GPUOpenCL",
-          tensorSplit: "75,25",
-          reason: "Alternativa ibrida 75/25 per confronto split su MoE > 13.5 GB",
-        });
-        pushUniqueCandidate(candidates, {
-          device: "HTP0",
-          reason: "Alternativa 100% NPU HTP0 di baseline",
-        });
-      }
+      pushUniqueCandidate(candidates, {
+        device: "GPUOpenCL",
+        reason:
+          "Alternativa 100% GPUOpenCL per MoE (throughput/load superiori e nessuno spill CPU su HTP0)",
+      });
+      pushUniqueCandidate(candidates, {
+        device: "HTP0",
+        reason: "Alternativa 100% NPU HTP0 eco/baseline per confronto empirico",
+      });
       return candidates;
     }
 
-    if (effectiveSizeGb <= 6.0) {
+    if (effectiveSizeGb <= 13.5) {
       pushUniqueCandidate(candidates, {
-        device: "HTP0,GPUOpenCL",
-        tensorSplit: cls.isType36PlusOther ? "85,15" : "75,25",
-        reason: "Alternativa ibrida NPU+GPU per confronto empirico soglia 6 GB",
-      });
-      if (effectiveSizeGb >= 2.0) {
-        pushUniqueCandidate(candidates, {
-          device: "HTP0,GPUOpenCL",
-          tensorSplit: "50,50",
-          reason: "Alternativa ibrida 50/50 per confronto prefill/decode",
-        });
-      }
-    } else if (effectiveSizeGb <= 13.5) {
-      pushUniqueCandidate(candidates, {
-        device: "HTP0",
-        reason: "Alternativa 100% NPU HTP0 per verifica empirica soglia 6 GB",
-      });
-      pushUniqueCandidate(candidates, {
-        device: "HTP0,GPUOpenCL",
-        tensorSplit: cls.isType36PlusOther ? "75,25" : "50,50",
-        reason: cls.isType36PlusOther
-          ? "Alternativa ibrida 75/25 per confronto buffer sub-byte"
-          : "Alternativa ibrida 50/50 per confronto scarico GPU",
+        device: "GPUOpenCL",
+        reason: "Alternativa 100% GPUOpenCL per confronto empirico (evita split ibridi superflui)",
       });
     } else {
       pushUniqueCandidate(candidates, {
-        device: "HTP0,GPUOpenCL",
-        tensorSplit: "75,25",
-        reason: "Alternativa ibrida 75/25 per confronto split Dense > 13.5 GB",
+        device: "GPUOpenCL",
+        reason: "Alternativa 100% GPUOpenCL per fallback in caso di pressione FastRPC",
       });
       pushUniqueCandidate(candidates, {
-        device: "HTP0",
-        reason: "Alternativa 100% NPU HTP0 di baseline",
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: "50,50",
+        reason: "Paracadute ibrido 50/50 per Dense > 13.5 GB in caso di OOM/FastRPC su HTP0",
       });
     }
 
@@ -319,13 +296,17 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
   if (/lfm2moe/i.test(model.strategy) || /lfm2moe/i.test(model.id)) {
     return [
       {
+        device: "GPUOpenCL",
+        reason: "Invariante conservativa lfm2moe (metadati assenti): GPUOpenCL primario, mai split ibrido",
+      },
+      {
         device: "HTP0",
-        reason: "Invariante conservativa lfm2moe (metadati assenti): solo HTP0",
+        reason: "Alternativa eco 100% NPU HTP0 per lfm2moe (split ibridi vietati)",
       },
     ];
   }
   if (
-    (model.device === "GPUOpenCL" && !model.tensorSplit) ||
+    (model.device === "GPUOpenCL" && !model.tensorSplit && !/\bmoe\b/i.test(model.strategy)) ||
     /\bIQ[1-3](?:_|\b)|\bIQ4_XS\b/i.test(model.id)
   ) {
     return [
@@ -355,15 +336,16 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
     reason: "Alternativa 100% NPU HTP0",
   });
   pushUniqueCandidate(fallbackCandidates, {
-    device: "HTP0,GPUOpenCL",
-    tensorSplit: "75,25",
-    reason: "Alternativa ibrida 75/25",
+    device: "GPUOpenCL",
+    reason: "Alternativa 100% GPUOpenCL",
   });
-  pushUniqueCandidate(fallbackCandidates, {
-    device: "HTP0,GPUOpenCL",
-    tensorSplit: "50,50",
-    reason: "Alternativa ibrida 50/50",
-  });
+  if (model.sizeGb > 13.5) {
+    pushUniqueCandidate(fallbackCandidates, {
+      device: "HTP0,GPUOpenCL",
+      tensorSplit: "50,50",
+      reason: "Paracadute ibrido 50/50 per modelli > 13.5 GB",
+    });
+  }
   return fallbackCandidates;
 }
 
@@ -374,7 +356,14 @@ interface PassedCandidate {
 }
 
 function hasCpuFallback(metrics: BenchmarkMetrics): boolean {
-  if (metrics.offload?.cpuFallback === true) return true;
+  if (metrics.cpuFallback === true || metrics.offload?.cpuFallback === true) return true;
+  if (typeof metrics.cpuSpillMiB === "number" && metrics.cpuSpillMiB > 0) return true;
+  if (
+    typeof metrics.offload?.cpuSpillMiB === "number" &&
+    metrics.offload.cpuSpillMiB > 0
+  ) {
+    return true;
+  }
   if (
     typeof metrics.offload?.offloadPercent === "number" &&
     metrics.offload.offloadPercent < 100
@@ -481,6 +470,14 @@ async function runCandidateQualification(
   const offload = tgRow?.offload ?? ppRow?.offload ?? report.offload;
   const rawWarmUpMs = tgRow?.warmUpMs ?? ppRow?.warmUpMs ?? report.warmUpMs;
   const rawLoadTimeMs = tgRow?.loadTimeMs ?? ppRow?.loadTimeMs ?? report.loadTimeMs;
+  const cpuFallback =
+    tgRow?.offload?.cpuFallback === true ||
+    ppRow?.offload?.cpuFallback === true ||
+    offload?.cpuFallback === true
+      ? true
+      : offload?.cpuFallback;
+  const cpuSpillMiB =
+    tgRow?.offload?.cpuSpillMiB ?? ppRow?.offload?.cpuSpillMiB ?? offload?.cpuSpillMiB;
 
   return {
     prefillTokPerSec: ppRow ? ppRow.tokPerSec : 0,
@@ -490,6 +487,8 @@ async function runCandidateQualification(
     ...(offload?.layersOffloaded !== undefined ? { layersOffloaded: offload.layersOffloaded } : {}),
     ...(offload?.layersTotal !== undefined ? { layersTotal: offload.layersTotal } : {}),
     ...(offload?.offloadPercent !== undefined ? { offloadPercent: offload.offloadPercent } : {}),
+    ...(typeof cpuFallback === "boolean" ? { cpuFallback } : {}),
+    ...(typeof cpuSpillMiB === "number" && Number.isFinite(cpuSpillMiB) ? { cpuSpillMiB } : {}),
     ...(typeof rawWarmUpMs === "number" ? { warmUpMs: rawWarmUpMs, htpWarmUpMs: rawWarmUpMs } : {}),
     ...(typeof rawLoadTimeMs === "number" ? { loadTimeMs: rawLoadTimeMs } : {}),
     ...(offload ? { offload } : {}),

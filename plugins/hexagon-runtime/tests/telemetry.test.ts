@@ -125,4 +125,46 @@ describe("telemetry.ts — parseLlamaLogs", () => {
     expect(backendFmt.offload?.htpArch).toBe("v79");
     expect(backendFmt.offload?.dma64).toBe(true);
   });
+
+  it("rileva spill per-tensore CPU con HTP0-HOST attivo (cpuFallback=true, cpuSpillMiB) ma evita falsi positivi su GPUOpenCL puro", () => {
+    const htpSpillLog = [
+      "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
+      "llama_model_loader: loaded meta data with 45 key-value pairs from C:\\models\\Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "load_tensors: offloaded 42/42 layers to GPU",
+      "load_tensors:        CPU model buffer size =    41.25 MiB",
+      "load_tensors:       HTP0 model buffer size = 18720.11 MiB",
+      "load_tensors:  HTP0-HOST model buffer size =   272.81 MiB",
+      "llama_kv_cache:     HTP0 KV buffer size =     5.00 MiB",
+      "sched_reserve:      HTP0 compute buffer size =   124.25 MiB",
+      "sched_reserve: HTP0-HOST compute buffer size =     3.07 MiB",
+      "llama_perf_context_print: load time = 30205.49 ms",
+    ].join("\n");
+
+    const parsedSpill = parseLlamaLogs(htpSpillLog, "htp_spill.txt");
+    expect(parsedSpill.offload?.layersOffloaded).toBe(42);
+    expect(parsedSpill.offload?.layersTotal).toBe(42);
+    expect(parsedSpill.offload?.offloadPercent).toBe(100);
+    expect(parsedSpill.offload?.cpuFallback).toBe(true);
+    expect(parsedSpill.offload?.cpuSpillMiB).toBe(41.25);
+
+    const gpuPureLog = [
+      "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
+      "llama_model_loader: loaded meta data with 45 key-value pairs from C:\\models\\Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "load_tensors: layer 0 assigned to device GPUOpenCL",
+      "load_tensors: offloaded 42/42 layers to GPU",
+      "load_tensors:        CPU model buffer size =   272.81 MiB",
+      "load_tensors:  GPUOpenCL model buffer size = 18731.52 MiB",
+      "llama_kv_cache: GPUOpenCL KV buffer size =     5.00 MiB",
+      "sched_reserve: GPUOpenCL compute buffer size =   125.32 MiB",
+      "sched_reserve:       CPU compute buffer size =     4.07 MiB",
+      "llama_perf_context_print: load time = 16582.23 ms",
+    ].join("\n");
+
+    const parsedGpu = parseLlamaLogs(gpuPureLog, "gpu_pure.txt");
+    expect(parsedGpu.offload?.layersOffloaded).toBe(42);
+    expect(parsedGpu.offload?.layersTotal).toBe(42);
+    expect(parsedGpu.offload?.offloadPercent).toBe(100);
+    expect(parsedGpu.offload?.cpuFallback).toBe(false);
+    expect(parsedGpu.offload?.cpuSpillMiB).toBeUndefined();
+  });
 });

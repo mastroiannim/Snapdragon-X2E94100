@@ -481,7 +481,7 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
     };
   }
 
-  it("rispetta invariante lfm2moe: solo HTP0 (sia <=13.5GB che >13.5GB)", () => {
+  it("rispetta invariante lfm2moe: [GPUOpenCL, HTP0] senza split ibridi (sia <=13.5GB che >13.5GB)", () => {
     const light = buildCandidateProfiles(
       makeDiscovered("LFM2.5-24B", {
         architecture: "lfm2moe",
@@ -491,9 +491,11 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
         size_gb: 12.6,
       }),
     );
-    expect(light).toHaveLength(1);
-    expect(light[0].device).toBe("HTP0");
-    expect(light[0].tensorSplit).toBeUndefined();
+    expect(light.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "GPUOpenCL",
+      "HTP0",
+    ]);
+    expect(light.every((c) => !c.device.includes(","))).toBe(true);
 
     const heavy = buildCandidateProfiles(
       makeDiscovered("LFM2.5-40B", {
@@ -504,11 +506,14 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
         size_gb: 22.0,
       }),
     );
-    expect(heavy).toHaveLength(1);
-    expect(heavy[0].device).toBe("HTP0");
+    expect(heavy.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "GPUOpenCL",
+      "HTP0",
+    ]);
+    expect(heavy.every((c) => !c.device.includes(","))).toBe(true);
   });
 
-  it("rispetta invariante IQ-Quants diversi da IQ4_NL: solo GPUOpenCL; IQ4_NL ammesso ibrido", () => {
+  it("rispetta invariante IQ-Quants diversi da IQ4_NL: solo GPUOpenCL; IQ4_NL ammesso con [HTP0, GPUOpenCL]", () => {
     const iq3 = buildCandidateProfiles(
       makeDiscovered("Model-IQ3_M", {
         file_type: 20,
@@ -527,8 +532,10 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
         size_gb: 8.5,
       }),
     );
-    expect(iq4nl.length).toBeGreaterThan(1);
-    expect(iq4nl[0]).toMatchObject({ device: "HTP0,GPUOpenCL", tensorSplit: "75,25" });
+    expect(iq4nl.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "HTP0",
+      "GPUOpenCL",
+    ]);
   });
 
   it("rispetta invariante Dense K-Quants > 13.5 GB: solo HTP0", () => {
@@ -543,24 +550,24 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
     expect(kqGiant[0].device).toBe("HTP0");
   });
 
-  it("genera profilo euristico primo + 1-2 alternative coerenti per dense e MoE standard", () => {
+  it("genera profili ricalibrati per dense (<=13.5, >13.5 Q4_0) e MoE (Q4_0, K-Quants, senza metadati)", () => {
     const denseTiny = buildCandidateProfiles(makeDiscovered("Tiny-0.8B", { size_gb: 0.6 }));
-    expect(denseTiny).toHaveLength(2);
-    expect(denseTiny[0].device).toBe("HTP0");
-    expect(denseTiny[1]).toMatchObject({ device: "HTP0,GPUOpenCL", tensorSplit: "75,25" });
+    expect(denseTiny.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "HTP0",
+      "GPUOpenCL",
+    ]);
 
     const denseMed = buildCandidateProfiles(makeDiscovered("Qwen-14B", { size_gb: 8.5 }));
     expect(denseMed.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
-      "HTP0,GPUOpenCL:75,25",
       "HTP0",
-      "HTP0,GPUOpenCL:50,50",
+      "GPUOpenCL",
     ]);
 
     const denseGiantQ4 = buildCandidateProfiles(makeDiscovered("Qwen-27B-Q4_0", { size_gb: 15.2 }));
     expect(denseGiantQ4.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
-      "HTP0,GPUOpenCL:50,50",
-      "HTP0,GPUOpenCL:75,25",
       "HTP0",
+      "GPUOpenCL",
+      "HTP0,GPUOpenCL:50,50",
     ]);
 
     const moeMed = buildCandidateProfiles(
@@ -573,9 +580,22 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
       }),
     );
     expect(moeMed.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
-      "HTP0,GPUOpenCL:80,20",
+      "GPUOpenCL",
       "HTP0",
-      "HTP0,GPUOpenCL:50,50",
+    ]);
+
+    const moeQwen36 = buildCandidateProfiles(
+      makeDiscovered("Qwen_Qwen3.6-35B-A3B-Q4_0", {
+        architecture: "qwen3moe",
+        is_moe: true,
+        expert_count: 128,
+        expert_used_count: 8,
+        size_gb: 19.4,
+      }),
+    );
+    expect(moeQwen36.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "GPUOpenCL",
+      "HTP0",
     ]);
 
     const moeGiant = buildCandidateProfiles(
@@ -590,9 +610,8 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
       }),
     );
     expect(moeGiant.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
-      "HTP0,GPUOpenCL:85,15",
-      "HTP0,GPUOpenCL:75,25",
       "HTP0",
+      "GPUOpenCL",
     ]);
 
     const noMeta = buildCandidateProfiles(
@@ -602,14 +621,18 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
         sizeGb: 8.5,
       }),
     );
-    expect(noMeta).toHaveLength(3);
-    expect(noMeta[0]).toMatchObject({ device: "HTP0,GPUOpenCL", tensorSplit: "75,25" });
+    expect(noMeta.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+      "HTP0,GPUOpenCL:75,25",
+      "HTP0",
+      "GPUOpenCL",
+    ]);
 
-    expect(
-      buildCandidateProfiles(
-        makeDiscovered("NoMeta-Lfm", undefined, { strategy: "lfm2moe", device: "HTP0" }),
-      ),
-    ).toHaveLength(1);
+    const noMetaLfm = buildCandidateProfiles(
+      makeDiscovered("NoMeta-Lfm", undefined, { strategy: "lfm2moe", device: "GPUOpenCL" }),
+    );
+    expect(noMetaLfm.map((c) => c.device)).toEqual(["GPUOpenCL", "HTP0"]);
+    expect(noMetaLfm.every((c) => !c.device.includes(","))).toBe(true);
+
     expect(
       buildCandidateProfiles(
         makeDiscovered("NoMeta-IQ", undefined, { device: "GPUOpenCL", tensorSplit: undefined }),
@@ -624,35 +647,34 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
 });
 
 describe("qualifyModel — autoTune empirico sequenziale", () => {
-  const denseMediumMeta: GgufMetadata = {
-    architecture: "qwen2",
-    model_name: "Qwen 14B",
+  const denseGiantMeta: GgufMetadata = {
+    architecture: "qwen35",
+    model_name: "Qwen 27B",
     context_length: 65536,
     embedding_length: 5120,
-    block_count: 48,
+    block_count: 64,
     head_count: 40,
     head_count_kv: 8,
     expert_count: 0,
     expert_used_count: 0,
     sliding_window: 0,
     file_type: 2,
-    file_size_bytes: 9_000_000_000,
-    size_gb: 8.5,
+    file_size_bytes: 16_350_000_000,
+    size_gb: 15.23,
     quant_name: "Q4_0",
     is_moe: false,
   };
 
-  const denseMediumModel: DiscoveredModel = {
-    id: "qwen-14b",
-    fileName: "qwen-14b.gguf",
-    filePath: "/virtual/models/qwen-14b.gguf",
-    sizeGb: 8.5,
+  const denseGiantModel: DiscoveredModel = {
+    id: "qwen-27b",
+    fileName: "qwen-27b.gguf",
+    filePath: "/virtual/models/qwen-27b.gguf",
+    sizeGb: 15.23,
     status: "untested",
-    device: "HTP0,GPUOpenCL",
-    tensorSplit: "75,25",
+    device: "HTP0",
     contextWindow: 65536,
-    strategy: "Dense Medio 75/25",
-    metadata: denseMediumMeta,
+    strategy: "Dense Enorme HTP0",
+    metadata: denseGiantMeta,
   };
 
   function buildReportForCandidate(
@@ -660,20 +682,23 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     tensorSplit: string | undefined,
     pp: number,
     tg: number,
+    modelFile = "qwen-27b.gguf",
   ): string {
     const label =
       device === "HTP0"
         ? "HTP0 (100% NPU)"
-        : `${device.replace(",", "/")}${tensorSplit ? ` (${tensorSplit.replace(",", "/")})` : ""}`;
+        : device === "GPUOpenCL"
+          ? "GPUOpenCL (100% GPU)"
+          : `${device.replace(",", "/")}${tensorSplit ? ` (${tensorSplit.replace(",", "/")})` : ""}`;
     return `| Modello | Profilo | Test | Velocita' (t/s) | NPU (W) | GPU (W) | CPU (W) | RAM (W) | INFRA (W) | SoC Tot (W) | Sistema (W) |
 | :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| \`qwen-14b.gguf\` | **${label}** | \`pp512\` | **${pp}** ± 1 | 14.0 | 2.0 | 2.0 | 1.5 | 1.0 | **20.5** | **26.0** |
-| \`qwen-14b.gguf\` | **${label}** | \`tg128\` | **${tg}** ± 1 | 13.5 | 2.0 | 2.0 | 1.5 | 1.0 | **20.0** | **25.5** |
+| \`${modelFile}\` | **${label}** | \`pp512\` | **${pp}** ± 1 | 14.0 | 2.0 | 2.0 | 1.5 | 1.0 | **20.5** | **26.0** |
+| \`${modelFile}\` | **${label}** | \`tg128\` | **${tg}** ± 1 | 13.5 | 2.0 | 2.0 | 1.5 | 1.0 | **20.0** | **25.5** |
 `;
   }
 
   it("esegue candidati in sequenza e seleziona il vincitore secondo objective (balanced/decode/prefill)", async () => {
-    const makeRunner = (objective: "balanced" | "decode" | "prefill") => {
+    const makeRunner = () => {
       const storage = new Map<string, string>();
       const sequence: string[] = [];
       let lastReport = "";
@@ -686,10 +711,10 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
         const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
         sequence.push(ts ? `${dev}:${ts}` : dev);
 
-        if (dev === "HTP0,GPUOpenCL" && ts === "75,25") {
-          lastReport = buildReportForCandidate(dev, ts, 400, 32);
-        } else if (dev === "HTP0") {
+        if (dev === "HTP0") {
           lastReport = buildReportForCandidate(dev, ts, 900, 20);
+        } else if (dev === "GPUOpenCL") {
+          lastReport = buildReportForCandidate(dev, ts, 400, 32);
         } else {
           lastReport = buildReportForCandidate(dev, ts, 550, 48);
         }
@@ -708,9 +733,9 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     };
 
     // balanced: 50,50 (pp=550, tg=48 -> 0.5*1 + 0.5*(550/900) = 0.805) batte HTP0 (0.5*(20/48) + 0.5*1 = 0.708)
-    const runBal = makeRunner("balanced");
+    const runBal = makeRunner();
     const bal = await qualifyModel({
-      model: denseMediumModel,
+      model: denseGiantModel,
       workspaceDir: "/virtual/ws",
       exec: runBal.exec,
       readFile: runBal.readFile,
@@ -721,7 +746,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       autoTune: true,
       objective: "balanced",
     });
-    expect(runBal.sequence).toEqual(["HTP0,GPUOpenCL:75,25", "HTP0", "HTP0,GPUOpenCL:50,50"]);
+    expect(runBal.sequence).toEqual(["HTP0", "GPUOpenCL", "HTP0,GPUOpenCL:50,50"]);
     expect(bal.status).toBe("certified");
     expect(bal.device).toBe("HTP0,GPUOpenCL");
     expect(bal.tensorSplit).toBe("50,50");
@@ -730,13 +755,13 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     expect(bal.candidates?.every((c) => c.status === "passed")).toBe(true);
 
     const savedReg = JSON.parse(runBal.storage.get("/virtual/registry.json")!);
-    expect(savedReg["qwen-14b"].tensorSplit).toBe("50,50");
-    expect(savedReg["qwen-14b"].candidates).toHaveLength(3);
+    expect(savedReg["qwen-27b"].tensorSplit).toBe("50,50");
+    expect(savedReg["qwen-27b"].candidates).toHaveLength(3);
 
     // decode: 50,50 (48 t/s) vince
-    const runDec = makeRunner("decode");
+    const runDec = makeRunner();
     const dec = await qualifyModel({
-      model: denseMediumModel,
+      model: denseGiantModel,
       workspaceDir: "/virtual/ws",
       exec: runDec.exec,
       readFile: runDec.readFile,
@@ -750,10 +775,10 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     expect(dec.device).toBe("HTP0,GPUOpenCL");
     expect(dec.tensorSplit).toBe("50,50");
 
-    // prefill: HTP0 (900 t/s) vince e NON conserva tensorSplit vecchio del modello
-    const runPre = makeRunner("prefill");
+    // prefill: HTP0 (900 t/s) vince senza tensorSplit
+    const runPre = makeRunner();
     const pre = await qualifyModel({
-      model: denseMediumModel,
+      model: denseGiantModel,
       workspaceDir: "/virtual/ws",
       exec: runPre.exec,
       readFile: runPre.readFile,
@@ -775,19 +800,19 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       const dev = args[args.indexOf("-Device") + 1] ?? "";
       const tsIdx = args.indexOf("-TensorSplit");
       const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
-      if (dev === "HTP0,GPUOpenCL" && ts === "75,25") {
+      if (dev === "HTP0") {
         lastReport = buildReportForCandidate(dev, ts, 999, 80);
         lastTelemetry = JSON.stringify({
           results: [
             {
-              model: "qwen-14b.gguf",
-              profile: "HTP0/GPUOpenCL (75/25)",
+              model: "qwen-27b.gguf",
+              profile: "HTP0 (100% NPU)",
               test: "tg128",
               offload: {
-                layersOffloaded: 24,
-                layersTotal: 48,
+                layersOffloaded: 32,
+                layersTotal: 64,
                 offloadPercent: 50,
-                layersByDevice: { HTP0: 24, CPU: 24 },
+                layersByDevice: { HTP0: 32, CPU: 32 },
                 modelBuffersMiB: {},
                 kvBuffersMiB: {},
                 computeBuffersMiB: {},
@@ -801,14 +826,14 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
         lastTelemetry = JSON.stringify({
           results: [
             {
-              model: "qwen-14b.gguf",
-              profile: dev === "HTP0" ? "HTP0 (100% NPU)" : "HTP0/GPUOpenCL (50/50)",
+              model: "qwen-27b.gguf",
+              profile: dev === "GPUOpenCL" ? "GPUOpenCL (100% GPU)" : "HTP0/GPUOpenCL (50/50)",
               test: "tg128",
               offload: {
-                layersOffloaded: 48,
-                layersTotal: 48,
+                layersOffloaded: 64,
+                layersTotal: 64,
                 offloadPercent: 100,
-                layersByDevice: { HTP0: 48 },
+                layersByDevice: dev === "GPUOpenCL" ? { GPUOpenCL: 64 } : { HTP0: 32, GPUOpenCL: 32 },
                 modelBuffersMiB: {},
                 kvBuffersMiB: {},
                 computeBuffersMiB: {},
@@ -822,7 +847,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     });
 
     const res = await qualifyModel({
-      model: denseMediumModel,
+      model: denseGiantModel,
       workspaceDir: "/virtual/ws",
       exec,
       readFile: async (p) => (p.endsWith(".telemetry.json") ? lastTelemetry : p.endsWith(".md") ? lastReport : "{}"),
@@ -834,7 +859,8 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       objective: "decode",
     });
     expect(res.status).toBe("certified");
-    expect(res.device).toBe("HTP0");
+    expect(res.device).toBe("GPUOpenCL");
+    expect(res.metrics?.cpuFallback).toBe(false);
     expect(res.metrics?.offload?.cpuFallback).toBe(false);
 
     // Quando tutti i candidati hanno fallback CPU, vince offloadPercent piu' alto
@@ -883,6 +909,93 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     expect(() => selectWinningCandidate([])).toThrow(/Nessun candidato/);
   });
 
+  it("seleziona GPUOpenCL su HTP0 quando HTP0 riporta cpuFallback=true da spill CPU con HTP0-HOST (propaga cpuSpillMiB)", async () => {
+    const qwen36Meta: GgufMetadata = {
+      architecture: "qwen3moe",
+      model_name: "Qwen3.6 35B A3B",
+      context_length: 65536,
+      embedding_length: 4096,
+      block_count: 42,
+      head_count: 32,
+      head_count_kv: 8,
+      expert_count: 128,
+      expert_used_count: 8,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 20_800_000_000,
+      size_gb: 19.4,
+      quant_name: "Q4_0",
+      is_moe: true,
+    };
+    const qwen36Model: DiscoveredModel = {
+      id: "Qwen_Qwen3.6-35B-A3B-Q4_0",
+      fileName: "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      filePath: "/virtual/models/Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      sizeGb: 19.4,
+      status: "untested",
+      device: "GPUOpenCL",
+      contextWindow: 65536,
+      strategy: "MoE GPUOpenCL",
+      metadata: qwen36Meta,
+    };
+
+    let lastReport = "";
+    const exec = vi.fn(async (_cmd: string, args: string[]) => {
+      const dev = args[args.indexOf("-Device") + 1] ?? "";
+      if (dev === "GPUOpenCL") {
+        lastReport = buildReportForCandidate("GPUOpenCL", undefined, 526.57, 32.07, qwen36Model.fileName);
+        return {
+          code: 0,
+          stdout: "",
+          stderr: [
+            "load_tensors: layer 0 assigned to device GPUOpenCL",
+            "load_tensors: offloaded 42/42 layers to GPU",
+            "load_tensors: CPU model buffer size = 272.81 MiB",
+            "load_tensors: GPUOpenCL model buffer size = 18731.52 MiB",
+            "sched_reserve: GPUOpenCL compute buffer size = 125.32 MiB",
+            "sched_reserve: CPU compute buffer size = 4.07 MiB",
+          ].join("\n"),
+        };
+      }
+      // Anche se HTP0 simulasse un throughput piu' alto, lo spill CPU 41.25 MiB con HTP0-HOST deve penalizzarlo
+      lastReport = buildReportForCandidate("HTP0", undefined, 900.0, 45.0, qwen36Model.fileName);
+      return {
+        code: 0,
+        stdout: "",
+        stderr: [
+          "load_tensors: offloaded 42/42 layers to GPU",
+          "load_tensors: CPU model buffer size = 41.25 MiB",
+          "load_tensors: HTP0 model buffer size = 18720.11 MiB",
+          "load_tensors: HTP0-HOST model buffer size = 272.81 MiB",
+          "sched_reserve: HTP0 compute buffer size = 124.25 MiB",
+        ].join("\n"),
+      };
+    });
+
+    const res = await qualifyModel({
+      model: qwen36Model,
+      workspaceDir: "/virtual/ws",
+      exec,
+      readFile: async (p) => (p.endsWith(".md") ? lastReport : "{}"),
+      writeFile: async () => {},
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+      objective: "decode",
+    });
+
+    expect(res.status).toBe("certified");
+    expect(res.device).toBe("GPUOpenCL");
+    expect(res.metrics?.cpuFallback).toBe(false);
+    expect(res.metrics?.cpuSpillMiB).toBeUndefined();
+    expect(res.candidates?.map((c) => c.device)).toEqual(["GPUOpenCL", "HTP0"]);
+    expect(res.candidates?.[1].metrics?.cpuFallback).toBe(true);
+    expect(res.candidates?.[1].metrics?.cpuSpillMiB).toBe(41.25);
+    expect(res.candidates?.[1].metrics?.offload?.cpuFallback).toBe(true);
+    expect(res.candidates?.[1].metrics?.offload?.cpuSpillMiB).toBe(41.25);
+  });
+
   it("fallback parziale: se 1 candidato crasha e 1 riesce certifica il vincitore; se falliscono tutti marca incompatible", async () => {
     let lastReport = "";
     const storage = new Map<string, string>();
@@ -890,18 +1003,18 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       const dev = args[args.indexOf("-Device") + 1] ?? "";
       const tsIdx = args.indexOf("-TensorSplit");
       const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
-      if (dev === "HTP0,GPUOpenCL" && ts === "75,25") {
-        return { code: 1, stdout: "", stderr: "Crash OpenCL 75/25" };
+      if (dev === "HTP0") {
+        return { code: 1, stdout: "", stderr: "OOM FastRPC HTP0" };
       }
       if (dev === "HTP0,GPUOpenCL" && ts === "50,50") {
         return { code: 1, stdout: "", stderr: "Crash OpenCL 50/50" };
       }
-      lastReport = buildReportForCandidate(dev, ts, 600, 28);
+      lastReport = buildReportForCandidate(dev, ts, 400, 28);
       return okExec("");
     });
 
     const partialRes = await qualifyModel({
-      model: denseMediumModel,
+      model: denseGiantModel,
       workspaceDir: "/virtual/ws",
       exec: execPartial,
       readFile: async (p) => (p.endsWith(".md") ? lastReport : storage.get(p) ?? "{}"),
@@ -915,16 +1028,16 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     });
 
     expect(partialRes.status).toBe("certified");
-    expect(partialRes.device).toBe("HTP0");
+    expect(partialRes.device).toBe("GPUOpenCL");
     expect(partialRes.tensorSplit).toBeUndefined();
     expect(partialRes.candidates).toHaveLength(3);
     expect(partialRes.candidates?.map((c) => c.status)).toEqual(["failed", "passed", "failed"]);
-    expect(partialRes.candidates?.[0].error).toContain("Crash OpenCL 75/25");
+    expect(partialRes.candidates?.[0].error).toContain("OOM FastRPC HTP0");
 
     // Falliscono tutti -> incompatible
     const execAllFail = vi.fn(async () => ({ code: 1, stdout: "", stderr: "OOM FastRPC" }));
     const allFailRes = await qualifyModel({
-      model: denseMediumModel,
+      model: denseGiantModel,
       workspaceDir: "/virtual/ws",
       exec: execAllFail,
       readFile: async (p) => storage.get(p) ?? "{}",

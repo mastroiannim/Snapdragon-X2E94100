@@ -285,7 +285,7 @@ try {
     $mxRow = @($heurObj.models | Where-Object { $_.alias -eq 'test-mxfp4-moe' })[0]
     $tqRow = @($heurObj.models | Where-Object { $_.alias -eq 'test-tq1' })[0]
     Assert-True ($iqRow.device -eq 'GPUOpenCL') "Expected IQ-Quant device GPUOpenCL, got $($iqRow.device)"
-    Assert-True ($mxRow.device -eq 'HTP0,GPUOpenCL' -and $mxRow.tensor_split -eq '80,20') "Expected MXFP4 MoE HTP0,GPUOpenCL 80,20, got $($mxRow.device) $($mxRow.tensor_split)"
+    Assert-True ($mxRow.device -eq 'GPUOpenCL' -and [string]::IsNullOrEmpty($mxRow.tensor_split)) "Expected MXFP4 MoE GPUOpenCL (no tensor_split), got $($mxRow.device) $($mxRow.tensor_split)"
     Assert-True ($tqRow.device -eq 'HTP0' -and $tqRow.quantization -eq 'TQ1_0') "Expected TQ1_0 device HTP0, got $($tqRow.device) quant=$($tqRow.quantization)"
 
     Write-Host 'GGUF_PARSER_TESTS=PASS (INT32/INT64, nested arrays, clip.vision.*, Type_36+/MXFP4/IQ heuristics, truncation, launcher integration)'

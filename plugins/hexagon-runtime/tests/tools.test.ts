@@ -550,21 +550,21 @@ describe("createHexagonTools", () => {
     let lastReport = "";
     const tools = createHexagonTools({
       ...deps,
-      listDir: async () => ["dense-med.gguf"],
+      listDir: async () => ["dense-27b.gguf"],
       parseGguf: async () => ({
-        architecture: "qwen2",
-        model_name: "Dense Med",
+        architecture: "qwen35",
+        model_name: "Dense 27B",
         context_length: 65536,
         embedding_length: 5120,
-        block_count: 48,
+        block_count: 64,
         head_count: 40,
         head_count_kv: 8,
         expert_count: 0,
         expert_used_count: 0,
         sliding_window: 0,
         file_type: 2,
-        file_size_bytes: 9_000_000_000,
-        size_gb: 8.5,
+        file_size_bytes: 16_350_000_000,
+        size_gb: 15.23,
         quant_name: "Q4_0",
         is_moe: false,
       }),
@@ -575,18 +575,18 @@ describe("createHexagonTools", () => {
         if (dev === "HTP0") {
           lastReport =
             "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
-            "| `dense-med.gguf` | **HTP0 (100% NPU)** | `pp512` | **900** |\n" +
-            "| `dense-med.gguf` | **HTP0 (100% NPU)** | `tg128` | **24** |\n";
+            "| `dense-27b.gguf` | **HTP0 (100% NPU)** | `pp512` | **900** |\n" +
+            "| `dense-27b.gguf` | **HTP0 (100% NPU)** | `tg128` | **24** |\n";
         } else if (ts === "50,50") {
           lastReport =
             "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
-            "| `dense-med.gguf` | **HTP0/GPUOpenCL (50/50)** | `pp512` | **500** |\n" +
-            "| `dense-med.gguf` | **HTP0/GPUOpenCL (50/50)** | `tg128` | **51** |\n";
+            "| `dense-27b.gguf` | **HTP0/GPUOpenCL (50/50)** | `pp512` | **500** |\n" +
+            "| `dense-27b.gguf` | **HTP0/GPUOpenCL (50/50)** | `tg128` | **51** |\n";
         } else {
           lastReport =
             "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
-            "| `dense-med.gguf` | **HTP0/GPUOpenCL (75/25)** | `pp512` | **420** |\n" +
-            "| `dense-med.gguf` | **HTP0/GPUOpenCL (75/25)** | `tg128` | **35** |\n";
+            "| `dense-27b.gguf` | **GPUOpenCL (100% GPU)** | `pp512` | **420** |\n" +
+            "| `dense-27b.gguf` | **GPUOpenCL (100% GPU)** | `tg128` | **35** |\n";
         }
         return okExec("");
       }),
@@ -594,7 +594,7 @@ describe("createHexagonTools", () => {
     });
 
     const raw = await tools.hexagon_qualify.execute(
-      { model: "dense-med", autoTune: true, objective: "decode" },
+      { model: "dense-27b", autoTune: true, objective: "decode" },
       undefined as never,
     );
     const parsed = JSON.parse(raw);

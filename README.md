@@ -61,7 +61,11 @@ Avvia `llama-server.exe` con configurazione hardware automatica dai metadati `.g
 ### Manutenzione e benchmark
 
 - **Controllo / riallineamento manuale runtime GenieX ↔ `llama.cpp`:** `.\sync-geniex.ps1` (sola lettura) oppure `.\sync-geniex.ps1 -Apply`.
-- **Benchmark prestazioni e telemetria PMIC:** `.\benchmark-hexagon.ps1` (genera `BENCHMARK_AUTO.md` e `.telemetry.json`).
+- **Benchmark prestazioni e telemetria PMIC:** `.\benchmark-hexagon.ps1` (genera `BENCHMARK_AUTO.md` e `.telemetry.json`; supporta `-Depth <N>`, es. `.\benchmark-hexagon.ps1 -Models "Qwen3.8-27B-Q4_0.gguf" -Depth 16384`, per verificare la tenuta KV/FastRPC a contesto lungo).
+- **Euristiche hardware predefinite (Snapdragon X2E-94-100):**
+  - **Modelli densi (`<= 6 GB`, `6–13.5 GB`, `> 13.5 GB`):** `HTP0` (100% NPU) è il default empirico a `d=0` (`2.28x–2.52x` su `pp512` rispetto a `GPUOpenCL` con circa metà potenza rail); per i densi `> 13.5 GB` non-KQuant `hexagon_qualify` mantiene `GPUOpenCL` e `50,50` come fallback automatici in attesa di verifica con `-Depth 16384`, mentre i densi K-Quants/`Type_36+ > 13.5 GB` restano vincolati a `HTP0` (guardia buffer OpenCL 2 GB su `output.weight` BF16).
+  - **Modelli MoE (`LFM2.5-24B-A2B`, `Qwen_Qwen3.6-35B-A3B` ecc.) e `IQ-Quants` (escluso `IQ4_NL`):** `GPUOpenCL` (100% GPU) è il profilo predefinito (throughput superiore su prefill/decode, load ~2x più rapido, nessuno spill CPU su `HTP0`; per `lfm2moe` gli split ibridi restano vietati per crash `0xC0000005`). Per MoE K-Quants/`Type_36+ > 13.5 GB` (es. `flint`), `HTP0` resta la guardia conservativa contro il limite OpenCL 2 GB.
+  - **Telemetria spill CPU (`cpuFallback` / `cpuSpillMiB`):** quando nei buffer modello è presente `HTP*-HOST`, qualsiasi `modelBuffersMiB["CPU"] > 0` segnala uno spill reale di tensori su CPU (anche con `100%` layer offloaded) e viene penalizzato automaticamente da `hexagon_qualify` rispetto a `GPUOpenCL` puro (dove `CPU` ospita la sola tabella embedding).
 - **Log e stato locale:** `%LOCALAPPDATA%\Hexagon\logs\llama-server.log` e `%LOCALAPPDATA%\Hexagon\models-registry.json`.
 
 Per dettagli su ruoli agente, 7 tool integrati, backend (`geniex-graft`, `llamacpp-native`, `geniex-native`), orchestratore `llama-swap`, tuning `HEXAGON_*` e risoluzione problemi, consulta [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md).

@@ -134,45 +134,29 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
         $ts = $null
         $strategy = "IQ-Quants ($quantLabel): 100% GPUOpenCL -- kernel IQ nativi su Adreno senza fallback CPU HTP0"
     } elseif ($isMoE) {
-        if ($sizeGB -le 13.5) {
-            # es. LFM2.5 24B (12.65 GB, 4 attivi su 64):
-            # Pure HTP0 fa 44.5 t/s, Hybrid 80/20 fa 46.0 t/s aprendo il canale crossbar della GPU
-            if ($meta.Architecture -eq "lfm2moe") {
-                # MA: l'ibrido HTP0+GPUOpenCL va in access violation (0xC0000005) all'avvio
-                # del compute su lfm2moe con il runtime attuale (b12323/93cf736):
-                # il modello non carica affatto. Solo HTP0 carica e genera.
-                $dev = "HTP0"
-                $ts = $null
-                $strategy = "MoE Leggero lfm2moe (LFM2.5): 100% HTP0; l'ibrido GPU va in crash (0xC0000005) su questa architettura"
-            } elseif ($isMXFP4) {
-                $dev = "HTP0,GPUOpenCL"
-                $ts = "80,20"
-                $strategy = "MoE Leggero ${quantLabel}: Ibrido HTP0 (80%) + GPU (20%) con kernel MXFP4 nativi su NPU e Adreno"
+        if ($meta.Architecture -eq "lfm2moe") {
+            # L'ibrido HTP0+GPUOpenCL va in access violation (0xC0000005) su lfm2moe;
+            # GPUOpenCL puro carica senza crash e batte HTP0 su prefill, decode e loadTimeMs.
+            $dev = "GPUOpenCL"
+            $ts = $null
+            $strategy = "MoE lfm2moe (LFM2.5): 100% GPUOpenCL (nessun crash su GPU pura; 848 pp512 / 55.6 tg128, load ~2x piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)"
+        } elseif (($isKQuant -or $isType36PlusOther) -and $sizeGB -gt 13.5) {
+            # K-Quants e Type_36+ non-MXFP4 > 13.5 GB possono superare il limite OpenCL 2 GiB su output.weight BF16/FP16
+            $dev = "HTP0"
+            $ts = $null
+            if ($isType36PlusOther) {
+                $strategy = "MoE ${quantLabel} (>13.5GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB per output.weight BF16/FP16 e kernel sub-byte)"
             } else {
-                $dev = "HTP0,GPUOpenCL"
-                $ts = "80,20"
-                $strategy = "MoE Leggero (LFM/A2B): Ibrido HTP0 (80%) + GPU (20%) per doppio canale di banda RAM (~46 t/s)"
+                $strategy = "MoE K-Quants (>13.5GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB su output.weight BF16/FP16)"
             }
+        } elseif ($sizeGB -le 13.5) {
+            $dev = "GPUOpenCL"
+            $ts = $null
+            $strategy = "MoE <=13.5GB (${quantLabel}): 100% GPUOpenCL (evita split ibridi 80/20, carico ~2x piu' rapido e nessuno spill CPU HTP0)"
         } else {
-            # es. Flint Preview (23.3 GB) o Qwen 35B MoE (19.4 GB)
-            if ($isKQuant -or $isType36PlusOther) {
-                $dev = "HTP0,GPUOpenCL"
-                $ts = "85,15"
-                if ($isType36PlusOther) {
-                    $strategy = "MoE Gigante ${quantLabel}: Ibrido HTP0 (85%) + GPU (15%) per preservare SIMD NPU e limitare fallback OpenCL"
-                } else {
-                    $strategy = "MoE Gigante K-Quants (Flint): Ibrido HTP0 (85%) + GPU (15%) per preservare SIMD NPU"
-                }
-            } else {
-                # Q4_0 / MXFP4 / IQ4_NL MoE: split 50/50 con kernel nativi su NPU HTP0 e Adreno GPUOpenCL
-                $dev = "HTP0,GPUOpenCL"
-                $ts = "50,50"
-                if ($isMXFP4 -or $isIQ4NL) {
-                    $strategy = "MoE Gigante ${quantLabel}: Ibrido 50/50 con kernel nativi su NPU HTP0 e GPUOpenCL"
-                } else {
-                    $strategy = "MoE Gigante Q4_0: Ibrido 50/50 per azzerare il fallback CPU e quintuplicare il prefill (152 t/s)"
-                }
-            }
+            $dev = "GPUOpenCL"
+            $ts = $null
+            $strategy = "MoE ${quantLabel} (>13.5GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e split ibridi 50/50; load ~2x piu' rapido)"
         }
     } else {
         # Modelli Densi (Full Self-Attention)
@@ -183,44 +167,29 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
             if ($isSubByteCompact) {
                 $strategy = "Dense Compatto ${quantLabel} (<=6GB): 100% NPU HTP0"
             } else {
-                $strategy = "Dense Compatto (<=6GB): 100% NPU HTP0 (prefill 750-3800 t/s, consumo 14-18W)"
+                $strategy = "Dense Compatto (<=6GB): 100% NPU HTP0 (prefill >2.3x vs GPU, circa meta' potenza rail)"
             }
         } elseif ($sizeGB -le 13.5) {
+            $dev = "HTP0"
+            $ts = $null
             if ($isType36PlusOther) {
-                $dev = "HTP0,GPUOpenCL"
-                $ts = "85,15"
-                $strategy = "Dense Medio ${quantLabel}: Ibrido HTP0 (85%) + GPU (15%) per bilanciare buffer sub-byte"
+                $strategy = "Dense Medio ${quantLabel} (6-13.5GB): 100% NPU HTP0 (prefill >2.2x e meta' consumo rail rispetto a GPU/ibridi; ctx prudente 32k)"
             } else {
-                # es. Qwen 14B (7.9 GB): Pure HTP0 crolla a 2.9 t/s su contesti lunghi per saturazione bus DMA!
-                # Hybrid 75/25 scarica l'attention sulla GPU e raddoppia i canali fisici LPDDR5X
-                $dev = "HTP0,GPUOpenCL"
-                $ts = "75,25"
-                if ($isMXFP4 -or $isIQ4NL) {
-                    $strategy = "Dense Medio ${quantLabel}: Ibrido HTP0 (75%) + GPU (25%) con kernel nativi"
-                } else {
-                    $strategy = "Dense Medio (Qwen 14B): Ibrido HTP0 (75%) + GPU (25%) per sbloccare la saturazione DMA a contesti lunghi"
-                }
+                $strategy = "Dense Medio ${quantLabel} (6-13.5GB): 100% NPU HTP0 (prefill >2.2x e ~50% potenza rail rispetto a GPU/ibridi)"
+            }
+        } elseif ($isKQuant -or $isType36PlusOther) {
+            # K-Quants e Type_36+ non-MXFP4 mantengono output.weight in BF16/FP16 (>2 GiB OpenCL buffer limit)
+            $dev = "HTP0"
+            $ts = $null
+            if ($isType36PlusOther) {
+                $strategy = "Dense Enorme ${quantLabel} (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB)"
+            } else {
+                $strategy = "Dense Enorme K-Quants (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB per output.weight BF16)"
             }
         } else {
-            # es. Qwen 27B (15.2 GB): Oltre 15 GB FastRPC NPU collassa in fallback CPU
-            if ($isKQuant -or $isType36PlusOther) {
-                # K-Quants e Type_36+ non-MXFP4 mantengono output.weight in BF16/FP16 (>2 GiB OpenCL buffer limit)
-                $dev = "HTP0"
-                $ts = $null
-                if ($isType36PlusOther) {
-                    $strategy = "Dense Enorme ${quantLabel} (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB)"
-                } else {
-                    $strategy = "Dense Enorme K-Quants (>15GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB per output.weight BF16)"
-                }
-            } else {
-                $dev = "HTP0,GPUOpenCL"
-                $ts = "50,50"
-                if ($isMXFP4 -or $isIQ4NL) {
-                    $strategy = "Dense Enorme ${quantLabel}: Ibrido 50/50 per prevenire overflow FastRPC"
-                } else {
-                    $strategy = "Dense Enorme (>15GB): Ibrido 50/50 per prevenire overflow FastRPC e throttling termico"
-                }
-            }
+            $dev = "HTP0"
+            $ts = $null
+            $strategy = "Dense Enorme ${quantLabel} (>13.5GB): 100% NPU HTP0 (+67.3% pp512 vs 50/50 a d=0; confermare a contesto lungo -d 16384; qualify mantiene 50,50 / GPUOpenCL come fallback FastRPC)"
         }
     }
 

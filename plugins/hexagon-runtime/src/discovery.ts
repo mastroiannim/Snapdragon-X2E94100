@@ -237,76 +237,58 @@ export function calculateOptimalConfig(
   let strategy = "";
   let contextSize = 65_536;
   let contextReason = "";
+  const quantLabel = quantName || `Type_${fileType}`;
 
   // Regola 1: Selezione Dispositivo e Split Vettoriale
   if (isIQQuant && !isIQ4NL) {
     // ggml-opencl.dll implementa kernel nativi IQ1..IQ4; libggml-htp-v81.so supporta solo IQ4_NL
     device = "GPUOpenCL";
     strategy =
-      `IQ-Quants (${quantName || `ftype ${fileType}`}): 100% GPUOpenCL — kernel IQ nativi su Adreno senza fallback CPU HTP0`;
+      `IQ-Quants (${quantLabel}): 100% GPUOpenCL — kernel IQ nativi su Adreno senza fallback CPU HTP0`;
   } else if (isMoE) {
-    if (sizeGb <= 13.5) {
-      if (archLower === "lfm2moe") {
-        // L'ibrido HTP0+GPUOpenCL va in access violation (0xC0000005) su lfm2moe
-        device = "HTP0";
-        strategy =
-          "MoE Leggero lfm2moe (LFM2.5): 100% HTP0; l'ibrido GPU va in crash (0xC0000005) su questa architettura";
-      } else if (isMXFP4) {
-        device = "HTP0,GPUOpenCL";
-        tensorSplit = "80,20";
-        strategy =
-          `MoE Leggero ${quantName || "MXFP4"}: Ibrido HTP0 (80%) + GPU (20%) con kernel MXFP4 nativi su NPU e Adreno`;
-      } else {
-        device = "HTP0,GPUOpenCL";
-        tensorSplit = "80,20";
-        strategy =
-          "MoE Leggero (LFM/A2B): Ibrido HTP0 (80%) + GPU (20%) per doppio canale di banda RAM (~46 t/s)";
-      }
-    } else if (isKQuant || isType36PlusOther) {
-      device = "HTP0,GPUOpenCL";
-      tensorSplit = "85,15";
+    if (archLower === "lfm2moe") {
+      // L'ibrido HTP0+GPUOpenCL va in access violation (0xC0000005) su lfm2moe;
+      // GPUOpenCL puro carica senza crash e batte HTP0 su prefill, decode e loadTimeMs.
+      device = "GPUOpenCL";
+      strategy =
+        "MoE lfm2moe (LFM2.5): 100% GPUOpenCL (nessun crash su GPU pura; 848 pp512 / 55.6 tg128, load ~2x piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)";
+    } else if ((isKQuant || isType36PlusOther) && sizeGb > 13.5) {
+      // K-Quants e Type_36+ non-MXFP4 > 13.5 GB possono superare il limite OpenCL 2 GiB su output.weight BF16/FP16
+      device = "HTP0";
       strategy = isType36PlusOther
-        ? `MoE Gigante ${quantName || `Type_${fileType}`}: Ibrido HTP0 (85%) + GPU (15%) per preservare SIMD NPU e limitare fallback OpenCL`
-        : "MoE Gigante K-Quants (Flint): Ibrido HTP0 (85%) + GPU (15%) per preservare SIMD NPU";
+        ? `MoE ${quantLabel} (>13.5GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB per output.weight BF16/FP16 e kernel sub-byte)`
+        : "MoE K-Quants (>13.5GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB su output.weight BF16/FP16)";
+    } else if (sizeGb <= 13.5) {
+      device = "GPUOpenCL";
+      strategy =
+        `MoE <=13.5GB (${quantLabel}): 100% GPUOpenCL (evita split ibridi 80/20, carico ~2x piu' rapido e nessuno spill CPU HTP0)`;
     } else {
-      device = "HTP0,GPUOpenCL";
-      tensorSplit = "50,50";
-      strategy = isMXFP4 || isIQ4NL
-        ? `MoE Gigante ${quantName || (isMXFP4 ? "MXFP4" : "IQ4_NL")}: Ibrido 50/50 con kernel nativi su NPU HTP0 e GPUOpenCL`
-        : "MoE Gigante Q4_0: Ibrido 50/50 per azzerare il fallback CPU e quintuplicare il prefill (152 t/s)";
+      device = "GPUOpenCL";
+      strategy =
+        `MoE ${quantLabel} (>13.5GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e split ibridi 50/50; load ~2x piu' rapido)`;
     }
   } else {
     // Modelli Densi (Full Self-Attention)
     if (sizeGb <= 6.0) {
       device = "HTP0";
       strategy = isSubByteCompact
-        ? `Dense Compatto ${quantName || `Type_${fileType}`} (<=6GB): 100% NPU HTP0`
-        : "Dense Compatto (<=6GB): 100% NPU HTP0 (prefill 750-3800 t/s, consumo 14-18W)";
+        ? `Dense Compatto ${quantLabel} (<=6GB): 100% NPU HTP0`
+        : "Dense Compatto (<=6GB): 100% NPU HTP0 (prefill >2.3x vs GPU, circa meta' potenza rail)";
     } else if (sizeGb <= 13.5) {
-      if (isType36PlusOther) {
-        device = "HTP0,GPUOpenCL";
-        tensorSplit = "85,15";
-        strategy =
-          `Dense Medio ${quantName || `Type_${fileType}`}: Ibrido HTP0 (85%) + GPU (15%) per bilanciare buffer sub-byte`;
-      } else {
-        device = "HTP0,GPUOpenCL";
-        tensorSplit = "75,25";
-        strategy = isMXFP4 || isIQ4NL
-          ? `Dense Medio ${quantName || (isMXFP4 ? "MXFP4" : "IQ4_NL")}: Ibrido HTP0 (75%) + GPU (25%) con kernel nativi`
-          : "Dense Medio (Qwen 14B): Ibrido HTP0 (75%) + GPU (25%) per sbloccare la saturazione DMA a contesti lunghi";
-      }
+      device = "HTP0";
+      strategy = isType36PlusOther
+        ? `Dense Medio ${quantLabel} (6-13.5GB): 100% NPU HTP0 (prefill >2.2x e meta' consumo rail rispetto a GPU/ibridi; ctx prudente 32k)`
+        : `Dense Medio ${quantLabel} (6-13.5GB): 100% NPU HTP0 (prefill >2.2x e ~50% potenza rail rispetto a GPU/ibridi)`;
     } else if (isKQuant || isType36PlusOther) {
       // K-Quants e Type_36+ non-MXFP4 mantengono output.weight in BF16/FP16 (>2 GiB OpenCL buffer limit)
       device = "HTP0";
       strategy = isType36PlusOther
-        ? `Dense Enorme ${quantName || `Type_${fileType}`} (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB)`
-        : "Dense Enorme K-Quants (>15GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB per output.weight BF16)";
+        ? `Dense Enorme ${quantLabel} (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB)`
+        : "Dense Enorme K-Quants (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB per output.weight BF16)";
     } else {
-      device = "HTP0,GPUOpenCL";
-      tensorSplit = "50,50";
-      strategy = isMXFP4 || isIQ4NL
-        ? `Dense Enorme ${quantName || (isMXFP4 ? "MXFP4" : "IQ4_NL")}: Ibrido 50/50 per prevenire overflow FastRPC`
-        : "Dense Enorme (>15GB): Ibrido 50/50 per prevenire overflow FastRPC e throttling termico";
+      device = "HTP0";
+      strategy =
+        `Dense Enorme ${quantLabel} (>13.5GB): 100% NPU HTP0 (+67.3% pp512 vs 50/50 a d=0; confermare a contesto lungo -d 16384; qualify mantiene 50,50 / GPUOpenCL come fallback FastRPC)`;
     }
   }
 

@@ -84,7 +84,21 @@ SDK o compilatore esterno e' richiesto dai launcher.
 
 Su Windows l'accesso NPU avviene tramite infrastruttura Qualcomm che comprende driver MCDM e servizi FastRPC: **il driver MCDM non è un sinonimo di driver FastRPC**. Il firmware e i driver dipendono dal dispositivo e dalla sua revisione.
 
-Per modelli grandi, la finestra di indirizzamento della singola sessione HTP (ordine di alcuni GiB) non coincide con la quantità totale di RAM né con un limite di peso modello. L'upstream descrive tecniche di mapping/unmapping dei buffer e/o split fra sessioni/device, che possono variare fra release. Le soglie 6/13,5/15 GiB del launcher rimangono decisioni sperimentali da validare. **Non inferire automaticamente che l'uso elevato di CPU sia un fallback causato da FastRPC.**
+Per modelli grandi, la finestra di indirizzamento della singola sessione HTP (ordine di alcuni GiB) non coincide con la quantità totale di RAM né con un limite di peso modello. L'upstream descrive tecniche di mapping/unmapping dei buffer e/o split fra sessioni/device, che possono variare fra release.
+
+### Soglie sperimentali (`6 / 13,5 GiB`), profili `HTP0` vs `GPUOpenCL` e contesto lungo
+
+Le evidenze empiriche su Snapdragon X2E-94-100 a contesto zero (`d=0`, `pp512` / `tg128`) hanno portato a ricalibrare le soglie sperimentali (`6 / 13,5 GiB`) rispetto alla precedente ipotesi `6 / 13,5 / 15 GiB`:
+
+- **Modelli densi (`<= 6 GiB`, `6–13,5 GiB`, `> 13,5 GiB`):** `HTP0` (100% NPU) domina nettamente in prefill (`2,28x–2,52x` vs `GPUOpenCL`; `+67,3%` vs `50/50` sul 27B) con circa metà potenza rail; in `tg128` gli split ibridi e `GPUOpenCL` offrono solo `+3,6%–+9,4%` sul 9B/27B a fronte di `+63%–+101%` di consumo rail e `loadTimeMs` peggiori. Per i densi `> 13,5 GB` non-KQuant, l'invariante a contesto lungo resta da confermare esplicitamente con `.\benchmark-hexagon.ps1 -Depth 16384`, mentre `hexagon_qualify` conserva `50,50` e `GPUOpenCL` come fallback automatici in caso di pressione FastRPC (i densi `> 13,5 GB` K-Quants/Type_36+ restano su `HTP0` per evitare overflow del buffer OpenCL a 2 GiB su `output.weight` BF16).
+- **Modelli MoE (`LFM2.5-24B-A2B`, `Qwen_Qwen3.6-35B-A3B`):** `GPUOpenCL` (100% GPU) domina sia su `pp512` sia su `tg128` (`LFM2.5`: `848,11 / 55,61 t/s` vs `781,93 / 42,67 t/s`; `Qwen3.6-35B`: `526,57 / 32,07 t/s` vs `342,70 / 24,07 t/s` su `HTP0` e `406,65 / 23,58 t/s` su `50/50`) con caricamento ~2x più rapido (`6–17 s` vs `13–36 s`). Per `lfm2moe` gli split ibridi `HTP0,GPUOpenCL` restano vietati (crash `0xC0000005`), mentre `GPUOpenCL` puro non presenta crash. Per MoE K-Quants / Type_36+ non-MXFP4 `> 13,5 GB` (es. `flint`), `HTP0` resta il default prudenziale di guardia contro il limite OpenCL 2 GiB su `output.weight` BF16/FP16.
+
+### Rilevamento dello spill per-tensore su CPU (`HTP*-HOST` vs `GPUOpenCL`)
+
+**Non inferire automaticamente dal solo uso elevato di CPU o dalla sola presenza di `modelBuffersMiB["CPU"]` che esista un fallback CPU.** La semantica di `modelBuffersMiB["CPU"]` nei log `llama-bench` / `llama-server` dipende dal backend attivo:
+
+- **Spill reale su CPU con `HTP*-HOST` attivo (`cpuFallback = true`, `cpuSpillMiB > 0`):** quando `modelBuffersMiB` contiene una chiave host Hexagon (`HTP0-HOST` o qualsiasi chiave `/^HTP\d+-HOST$/i`), la tabella `token_embd` è già allocata nel buffer host HTP. In tale situazione qualsiasi valore `modelBuffersMiB["CPU"] > 0` indica uno **spill reale di tensori su CPU** anche se `layersOffloaded === layersTotal` (`100%`). Ad esempio su `Qwen_Qwen3.6-35B-A3B-Q4_0` con `HTP0`, i log riportano `42/42` layer offloaded ma `HTP0-HOST: 272.81 MiB` e `CPU: 41.25 MiB` (che scala linearmente a `37.12 / 22.69 / 8.25 MiB` nei profili ibridi), causando ping-pong HTP↔CPU (`20.54 W` CPU in `tg128`). Entrambi i parser (`benchmark-hexagon.ps1` e `telemetry.ts`) impostano quindi `cpuFallback = true` e valorizzano `cpuSpillMiB`.
+- **Tabella embedding su `GPUOpenCL` puro (`cpuFallback = false`, `cpuSpillMiB` assente/`null`):** eseguendo `100% GPUOpenCL` *senza* alcuna chiave `HTP*-HOST`, `modelBuffersMiB["CPU"]` (es. `262–682 MiB`) ospita normalmente la sola tabella embedding `token_embd` e **non** costituisce uno spill né un fallback CPU quando tutti i layer sono offloaded su `GPUOpenCL`.
 
 ## Verifiche locali non distruttive
 
@@ -129,7 +143,7 @@ La verifica con `signtool` conferma la firma del catalogo nelle condizioni dell'
 | Fallimento caricamento `.so` | Percorso `ADSP_LIBRARY_PATH`, versione HTP, catalogo/firma, log FastRPC | “Il problema è sicuramente la firma WHQL” |
 | Errore inizializzazione `ggml` | Coerenza binari, simboli esportati, toolchain/ABI e versione | “Gli hash di commit combaciano quindi è compatibile” |
 | OOM / errore allocazione | Log sessione HTP, mapping, KV cache, contesto, split e RAM | “FastRPC ha un limite globale di 15 GB” |
-| CPU alta / prefill lento | Profilo operatori, log offload, contesa DDR, batch, temperatura, driver | “C'è necessariamente fallback CPU” |
+| CPU alta / prefill lento | Profilo operatori, `layersOffloaded`, `modelBuffersMiB` (`HTP*-HOST` + `CPU` -> `cpuSpillMiB`), contesa DDR, batch, temperatura, driver | “C'è necessariamente fallback CPU” (oppure “`42/42` layer significa zero spill CPU”) |
 | `--list-devices` riuscito | Eseguire e loggare un test di inferenza | “NPU e GPU sono state validate” |
 
 ## Fonti

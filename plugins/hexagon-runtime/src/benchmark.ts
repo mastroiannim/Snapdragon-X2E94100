@@ -135,6 +135,15 @@ export function resetBenchmarkActiveForTests(): void {
   benchmarkInProgress = false;
 }
 
+function normalizeOffloadTelemetry(raw: RealOffloadTelemetry): RealOffloadTelemetry {
+  if ((raw as { cpuSpillMiB?: number | null }).cpuSpillMiB !== null) {
+    return raw;
+  }
+  const normalized = { ...raw };
+  delete normalized.cpuSpillMiB;
+  return normalized;
+}
+
 /** Lancia benchmark-hexagon.ps1 e legge i token/s dal report generato. */
 export async function runBenchmark(options: BenchmarkOptions): Promise<BenchReport> {
   if (benchmarkInProgress) {
@@ -213,8 +222,9 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
             );
             if (!match) continue;
             if (match.offload) {
-              row.offload = match.offload;
-              if (!reportOffload) reportOffload = match.offload;
+              const normalizedOffload = normalizeOffloadTelemetry(match.offload);
+              row.offload = normalizedOffload;
+              if (!reportOffload) reportOffload = normalizedOffload;
             }
             if (match.warmUpMs !== undefined) {
               row.warmUpMs = match.warmUpMs;
@@ -231,7 +241,9 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
           }
           if (!reportOffload) {
             const firstWithOffload = parsedSidecar.results.find((r) => Boolean(r.offload));
-            if (firstWithOffload?.offload) reportOffload = firstWithOffload.offload;
+            if (firstWithOffload?.offload) {
+              reportOffload = normalizeOffloadTelemetry(firstWithOffload.offload);
+            }
           }
           if (reportWarmUpMs === undefined || reportWarmUpMs === null) {
             const firstWarm = parsedSidecar.results.find((r) => typeof r.warmUpMs === "number");

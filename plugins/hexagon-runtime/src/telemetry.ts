@@ -17,6 +17,7 @@ export interface RealOffloadTelemetry {
   computeBuffersMiB: Record<string, number>;
   acceleratorPercent?: number;
   cpuFallback?: boolean;
+  cpuSpillMiB?: number;
   htpArch?: string;
   dma64?: boolean;
   source?: string;
@@ -141,12 +142,20 @@ function finalizeBlock(
       ? Math.round((layersOffloaded / layersTotal) * 1000) / 10
       : undefined;
 
+  const hasHtpHostBuffer = Object.keys(acc.modelBuffersMiB).some((key) =>
+    /^HTP\d+-HOST$/i.test(key),
+  );
+  // Con HTP*-HOST attivo token_embd e' gia' nel buffer host HTP: ogni MiB residuo in CPU e' spill reale di tensori.
+  const hasCpuTensorSpill = hasHtpHostBuffer && cpuModelMiB > 0;
+  const cpuSpillMiB = hasCpuTensorSpill ? Math.round(cpuModelMiB * 100) / 100 : undefined;
+
   const cpuFallback =
     assignedCpu > 0 ||
     (layersOffloaded !== undefined &&
       layersTotal !== undefined &&
       layersTotal > 0 &&
       layersOffloaded < layersTotal) ||
+    hasCpuTensorSpill ||
     (totalModelMiB > 0 && cpuModelMiB > 0 && accelModelMiB === 0) ||
     (acc.computeBuffersMiB["CPU"] !== undefined &&
       Object.keys(acc.computeBuffersMiB).length === 1);
@@ -169,6 +178,7 @@ function finalizeBlock(
         computeBuffersMiB: acc.computeBuffersMiB,
         ...(acceleratorPercent !== undefined ? { acceleratorPercent } : {}),
         ...(hasOffloadData ? { cpuFallback } : {}),
+        ...(cpuSpillMiB !== undefined ? { cpuSpillMiB } : {}),
         ...(acc.htpArch ? { htpArch: acc.htpArch } : {}),
         ...(acc.dma64 !== undefined ? { dma64: acc.dma64 } : {}),
         ...(source ? { source } : {}),

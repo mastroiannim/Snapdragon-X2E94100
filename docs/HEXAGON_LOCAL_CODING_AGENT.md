@@ -55,7 +55,7 @@ In alternativa puoi avviare direttamente con il launcher PowerShell o con doppio
 ### Cosa fa automaticamente il plugin all'avvio della sessione
 
 1. **Allineamento runtime (`sync`):** controlla il commit tra `geniex.exe` e `%USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64`; se mancante o disallineato esegue l'aggiornamento atomico con backup e rollback automatico (`sync-geniex.ps1`).
-2. **Catalogo modelli (`hexagon-models.ini`):** scansiona `%USERPROFILE%\.cache\geniex\models` (associando eventuali `mmproj*.gguf` multimodali) e assegna a ciascun modello il backend (`HTP0`, `GPUOpenCL` o split ibrido) e il contesto supportato.
+2. **Catalogo modelli (`hexagon-models.ini`):** scansiona `%USERPROFILE%\.cache\geniex\models` (associando eventuali `mmproj*.gguf` multimodali) e assegna a ciascun modello il backend ottimale (`HTP0` per modelli densi, `GPUOpenCL` per MoE e `IQ-Quants`, o il vincitore empirico registrato da `hexagon_qualify`) e il contesto supportato.
 3. **Avvio router (`127.0.0.1:18803`):** se la porta è libera, avvia `llama-server.exe` con `ADSP_LIBRARY_PATH` impostato sulla directory runtime e attende `/health` (fino a 30 secondi per il warm-up del grafo HTP). Se sulla porta risponde già un altro `llama-server`, lo riusa senza interferire; se risponde un processo estraneo, annulla l'avvio.
 4. **Continuità e tool calling:** sui backend con server gestito localmente (`geniex-graft` e `llamacpp-native`), un watchdog controlla `/health` ogni 15 secondi per il recupero automatico (disattivato su `geniex-native`, il cui endpoint è gestito esternamente); inoltre sui modelli locali viene impostato di default `reasoning_effort: "none"` per rendere affidabili le chiamate ai tool.
 
@@ -115,7 +115,7 @@ Durante una sessione, l'agente dispone di 7 tool dedicati per gestire e diagnost
 | :--- | :--- |
 | `hexagon_status` | Stato del router (`127.0.0.1:18803`), latenza `/health`, modelli caricati, telemetria offload/warm-up dai log e allineamento binario GenieX. |
 | `hexagon_models` | Elenca tutti i `.gguf` trovati in cache con stato (`certified`, `untested`, `incompatible`), dimensione e profilo hardware calcolato. |
-| `hexagon_qualify` | Esegue il Qualification Gate (`llama-bench`) su un singolo modello per promuoverlo a `certified` o isolarlo come `incompatible` in `%LOCALAPPDATA%\Hexagon\models-registry.json`. Con `autoTune: true` confronta in sequenza fino a 3 profili candidati sicuri secondo `objective` (`balanced`, `decode` o `prefill`). |
+| `hexagon_qualify` | Esegue il Qualification Gate (`llama-bench`) su un singolo modello per promuoverlo a `certified` o isolarlo come `incompatible` in `%LOCALAPPDATA%\Hexagon\models-registry.json`. Con `autoTune: true` confronta in sequenza i profili candidati sicuri (`[HTP0, GPUOpenCL]` per densi `<= 13.5 GB`, `[HTP0, GPUOpenCL, 50/50]` per densi `> 13.5 GB` non-KQuant, `[GPUOpenCL, HTP0]` per MoE senza split ibridi) secondo `objective` (`balanced`, `decode` o `prefill`), propagando `cpuFallback` / `cpuSpillMiB` e penalizzando automaticamente i profili con spill per-tensore su CPU rispetto a candidati con offload pieno (`cpuFallback: false`). |
 | `hexagon_bench` | Esegue un benchmark empirico (`model`, `device`, `tensorSplit` opzionali) riportando velocità (`t/s`), offload e consumi PMIC quando disponibili. |
 | `hexagon_sync` | Riallinea manualmente `llama.cpp` ai binari GenieX e aggiorna catalogo INI e router. |
 | `hexagon_restart` | Arresta e riavvia in modo controllato il router `llama-server.exe` ricaricando `hexagon-models.ini`. |
@@ -137,7 +137,7 @@ Se non usi Kilo Code e vuoi solo esporre i modelli GGUF locali a qualsiasi clien
   .\launch-hexagon.ps1                                 # oppure doppio clic su llama-server.bat
   .\launch-hexagon.ps1 -Model "Ornith-1.5-9B-Q4_0.gguf"
   ```
-  Analizza i metadati GGUF (architettura, quantizzazione, layer, MoE, Sliding Window Attention), calcola automaticamente device (`HTP0`, `GPUOpenCL` o ibrido `-ts`), `ctx-size` e parametri batch, allinea il runtime con `sync-geniex.ps1 -Apply` (se non passi `-CheckRuntime`) e avvia `llama-server.exe`.
+  Analizza i metadati GGUF (architettura, quantizzazione, layer, MoE, Sliding Window Attention), calcola automaticamente device (`HTP0` per i densi, `GPUOpenCL` per MoE / `IQ-Quants`, con fallback `-ts` da qualificazione se necessario), `ctx-size` e parametri batch, allinea il runtime con `sync-geniex.ps1 -Apply` (se non passi `-CheckRuntime`) e avvia `llama-server.exe`.
 
 - **Modalità `Router` (tutti i modelli disponibili on-demand):**
   ```powershell
@@ -164,9 +164,10 @@ Se non usi Kilo Code e vuoi solo esporre i modelli GGUF locali a qualsiasi clien
 - **Benchmark prestazioni e consumi PMIC (`benchmark-hexagon.ps1`):**
   ```powershell
   .\benchmark-hexagon.ps1
-  .\benchmark-hexagon.ps1 -Models "Ornith-1.5-9B-Q4_0.gguf" -Device "HTP0,GPUOpenCL" -TensorSplit "75,25"
+  .\benchmark-hexagon.ps1 -Models "Qwen3.5-0.8B-WSP-Q4_0.gguf" -Device "HTP0"
+  .\benchmark-hexagon.ps1 -Models "Qwen3.8-27B-Q4_0.gguf" -Depth 16384
   ```
-  Esegue prove `pp512` e `tg128` e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json`.
+  Esegue prove `pp512` e `tg128` (a profondità `-Depth <N>`, default `0`; es. `-Depth 16384` per verificare la tenuta KV/FastRPC a contesto lungo sui densi `> 13.5 GB`) e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json` (includendo `cpuFallback` e `cpuSpillMiB` in caso di spill su CPU con `HTP*-HOST` attivo). La suite predefinita include `Qwen3.5-0.8B-WSP-Q4_0.gguf`, `Spark-X2.5-4B-Q4_K_M.gguf`, `Ornith-1.5-9B-Q4_0.gguf`, `LFM2.5-24B-A2B-QAD-Q4_0.gguf`, `Qwen3.8-27B-Q4_0.gguf` e `Qwen_Qwen3.6-35B-A3B-Q4_0.gguf`.
 
 ---
 
@@ -293,7 +294,7 @@ node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable
 | `.\launch-kilo.ps1 [-CheckOnly] [-GenerateConfigOnly] [-NoAutoStart] [-Pure]` | Avvio integrato router + Kilo Code (o sola verifica / rigenerazione `kilo.json`). |
 | `.\launch-hexagon.ps1 [-Mode Direct \| Router] [-ListOnly] [-DryRun] [-CheckRuntime] [-Model <file>]` | Avvio diretto o router standalone di `llama-server.exe` senza Kilo (`llama-server.bat` / `llama-server-all.bat`). |
 | `.\sync-geniex.ps1 [-Apply] [-UpdateGenieX] [-CheckOnly]` | Controllo e riallineamento manuale tra GenieX CLI e `llama.cpp`. |
-| `.\benchmark-hexagon.ps1 [-Models <lista>] [-Device <dev>] [-TensorSplit <pesi>]` | Benchmark `llama-bench.exe` con telemetria offload e consumi PMIC. |
+| `.\benchmark-hexagon.ps1 [-Models <lista>] [-Device <dev>] [-TensorSplit <pesi>] [-Depth <N>]` | Benchmark `llama-bench.exe` con telemetria offload (`cpuFallback`/`cpuSpillMiB`), contesto `-Depth` e consumi PMIC. |
 
 ---
 

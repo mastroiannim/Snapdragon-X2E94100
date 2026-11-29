@@ -59,7 +59,7 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfg.contextSize).toBe(32768);
   });
 
-  it("Dense Medio (6-13.5GB): Ibrido 75/25 per sollievo DMA", () => {
+  it("Dense Medio (6-13.5GB): promosso a 100% NPU HTP0", () => {
     const meta: GgufMetadata = {
       architecture: "qwen2",
       model_name: "Qwen 14B",
@@ -78,12 +78,12 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
       is_moe: false,
     };
     const cfg = calculateOptimalConfig(meta);
-    expect(cfg.device).toBe("HTP0,GPUOpenCL");
-    expect(cfg.tensorSplit).toBe("75,25");
+    expect(cfg.device).toBe("HTP0");
+    expect(cfg.tensorSplit).toBeUndefined();
     expect(cfg.contextSize).toBe(65536); // limitato per DMA FastRPC < 1GB
   });
 
-  it("Dense Enorme non-KQuant (>13.5GB): Ibrido 50/50 allineato a Get-HexagonOptimalConfig", () => {
+  it("Dense Enorme non-KQuant (>13.5GB): 100% NPU HTP0 a d=0 con nota -d 16384 e fallback qualify", () => {
     const meta: GgufMetadata = {
       architecture: "qwen35",
       model_name: "Qwen 27B",
@@ -102,9 +102,11 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
       is_moe: false,
     };
     const cfg = calculateOptimalConfig(meta);
-    expect(cfg.device).toBe("HTP0,GPUOpenCL");
-    expect(cfg.tensorSplit).toBe("50,50");
+    expect(cfg.device).toBe("HTP0");
+    expect(cfg.tensorSplit).toBeUndefined();
     expect(cfg.contextSize).toBe(65536);
+    expect(cfg.strategy).toContain("-d 16384");
+    expect(cfg.strategy).toContain("50,50");
   });
 
   it("Dense Enorme K-Quants (>13.5GB): 100% NPU HTP0 per evitare overflow OpenCL 2GB", () => {
@@ -132,7 +134,7 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfg.strategy).toContain("OpenCL 2GB");
   });
 
-  it("LFM2.5 MoE: forzato 100% HTP0 per evitare crash GPU", () => {
+  it("LFM2.5 MoE (lfm2moe): default prestazionale 100% GPUOpenCL e mai ibrido", () => {
     const meta: GgufMetadata = {
       architecture: "lfm2moe",
       model_name: "LFM2.5 24B",
@@ -151,11 +153,12 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
       is_moe: true,
     };
     const cfg = calculateOptimalConfig(meta);
-    expect(cfg.device).toBe("HTP0");
+    expect(cfg.device).toBe("GPUOpenCL");
+    expect(cfg.tensorSplit).toBeUndefined();
     expect(cfg.strategy).toContain("0xC0000005");
   });
 
-  it("MoE Leggero (<=13.5GB): split 80/20 e clamp context_length", () => {
+  it("MoE Leggero (<=13.5GB): 100% GPUOpenCL e clamp context_length", () => {
     const meta: GgufMetadata = {
       architecture: "qwen2moe",
       model_name: "Qwen MoE 14B",
@@ -174,36 +177,36 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
       is_moe: true,
     };
     const cfg = calculateOptimalConfig(meta);
-    expect(cfg.device).toBe("HTP0,GPUOpenCL");
-    expect(cfg.tensorSplit).toBe("80,20");
+    expect(cfg.device).toBe("GPUOpenCL");
+    expect(cfg.tensorSplit).toBeUndefined();
     expect(cfg.contextSize).toBe(32768);
   });
 
-  it("MoE Gigante non-KQuant (>13.5GB): split 50/50 e clamp context_length", () => {
+  it("MoE Gigante Q4_0 (>13.5GB, es. Qwen3.6-35B-A3B): 100% GPUOpenCL e clamp context_length", () => {
     const meta: GgufMetadata = {
-      architecture: "deepseek",
-      model_name: "DeepSeek MoE",
+      architecture: "qwen3moe",
+      model_name: "Qwen3.6 35B A3B",
       context_length: 32768,
       embedding_length: 4096,
-      block_count: 60,
+      block_count: 42,
       head_count: 32,
       head_count_kv: 8,
-      expert_count: 64,
-      expert_used_count: 6,
+      expert_count: 128,
+      expert_used_count: 8,
       sliding_window: 0,
       file_type: 2,
-      file_size_bytes: 20_000_000_000,
-      size_gb: 19.0,
+      file_size_bytes: 20_800_000_000,
+      size_gb: 19.4,
       quant_name: "Q4_0",
       is_moe: true,
     };
     const cfg = calculateOptimalConfig(meta);
-    expect(cfg.device).toBe("HTP0,GPUOpenCL");
-    expect(cfg.tensorSplit).toBe("50,50");
+    expect(cfg.device).toBe("GPUOpenCL");
+    expect(cfg.tensorSplit).toBeUndefined();
     expect(cfg.contextSize).toBe(32768);
   });
 
-  it("MoE con Sliding Window (Flint): contesto esteso 131k e clamp se context_length minore", () => {
+  it("MoE K-Quants >13.5GB con Sliding Window (Flint): guardia OpenCL 2GB su HTP0 e contesto 131k", () => {
     const meta: GgufMetadata = {
       architecture: "flint",
       model_name: "Flint Preview",
@@ -222,9 +225,10 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
       is_moe: true,
     };
     const cfg = calculateOptimalConfig(meta);
-    expect(cfg.device).toBe("HTP0,GPUOpenCL");
-    expect(cfg.tensorSplit).toBe("85,15");
+    expect(cfg.device).toBe("HTP0");
+    expect(cfg.tensorSplit).toBeUndefined();
     expect(cfg.contextSize).toBe(131072);
+    expect(cfg.strategy).toContain("OpenCL 2GB");
 
     const clampedSwa = calculateOptimalConfig({ ...meta, context_length: 65536 });
     expect(clampedSwa.contextSize).toBe(65536);
@@ -779,7 +783,8 @@ ctx-size = 32768
     expect(res.addedModels).toEqual(["hybrid-moe"]);
     const iniWritten = writeCalls.find((c) => c.path === "/virtual/ini/hexagon-models.ini")?.content;
     expect(iniWritten).toContain("version = 1");
-    expect(iniWritten).toContain("tensor-split = 80,20");
+    expect(iniWritten).toContain("device = GPUOpenCL");
+    expect(iniWritten).not.toContain("tensor-split =");
     expect(writeCalls.some((c) => c.path.includes("appdata") && c.path.endsWith("hexagon-models.ini"))).toBe(true);
     expect(writeCalls.some((c) => c.path.includes("ws") && c.path.endsWith("hexagon-models.ini"))).toBe(true);
   });
@@ -972,8 +977,8 @@ ctx-size = 32768
       quant_name: "IQ4_NL",
       size_gb: 9.0,
     });
-    expect(iq4nl.device).toBe("HTP0,GPUOpenCL");
-    expect(iq4nl.tensorSplit).toBe("75,25");
+    expect(iq4nl.device).toBe("HTP0");
+    expect(iq4nl.tensorSplit).toBeUndefined();
     expect(iq4nl.contextSize).toBe(65_536);
 
     const mxfp4MoE = calculateOptimalConfig({
@@ -985,8 +990,8 @@ ctx-size = 32768
       expert_used_count: 4,
       size_gb: 11.5,
     });
-    expect(mxfp4MoE.device).toBe("HTP0,GPUOpenCL");
-    expect(mxfp4MoE.tensorSplit).toBe("80,20");
+    expect(mxfp4MoE.device).toBe("GPUOpenCL");
+    expect(mxfp4MoE.tensorSplit).toBeUndefined();
     expect(mxfp4MoE.strategy).toContain("MXFP4");
 
     const tq1DenseMed = calculateOptimalConfig({
@@ -995,8 +1000,8 @@ ctx-size = 32768
       quant_name: "TQ1_0",
       size_gb: 8.5,
     });
-    expect(tq1DenseMed.device).toBe("HTP0,GPUOpenCL");
-    expect(tq1DenseMed.tensorSplit).toBe("85,15");
+    expect(tq1DenseMed.device).toBe("HTP0");
+    expect(tq1DenseMed.tensorSplit).toBeUndefined();
     expect(tq1DenseMed.contextSize).toBe(32_768);
 
     const tq2DenseGiant = calculateOptimalConfig({
@@ -1017,8 +1022,8 @@ ctx-size = 32768
       expert_used_count: 8,
       size_gb: 18.0,
     });
-    expect(type39MoEGiant.device).toBe("HTP0,GPUOpenCL");
-    expect(type39MoEGiant.tensorSplit).toBe("85,15");
+    expect(type39MoEGiant.device).toBe("HTP0");
+    expect(type39MoEGiant.tensorSplit).toBeUndefined();
     expect(type39MoEGiant.contextSize).toBe(32_768);
   });
 
@@ -1340,19 +1345,16 @@ ctx-size = 32768
     let lastReport = "";
     const exec = vi.fn(async (_cmd: string, args: string[]) => {
       const dev = args[args.indexOf("-Device") + 1] ?? "";
-      const tsIdx = args.indexOf("-TensorSplit");
-      const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
       if (dev === "HTP0") {
         lastReport =
           "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
           "| `dense-med.gguf` | **HTP0 (100% NPU)** | `pp512` | **950** |\n" +
           "| `dense-med.gguf` | **HTP0 (100% NPU)** | `tg128` | **52** |\n";
       } else {
-        const label = `${dev.replace(",", "/")} (${ts?.replace(",", "/")})`;
         lastReport =
           "| Modello | Profilo | Test | Velocita' (t/s) |\n| :--- | :--- | :---: | ---: |\n" +
-          `| \`dense-med.gguf\` | **${label}** | \`pp512\` | **420** |\n` +
-          `| \`dense-med.gguf\` | **${label}** | \`tg128\` | **30** |\n`;
+          "| `dense-med.gguf` | **GPUOpenCL (100% GPU)** | `pp512` | **420** |\n" +
+          "| `dense-med.gguf` | **GPUOpenCL (100% GPU)** | `tg128` | **30** |\n";
       }
       return okExec("");
     });
@@ -1371,8 +1373,8 @@ ctx-size = 32768
         parseGguf: async () => meta,
       },
     });
-    expect(initialScan[0].device).toBe("HTP0,GPUOpenCL");
-    expect(initialScan[0].tensorSplit).toBe("75,25");
+    expect(initialScan[0].device).toBe("HTP0");
+    expect(initialScan[0].tensorSplit).toBeUndefined();
 
     const qualified = await qualifyModel({
       model: initialScan[0],

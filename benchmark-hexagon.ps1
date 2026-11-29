@@ -1,8 +1,8 @@
-﻿param(
+param(
     [string]$BinPath = (Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64"),
     [string]$ModelsDir = (Join-Path $env:USERPROFILE ".cache\geniex\models"),
     [string[]]$Models = @(
-        "Qwen3.5-0.8B-Q4_0.gguf",
+        "Qwen3.5-0.8B-WSP-Q4_0.gguf",
         "Spark-X2.5-4B-Q4_K_M.gguf",
         "Ornith-1.5-9B-Q4_0.gguf",
         "LFM2.5-24B-A2B-QAD-Q4_0.gguf",
@@ -11,6 +11,7 @@
     ),
     [string]$Device = "",
     [string]$TensorSplit = "",
+    [int]$Depth = 0,
     [int]$Repetitions = 5,
     [int]$Threads = 12,
     [string]$ReportPath = (Join-Path $PSScriptRoot "BENCHMARK_AUTO.md"),
@@ -19,6 +20,9 @@
 )
 
 $ErrorActionPreference = "Stop"
+if ($Depth -lt 0) {
+    throw "Valore -Depth non valido: '$Depth' (atteso intero >= 0)."
+}
 $env:ADSP_LIBRARY_PATH = $BinPath
 $benchExe = Join-Path $BinPath "llama-bench.exe"
 
@@ -194,7 +198,28 @@ function Parse-LlamaBenchStderr([string]$StderrText, [double]$BenchWallMs, $Eval
     } else { $null }
 
     $cpuCountVal = if ($layersByDevice.Contains("CPU")) { [int]$layersByDevice["CPU"] } else { 0 }
-    $cpuFallback = ($cpuCountVal -gt 0) -or ($null -ne $layersTotal -and $layersTotal -gt 0 -and $null -ne $layersOffloaded -and $layersOffloaded -lt $layersTotal)
+    $hasHtpHostBuffer = $false
+    foreach ($bufKey in $modelBuffers.Keys) {
+        if ($bufKey -imatch '^HTP\d+-HOST$') {
+            $hasHtpHostBuffer = $true
+            break
+        }
+    }
+    $cpuModelMiB = if ($modelBuffers.Contains("CPU")) { [double]$modelBuffers["CPU"] } else { 0.0 }
+    $hasCpuTensorSpill = $hasHtpHostBuffer -and ($cpuModelMiB -gt 0.0)
+    $cpuSpillMiB = if ($hasCpuTensorSpill) { [math]::Round($cpuModelMiB, 2) } else { $null }
+
+    $totalModelMiB = 0.0
+    foreach ($val in $modelBuffers.Values) { $totalModelMiB += [double]$val }
+    $accelModelMiB = [math]::Max(0.0, $totalModelMiB - $cpuModelMiB)
+    $cpuOnlyModelBuffer = ($totalModelMiB -gt 0.0) -and ($cpuModelMiB -gt 0.0) -and ($accelModelMiB -eq 0.0)
+    $cpuOnlyComputeBuffer = $computeBuffers.Contains("CPU") -and ($computeBuffers.Count -eq 1)
+
+    $cpuFallback = ($cpuCountVal -gt 0) -or
+        ($null -ne $layersTotal -and $layersTotal -gt 0 -and $null -ne $layersOffloaded -and $layersOffloaded -lt $layersTotal) -or
+        $hasCpuTensorSpill -or
+        $cpuOnlyModelBuffer -or
+        $cpuOnlyComputeBuffer
 
     $warmUpMs = if ($null -ne $loadTimeMs) {
         $loadTimeMs
@@ -215,6 +240,7 @@ function Parse-LlamaBenchStderr([string]$StderrText, [double]$BenchWallMs, $Eval
             kvBuffersMiB      = $kvBuffers
             computeBuffersMiB = $computeBuffers
             cpuFallback       = $cpuFallback
+            cpuSpillMiB       = $cpuSpillMiB
             htpArch           = $htpArch
             dma64             = $dma64
             source            = $SourceName
@@ -273,6 +299,10 @@ function Invoke-BenchWithPower {
         [int]$GenTokens,
         [int]$Depth = 0
     )
+
+    if ($Depth -lt 0) {
+        throw "Valore -Depth non valido: '$Depth' (atteso intero >= 0)."
+    }
 
     $fullModelPath = Resolve-ModelPath -ModelRef $ModelFile
     if (-not $fullModelPath) {
@@ -474,15 +504,22 @@ Write-Host "====================================================================
 
 $allResults = @()
 
+$depthTag = if ($Depth -gt 0) { "@d$Depth" } else { "" }
+
 foreach ($m in $Models) {
     Write-Host "`n>>> Modello: $m" -ForegroundColor Green
+    $resolvedModelPath = Resolve-ModelPath -ModelRef $m
+    if (-not $resolvedModelPath) {
+        Write-Host "[!] Modello non trovato o non valido in ${ModelsDir}: $m (salto tutti i profili)" -ForegroundColor Yellow
+        continue
+    }
     foreach ($p in $profiles) {
-        Write-Host "  -> [$($p.Name)] Prompt Processing (pp512)..." -ForegroundColor Gray
-        $rPP = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 512 -GenTokens 0
+        Write-Host "  -> [$($p.Name)] Prompt Processing (pp512$depthTag)..." -ForegroundColor Gray
+        $rPP = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 512 -GenTokens 0 -Depth $Depth
         if ($rPP) { $allResults += $rPP }
 
-        Write-Host "  -> [$($p.Name)] Token Generation (tg128)..." -ForegroundColor Gray
-        $rTG = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 0 -GenTokens 128
+        Write-Host "  -> [$($p.Name)] Token Generation (tg128$depthTag)..." -ForegroundColor Gray
+        $rTG = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 0 -GenTokens 128 -Depth $Depth
         if ($rTG) { $allResults += $rTG }
     }
 }

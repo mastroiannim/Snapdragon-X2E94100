@@ -14,7 +14,7 @@ function Assert-Rejected([scriptblock]$Action, [string]$Message) {
     Assert-True $rejected $Message
 }
 
-function New-Result([string]$DevArgs, [int]$Prompt = 512, [int]$Gen = 0) {
+function New-Result([string]$DevArgs, [int]$Prompt = 512, [int]$Gen = 0, [int]$Depth = 0) {
     $device = [regex]::Match($DevArgs, '(?:^|\s)-dev\s+(\S+)').Groups[1].Value
     $splitMatch = [regex]::Match($DevArgs, '(?:^|\s)-ts\s+(\S+)')
     $split = ''
@@ -26,7 +26,7 @@ function New-Result([string]$DevArgs, [int]$Prompt = 512, [int]$Gen = 0) {
     }
     return [pscustomobject]@{
         devices = $device; tensor_split = $split; split_mode = 'layer'
-        n_prompt = $Prompt; n_gen = $Gen; n_depth = 0
+        n_prompt = $Prompt; n_gen = $Gen; n_depth = $Depth
         avg_ts = 123.45; stddev_ts = 2.0
     }
 }
@@ -98,7 +98,9 @@ try {
         $script:benchCalls += $ArgumentList
         $p = [int][regex]::Match($ArgumentList, '(?:^|\s)-p\s+(\d+)').Groups[1].Value
         $g = [int][regex]::Match($ArgumentList, '(?:^|\s)-n\s+(\d+)').Groups[1].Value
-        $result = New-Result $ArgumentList $p $g
+        $dMatch = [regex]::Match($ArgumentList, '(?:^|\s)-d\s+(\d+)')
+        $d = if ($dMatch.Success) { [int]$dMatch.Groups[1].Value } else { 0 }
+        $result = New-Result $ArgumentList $p $g $d
         $rows = @($result)
         if ($script:multipleResults) { $rows = @($result, $result, $result, $result) }
         ConvertTo-Json -InputObject $rows | Set-Content -LiteralPath $RedirectStandardOutput
@@ -166,8 +168,79 @@ try {
     Assert-Rejected { . $source -BinPath $testRoot -ModelsDir $testRoot -Models @() -TensorSplit '80,20' -SkipReportWrite } 'TensorSplit without Device was accepted'
     Assert-Rejected { . $source -BinPath $testRoot -ModelsDir $testRoot -Models @() -Device 'HTP0' -TensorSplit '80,20' -SkipReportWrite } 'Mismatched TensorSplit weight count was accepted'
     Assert-Rejected { . $source -BinPath $testRoot -ModelsDir $testRoot -Models @() -Device 'HTP0;rm -rf' -SkipReportWrite } 'Invalid Device characters were accepted'
+    Assert-Rejected { . $source -BinPath $testRoot -ModelsDir $testRoot -Models @() -Depth -1 -SkipReportWrite } 'Negative Depth was accepted'
 
-    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles, scoped Device/TensorSplit, pp/tg, invalid JSON, report and rejection path)'
+    # Verifica default $Models (Qwen3.5-0.8B-WSP-Q4_0.gguf) e pre-check singolo su modelli assenti
+    $script:hostMessages = @()
+    function Write-Host {
+        param([object]$Object, [ConsoleColor]$ForegroundColor, [switch]$NoNewline)
+        $script:hostMessages += [string]$Object
+    }
+    try {
+        $script:benchCalls = @()
+        . $source -BinPath $testRoot -ModelsDir $testRoot -SkipReportWrite
+        Assert-True ($Models -contains 'Qwen3.5-0.8B-WSP-Q4_0.gguf') 'Default $Models missing Qwen3.5-0.8B-WSP-Q4_0.gguf'
+        Assert-True (-not ($Models -contains 'Qwen3.5-0.8B-Q4_0.gguf')) 'Default $Models still references legacy Qwen3.5-0.8B-Q4_0.gguf'
+        Assert-True ($script:benchCalls.Count -eq 0) 'Missing default models should not invoke llama-bench'
+        $skipWarnings = @($script:hostMessages | Where-Object { $_ -like '*salto tutti i profili*' })
+        Assert-True ($skipWarnings.Count -eq $Models.Count) "Expected 1 pre-check warning per missing model ($($Models.Count)), got $($skipWarnings.Count)"
+
+        $script:hostMessages = @()
+        $script:benchCalls = @()
+        $mixedReport = Join-Path $testRoot 'mixed.md'
+        . $source -BinPath $testRoot -ModelsDir $testRoot -Models @('missing-model.gguf', 'fixture.gguf') -Device 'HTP0' -Repetitions 1 -ReportPath $mixedReport -LogDir $logDir
+        $missingMsgs = @($script:hostMessages | Where-Object { $_ -like '*missing-model.gguf*' -and $_ -like '*salto*' })
+        Assert-True ($missingMsgs.Count -eq 1 -and $missingMsgs[0] -like '*salto tutti i profili*') 'Missing model warning repeated or malformed'
+        Assert-True ($script:benchCalls.Count -eq 2) 'Valid model after missing model did not execute expected 2 bench calls'
+    } finally {
+        Remove-Item -Path Function:\Write-Host -ErrorAction SilentlyContinue
+    }
+
+    # Verifica propagazione parametro -Depth (es. -Depth 16384 per verifica contesto lungo)
+    $script:benchCalls = @()
+    $depthReport = Join-Path $testRoot 'depth-16384.md'
+    . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'fixture.gguf' -Device 'HTP0' -Depth 16384 -Repetitions 1 -ReportPath $depthReport -LogDir $logDir
+    Assert-True ($script:benchCalls.Count -eq 2) 'Expected 2 bench calls for -Depth 16384'
+    Assert-True ($script:benchCalls[0] -match '(?:^|\s)-d\s+16384(?:\s|$)' -and $script:benchCalls[1] -match '(?:^|\s)-d\s+16384(?:\s|$)') '-Depth 16384 not forwarded as -d 16384 to llama-bench'
+    $depthText = Get-Content -LiteralPath $depthReport -Raw
+    Assert-True ($depthText.Contains('`pp512@d16384`') -and $depthText.Contains('`tg128@d16384`')) 'Report missing @d16384 test suffix'
+    $depthTelemetry = Get-Content -LiteralPath "$depthReport.telemetry.json" -Raw | ConvertFrom-Json
+    Assert-True ($depthTelemetry.results[0].test -eq 'pp512@d16384' -and $depthTelemetry.results[1].test -eq 'tg128@d16384') 'Sidecar telemetry missing @d16384 test label'
+
+    # Verifica Parse-LlamaBenchStderr su due fixture reali (HTP0 spill vs GPUOpenCL embedding)
+    $htpSpillLog = @(
+        'ggml-hex: Hexagon Arch version v81, DMA64 enabled',
+        'load_tensors: offloaded 42/42 layers to GPU',
+        'load_tensors:        CPU model buffer size =    41.25 MiB',
+        'load_tensors:       HTP0 model buffer size = 18720.11 MiB',
+        'load_tensors:  HTP0-HOST model buffer size =   272.81 MiB',
+        'llama_kv_cache:     HTP0 KV buffer size =     5.00 MiB',
+        'sched_reserve:      HTP0 compute buffer size =   124.25 MiB',
+        'sched_reserve: HTP0-HOST compute buffer size =     3.07 MiB',
+        'llama_perf_context_print: load time = 30205.49 ms'
+    ) -join "`r`n"
+    $parsedSpill = Parse-LlamaBenchStderr -StderrText $htpSpillLog -BenchWallMs 69714.01 -EvalTotalMs 30000 -SourceName 'htp_spill.txt'
+    Assert-True ($parsedSpill.Offload.offloadPercent -eq 100) 'Expected 100% layer offload on HTP0 spill fixture'
+    Assert-True ($parsedSpill.Offload.cpuFallback -eq $true) 'HTP0 + HTP0-HOST + CPU 41.25 MiB must flag cpuFallback = $true'
+    Assert-True ($parsedSpill.Offload.cpuSpillMiB -eq 41.25) "Expected cpuSpillMiB = 41.25, got $($parsedSpill.Offload.cpuSpillMiB)"
+
+    $gpuEmbdLog = @(
+        'ggml-hex: Hexagon Arch version v81, DMA64 enabled',
+        'load_tensors: layer 0 assigned to device GPUOpenCL',
+        'load_tensors: offloaded 42/42 layers to GPU',
+        'load_tensors:        CPU model buffer size =   272.81 MiB',
+        'load_tensors:  GPUOpenCL model buffer size = 18731.52 MiB',
+        'llama_kv_cache: GPUOpenCL KV buffer size =     5.00 MiB',
+        'sched_reserve: GPUOpenCL compute buffer size =   125.32 MiB',
+        'sched_reserve:       CPU compute buffer size =     4.07 MiB',
+        'llama_perf_context_print: load time = 16582.23 ms'
+    ) -join "`r`n"
+    $parsedGpu = Parse-LlamaBenchStderr -StderrText $gpuEmbdLog -BenchWallMs 37845.6 -EvalTotalMs 20000 -SourceName 'gpu_embd.txt'
+    Assert-True ($parsedGpu.Offload.offloadPercent -eq 100) 'Expected 100% layer offload on GPUOpenCL fixture'
+    Assert-True ($parsedGpu.Offload.cpuFallback -eq $false) 'Pure GPUOpenCL with CPU embedding table (no HTP*-HOST) must NOT flag cpuFallback'
+    Assert-True ($null -eq $parsedGpu.Offload.cpuSpillMiB) "Expected cpuSpillMiB = `$null on pure GPUOpenCL, got $($parsedGpu.Offload.cpuSpillMiB)"
+
+    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles, default WSP model, single missing pre-check, Depth 16384, cpuSpillMiB detection, report and rejection path)'
 } finally {
     $env:ADSP_LIBRARY_PATH = $savedAdsp
     $resolved = [IO.Path]::GetFullPath($testRoot)
