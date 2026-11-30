@@ -167,7 +167,7 @@ Se non usi Kilo Code e vuoi solo esporre i modelli GGUF locali a qualsiasi clien
   .\benchmark-hexagon.ps1 -Models "Qwen3.5-0.8B-WSP-Q4_0.gguf" -Device "HTP0"
   .\benchmark-hexagon.ps1 -Models "Qwen3.8-27B-Q4_0.gguf" -Depth 16384
   ```
-  Esegue prove `pp512` e `tg128` (a profondità `-Depth <N>`, default `0`; es. `-Depth 16384` per verificare la tenuta KV/FastRPC a contesto lungo sui densi `> 13.5 GB`) e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json` (includendo `cpuFallback` e `cpuSpillMiB` in caso di spill su CPU con `HTP*-HOST` attivo). La suite predefinita include `Qwen3.5-0.8B-WSP-Q4_0.gguf`, `Spark-X2.5-4B-Q4_K_M.gguf`, `Ornith-1.5-9B-Q4_0.gguf`, `LFM2.5-24B-A2B-QAD-Q4_0.gguf`, `Qwen3.8-27B-Q4_0.gguf` e `Qwen_Qwen3.6-35B-A3B-Q4_0.gguf`.
+  Esegue prove `pp512` e `tg128` (a profondità `-Depth <N>`, default `0`; es. `-Depth 16384` o `-Depth 32768` per verificare la tenuta KV/FastRPC a contesto lungo sui densi `> 13.5 GB`) e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json` (includendo `cpuFallback` e `cpuSpillMiB` in caso di spill su CPU con `HTP*-HOST` attivo). La suite predefinita include `Qwen3.5-0.8B-WSP-Q4_0.gguf`, `Spark-X2.5-4B-Q4_K_M.gguf`, `Ornith-1.5-9B-Q4_0.gguf`, `LFM2.5-24B-A2B-QAD-Q4_0.gguf`, `Qwen3.8-27B-Q4_0.gguf` e `Qwen_Qwen3.6-35B-A3B-Q4_0.gguf`.
 
 ---
 
@@ -234,7 +234,7 @@ Precedenza: opzioni programmatiche > variabili `HEXAGON_*` > sezione `[*]` di `h
 | Variabile | Valori / Default | Effetto |
 | :--- | :--- | :--- |
 | `HEXAGON_LOAD_MODE` | `mlock` *(default)* \| `mmap` | Modalità di caricamento pesi (`mmap` utile se `mlock` fallisce o sotto pressione RAM). |
-| `HEXAGON_KV_CACHE_TYPE` | `f16` \| `q8_0` \| `q4_0` | Quantizzazione KV cache per K e V (override granulari: `HEXAGON_KV_CACHE_TYPE_K`, `HEXAGON_KV_CACHE_TYPE_V`). |
+| `HEXAGON_KV_CACHE_TYPE` | `f16` *(default)* \| `q8_0` \| `q4_0` | Quantizzazione KV cache per K e V (override granulari: `HEXAGON_KV_CACHE_TYPE_K`, `HEXAGON_KV_CACHE_TYPE_V`). **Sconsigliato `q8_0` su `HTP0`:** su `X2E-94-100` (`HTP v81`) dimezza quasi la KV (`-46,9%`), ma degrada il prefill del `-24%..-26%` e il decode del `-31%` (`d=16384`) fino a `-49%` (`d=32768`); mantenere `f16` per uso standard. |
 | `HEXAGON_THREADS` / `HEXAGON_THREADS_BATCH` | `12` *(default)* | Thread CPU usati per generazione e prompt batching. |
 | `HEXAGON_BATCH_SIZE` / `HEXAGON_UBATCH_SIZE` | `4096` / `512` *(default)* | Dimensione batch logico (`-b`) e micro-batch (`-ub`). |
 | `HEXAGON_OPBATCH` / `HEXAGON_VTCM_SIZE` | `512` / `8M` *(default)* | Variabili `GGML_HEXAGON_OPBATCH` e `GGML_HEXAGON_VTCM_SIZE` passate al DSP. |
