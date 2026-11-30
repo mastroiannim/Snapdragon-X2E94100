@@ -63,6 +63,13 @@ try {
     Assert-Rejected { Get-ValidatedBenchResult $multiple $devArgs 512 0 } 'Four benchmark variants silently reduced to the first result'
     Assert-Rejected { Get-ValidatedBenchResult '[]' $devArgs 512 0 } 'Empty result accepted'
     Assert-Rejected { Get-ValidatedBenchResult '{broken' $devArgs 512 0 } 'Malformed JSON accepted'
+    # llama-bench (build 93cf736a8) omette la ']' finale: testo trimmato che inizia con '[' e termina con '}' viene chiuso e validato.
+    $unclosedValid = "[`r`n" + ($valid | ConvertTo-Json)
+    $acceptedUnclosed = Get-ValidatedBenchResult $unclosedValid $devArgs 512 0
+    Assert-True ($acceptedUnclosed.avg_ts -eq 123.45) 'Valid unclosed array JSON from llama-bench rejected'
+    $unclosedMultiple = "[`r`n" + ($valid | ConvertTo-Json) + ",`r`n" + ($valid | ConvertTo-Json)
+    Assert-Rejected { Get-ValidatedBenchResult $unclosedMultiple $devArgs 512 0 } 'Unclosed multi-result JSON accepted'
+    Assert-Rejected { Get-ValidatedBenchResult '[{"devices":"HTP0"' $devArgs 512 0 } 'Truncated JSON not ending with } accepted'
     foreach ($case in @(
         @{ Field = 'devices'; Value = 'HTP0' },
         @{ Field = 'devices'; Value = 'GPUOpenCL/HTP0' },

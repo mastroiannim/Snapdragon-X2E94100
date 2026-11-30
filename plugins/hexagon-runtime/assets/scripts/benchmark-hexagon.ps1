@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$BinPath = (Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64"),
     [string]$ModelsDir = (Join-Path $env:USERPROFILE ".cache\geniex\models"),
     [string[]]$Models = @(
@@ -69,7 +69,12 @@ function Get-ValidatedBenchResult {
         [int]$Depth = 0
     )
 
-    $parsed = $JsonText | ConvertFrom-Json -ErrorAction Stop
+    $trimmedJson = if ($null -eq $JsonText) { "" } else { $JsonText.Trim() }
+    # llama-bench (es. build 93cf736a8 con backend Hexagon/OpenCL) puo' terminare con exit 0 omettendo la ']' finale su stdout.
+    if ($trimmedJson.StartsWith("[") -and $trimmedJson.EndsWith("}")) {
+        $trimmedJson += "`n]"
+    }
+    $parsed = $trimmedJson | ConvertFrom-Json -ErrorAction Stop
     $rows = @($parsed)
     if ($rows.Count -ne 1) {
         throw "Atteso un solo risultato llama-bench, ricevuti $($rows.Count)."
@@ -331,6 +336,10 @@ function Invoke-BenchWithPower {
     $proc = $null
     try {
         $proc = Start-Process -FilePath $benchExe -ArgumentList $argStr -WorkingDirectory $BinPath -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        # In Windows PowerShell 5.1, Start-Process -PassThru senza -Wait rilascia ExitCode ($null) se .Handle non e' letto prima dell'uscita.
+        if ($proc -and $proc.PSObject.Properties['Handle']) {
+            try { $null = $proc.Handle } catch {}
+        }
 
         while (-not $proc.HasExited) {
             Start-Sleep -Milliseconds 300
