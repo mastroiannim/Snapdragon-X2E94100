@@ -271,6 +271,125 @@ try {
     Pass 'missing exact commit never accepts nearby build'
 
     $m = Import-Module $modulePath -Force -PassThru
+    & $m {
+        $script:TagsFallbackCalled = $false
+        function script:Get-RuntimeJson([string]$Url) {
+            if ($Url -like '*/commits/*') { return @{ sha = 'ee4671584cbb7da8a281e7ee846c61083fb63f58' } }
+            if ($Url -like '*/releases?per_page=5') { return @(@{ tag_name = 'b12994' }) }
+            if ($Url -like '*/compare/*') { return @{ ahead_by = 44; behind_by = 0 } }
+            if ($Url -like '*/git/ref/tags/b12949') { return @{ object = @{ type = 'commit'; sha = 'ee4671584cbb7da8a281e7ee846c61083fb63f58' } } }
+            if ($Url -like '*/git/ref/tags/*') {
+                $ex = New-Object System.Exception 'Not Found'
+                $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 404 }) -Force
+                throw $ex
+            }
+            if ($Url -like '*/releases/tags/b12949') {
+                $ex = New-Object System.Exception 'Not Found'
+                $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 404 }) -Force
+                throw $ex
+            }
+            if ($Url -like '*/tags?per_page=*') { $script:TagsFallbackCalled = $true; return @() }
+            throw "Unexpected URL: $Url"
+        }
+    }
+    Assert-Rejected { & $m { Get-LlamaReleaseAsset 'ee46715' } } 'Nessuna release pubblicata.*ee46715.*b12949.*404'
+    Assert-True (-not (& $m { $script:TagsFallbackCalled })) 'Tag-only b* match should not burn /tags pagination quota'
+    Pass 'tag without published GitHub release reports explicit 404 diagnostic without nearby fallback'
+
+    & $m {
+        function script:Get-RuntimeJson([string]$Url) {
+            if ($Url -like '*/commits/*') { return @{ sha = 'ee4671584cbb7da8a281e7ee846c61083fb63f58' } }
+            if ($Url -like '*/releases?per_page=5') { return @(@{ tag_name = 'b12994' }) }
+            if ($Url -like '*/compare/*b12994') { return @{ ahead_by = 44; behind_by = 0 } }
+            if ($Url -like '*/git/ref/tags/b12948') { return @{ object = @{ type = 'commit'; sha = '18264f8ee545896fbca793f5ddeb48b4e53d5d4b' } } }
+            if ($Url -like '*/git/ref/tags/b12949') { return @{ object = @{ type = 'commit'; sha = 'ee4671584cbb7da8a281e7ee846c61083fb63f58' } } }
+            if ($Url -like '*/git/ref/tags/b12950') { return @{ object = @{ type = 'commit'; sha = '8c447d583f5705723106cd989ea4c2e1019214f4' } } }
+            if ($Url -like '*/git/ref/tags/*') {
+                $ex = New-Object System.Exception 'Not Found'
+                $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 404 }) -Force
+                throw $ex
+            }
+            if ($Url -like '*/releases/tags/b12949') {
+                $ex = New-Object System.Exception 'Not Found'
+                $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 404 }) -Force
+                throw $ex
+            }
+            if ($Url -like '*/releases/tags/b12948') {
+                return @{ assets = @([pscustomobject]@{ name = 'llama-b12948-bin-win-cpu-arm64.zip'; size = 10; digest = ('sha256:' + ('a' * 64)); browser_download_url = 'https://github.com/ggml-org/llama.cpp/releases/download/b12948/fixture.zip' }) }
+            }
+            if ($Url -like '*/releases/tags/b12950') {
+                return @{ assets = @([pscustomobject]@{ name = 'llama-b12950-bin-win-cpu-arm64.zip'; size = 12; digest = ('sha256:' + ('b' * 64)); browser_download_url = 'https://github.com/ggml-org/llama.cpp/releases/download/b12950/fixture.zip' }) }
+            }
+            if ($Url -like '*/compare/*18264f8ee545896fbca793f5ddeb48b4e53d5d4b') {
+                return @{ status = 'behind'; ahead_by = 0; behind_by = 1; files = @(@{ filename = 'common/jinja/string.h'; status = 'modified'; deletions = 1; patch = '-bool is_input;' }) }
+            }
+            if ($Url -like '*/compare/*8c447d583f5705723106cd989ea4c2e1019214f4') {
+                return @{ status = 'ahead'; ahead_by = 1; behind_by = 0; files = @(
+                    @{ filename = 'ggml/include/ggml.h'; status = 'modified'; deletions = 0; patch = "@@ -1,1 +1,2 @@`n+// comment`n+#define GGML_INTERNAL_OP_PARAMS 8" },
+                    @{ filename = 'ggml/src/ggml-cpu/ops.cpp'; status = 'modified'; deletions = 0; patch = '+// op' }
+                ) }
+            }
+            throw "Unexpected URL: $Url"
+        }
+    }
+    $asset = & $m { Get-LlamaReleaseAsset 'ee46715' }
+    Assert-True ($asset.Tag -eq 'b12950' -and $asset.AbiVerifiedFallback) 'ABI-compatible neighbor b12950 was not selected'
+    Pass 'missing release selects ABI-verified adjacent release and skips ABI-boundary changes'
+
+    & $m {
+        $script:NeighborBase = ${function:Get-RuntimeJson}
+        function script:Get-RuntimeJson([string]$Url) {
+            if ($Url -like '*/compare/*8c447d583f5705723106cd989ea4c2e1019214f4') {
+                return @{ status = 'ahead'; ahead_by = 1; behind_by = 0; files = @(@{ filename = 'include/llama.h'; status = 'modified'; deletions = 0; patch = '+void new_api();' }) }
+            }
+            if ($Url -like '*/compare/*18264f8ee545896fbca793f5ddeb48b4e53d5d4b') {
+                return @{ status = 'behind'; ahead_by = 0; behind_by = 1; files = @(@{ filename = 'common/jinja/string.h'; status = 'modified'; deletions = 1; patch = '-bool is_input;' }) }
+            }
+            & $script:NeighborBase $Url
+        }
+    }
+    Assert-Rejected { & $m { Get-LlamaReleaseAsset 'ee46715' } } 'Nessuna release pubblicata'
+    Pass 'missing release rejects adjacent builds touching common/ or include/ ABI boundaries'
+
+    & $m {
+        function script:Get-RuntimeJson([string]$Url) {
+            if ($Url -like '*/compare/*8c447d583f5705723106cd989ea4c2e1019214f4') {
+                return @{ status = 'ahead'; ahead_by = 4; behind_by = 0; files = @(@{ filename = 'tests/test.cpp'; status = 'modified'; deletions = 0; patch = '+// test' }) }
+            }
+            & $script:NeighborBase $Url
+        }
+    }
+    Assert-Rejected { & $m { Get-LlamaReleaseAsset 'ee46715' } } 'Nessuna release pubblicata'
+    Pass 'missing release rejects adjacent builds beyond 3-commit distance'
+
+    & $m {
+        function script:Get-TagCommit([string]$Tag) { return ('a' * 40) }
+        function script:Get-RuntimeJson([string]$Url) {
+            if ($Url -like '*/commits/*') { return @{ sha = '19cce6919992fdffd92e0ac152caaf1e2b8f254e' } }
+            if ($Url -like '*/releases?per_page=5') { return @(@{ tag_name = 'b12032' }) }
+            if ($Url -like '*/compare/*') { return @{ ahead_by = 94; behind_by = 0 } }
+            if ($Url -like '*/tags?per_page=*') {
+                return @(
+                    @{ name = 'unreleased-tag'; commit = @{ sha = '19cce6919992fdffd92e0ac152caaf1e2b8f254e' } },
+                    @{ name = 'b11938'; commit = @{ sha = '19cce6919992fdffd92e0ac152caaf1e2b8f254e' } }
+                )
+            }
+            if ($Url -like '*/releases/tags/unreleased-tag') {
+                $ex = New-Object System.Exception 'Not Found'
+                $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 404 }) -Force
+                throw $ex
+            }
+            if ($Url -like '*/releases/tags/b11938') {
+                return @{ assets = @([pscustomobject]@{ name = 'llama-b11938-bin-win-cpu-arm64.zip'; size = 13; digest = ('sha256:' + ('f' * 64)); browser_download_url = 'https://github.com/ggml-org/llama.cpp/releases/download/b11938/fixture.zip' }) }
+            }
+            throw "Unexpected URL: $Url"
+        }
+    }
+    $asset = & $m { Get-LlamaReleaseAsset '19cce6919' }
+    Assert-True ($asset.Tag -eq 'b11938') 'Did not continue to second tag with published release'
+    Pass 'multiple tags on same commit skip tag without release and select published release'
+
+    $m = Import-Module $modulePath -Force -PassThru
     $archivePath = Join-Path $root 'integrity.zip'
     New-Archive $archivePath '19cce6919'
     $asset = [pscustomobject]@{ Size = (Get-Item $archivePath).Length; Sha256 = (Get-FileHash $archivePath -Algorithm SHA256).Hash }

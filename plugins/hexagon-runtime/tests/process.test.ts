@@ -91,16 +91,16 @@ describe("parseModelsIni", () => {
 });
 
 describe("buildRouterArgs", () => {
-  it("default: router 127.0.0.1:18803 con preset INI", () => {
+  it("default: router 127.0.0.1:18803 con preset INI senza --models-dir", () => {
     const args = buildRouterArgs({ iniPath: "C:/repo/hexagon-models.ini", modelsDir: "C:/models" });
     expect(args).toEqual([
       "--host", "127.0.0.1",
       "--port", "18803",
       "--jinja", "--agent", "-lv", "3",
-      "--models-dir", "C:/models",
       "--models-preset", "C:/repo/hexagon-models.ini",
       "--models-max", "2",
     ]);
+    expect(args).not.toContain("--models-dir");
   });
 
   it("override di porta, host e models-max", () => {
@@ -115,6 +115,24 @@ describe("buildRouterArgs", () => {
 
 describe("buildDirectArgs", () => {
   const ini = parseModelsIni(INI_SAMPLE);
+
+  it("propagates override-kv as --override-kv for qwen4 pre-tokenizer models", () => {
+    const parsed = parseModelsIni(`
+version = 1
+
+[*]
+parallel = 1
+
+[Qwen4-35B-A3B]
+model = C:/models/Qwen4-35B-A3B-00001-of-00002.gguf
+ctx-size = 65536
+override-kv = tokenizer.ggml.pre=str:qwen35
+`);
+    const args = buildDirectArgs(parsed.models["Qwen4-35B-A3B"], parsed.globals);
+    const idx = args.indexOf("--override-kv");
+    expect(idx).toBeGreaterThan(-1);
+    expect(args[idx + 1]).toBe("tokenizer.ggml.pre=str:qwen35");
+  });
 
   it("modello NPU: context 65536 e device HTP0", () => {
     const args = buildDirectArgs(ini.models["Ornith-1.5-9B-Q4_0"], ini.globals);
@@ -137,12 +155,12 @@ describe("buildDirectArgs", () => {
     expect(args[args.indexOf("-c") + 1]).toBe("131072");
   });
 
-  it("default senza globals: ctx 65536, mlock, threads 12", () => {
+  it("default senza globals: ctx 65536, mmap, threads 12", () => {
     const args = buildDirectArgs({
       name: "x", model: "x.gguf", device: "HTP0", flags: {},
     });
     expect(args[args.indexOf("-c") + 1]).toBe("65536");
-    expect(args[args.indexOf("-lm") + 1]).toBe("mlock");
+    expect(args[args.indexOf("-lm") + 1]).toBe("mmap");
     expect(args[args.indexOf("-t") + 1]).toBe("12");
     expect(args[args.indexOf("--port") + 1]).toBe("18803");
     expect(args).not.toContain("-ctk");
@@ -206,6 +224,13 @@ describe("buildDirectArgs", () => {
     expect(fromIniArgs[fromIniArgs.indexOf("-ub") + 1]).toBe("256");
     expect(fromIniArgs[fromIniArgs.indexOf("-ctk") + 1]).toBe("q8_0");
     expect(fromIniArgs[fromIniArgs.indexOf("-ctv") + 1]).toBe("q8_0");
+
+    const optInMlockArgs = buildDirectArgs(
+      { name: "m", model: "m.gguf", device: "HTP0", flags: {} },
+      { "load-mode": "mmap" },
+      { env: { HEXAGON_LOAD_MODE: "mlock" } },
+    );
+    expect(optInMlockArgs[optInMlockArgs.indexOf("-lm") + 1]).toBe("mlock");
   });
 });
 
@@ -742,6 +767,16 @@ describe("getLoadedModels e reloadServerIfStale", () => {
       host: "127.0.0.1",
     };
     expect(isManagedRouterProcess(valid, scope)).toBe(true);
+    expect(
+      isManagedRouterProcess(
+        {
+          ...valid,
+          commandLine:
+            '"C:/bin/llama-server.exe" --host 127.0.0.1 --port 18803 --models-preset C:/models/hexagon-models.ini',
+        },
+        scope,
+      ),
+    ).toBe(true);
     expect(isManagedRouterProcess({ ...valid, pid: 0 }, scope)).toBe(false);
     expect(isManagedRouterProcess({ ...valid, commandLine: "" }, scope)).toBe(false);
     expect(isManagedRouterProcess({ ...valid, executablePath: undefined }, scope)).toBe(false);

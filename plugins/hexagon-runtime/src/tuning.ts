@@ -14,7 +14,7 @@ export const KV_CACHE_TYPES = ["f16", "q8_0", "q4_0"] as const;
 export type KvCacheType = (typeof KV_CACHE_TYPES)[number];
 
 export interface RuntimeTuningConfig {
-  /** Modalita' caricamento pesi: "mlock" (default retrocompatibile) oppure "mmap" (evita fallimenti/pressione RAM senza SeLockMemoryPrivilege). */
+  /** Modalita' caricamento pesi: "mmap" (default, evita saturazione RAM su modelli grandi/split) oppure "mlock". */
   loadMode?: LoadMode;
   threads?: number;
   threadsBatch?: number;
@@ -39,12 +39,12 @@ export interface ResolvedRuntimeTuningConfig {
 }
 
 /**
- * Default retrocompatibili allineati a `launch-hexagon.ps1` e ai test storici:
- * `loadMode: "mlock"` preserva il comportamento precedente finche' l'utente non
- * opta per `"mmap"` via `RuntimeTuningConfig` o `HEXAGON_LOAD_MODE=mmap`.
+ * Default allineati a `launch-hexagon.ps1`:
+ * `loadMode: "mmap"` evita pressione/saturazione RAM fisica su modelli grandi/split,
+ * mantenendo la possibilita' di attivare `"mlock"` via `RuntimeTuningConfig` o `HEXAGON_LOAD_MODE=mlock`.
  */
 export const DEFAULT_RUNTIME_TUNING: Readonly<ResolvedRuntimeTuningConfig> = {
-  loadMode: "mlock",
+  loadMode: "mmap",
   threads: 12,
   threadsBatch: 12,
   batchSize: 4096,

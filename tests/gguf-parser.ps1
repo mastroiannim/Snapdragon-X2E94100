@@ -231,16 +231,30 @@ try {
     Copy-Item -LiteralPath $complexFixture -Destination (Join-Path $modelsDir 'multimodal.gguf')
     Copy-Item -LiteralPath $truncKv -Destination (Join-Path $modelsDir 'broken.gguf')
     Copy-Item -LiteralPath $clipFixture -Destination (Join-Path $modelsDir 'clip-only.gguf')
+    Copy-Item -LiteralPath $complexFixture -Destination (Join-Path $modelsDir 'split-model-00001-of-00002.gguf')
+    Copy-Item -LiteralPath $complexFixture -Destination (Join-Path $modelsDir 'split-model-00002-of-00002.gguf')
+    Copy-Item -LiteralPath $clipFixture -Destination (Join-Path $modelsDir 'gemma-4-it-mmproj.gguf')
+
+    $splitShard2 = Join-Path $modelsDir 'renamed-split-part2.gguf'
+    $bw = New-Object System.IO.BinaryWriter([System.IO.File]::Create($splitShard2))
+    try {
+        Write-GgufHeader $bw 2
+        $k1 = [Text.Encoding]::UTF8.GetBytes('split.no'); $bw.Write([uint64]$k1.Length); $bw.Write($k1); $bw.Write([uint32]2); $bw.Write([uint16]1)
+        $k2 = [Text.Encoding]::UTF8.GetBytes('split.count'); $bw.Write([uint64]$k2.Length); $bw.Write($k2); $bw.Write([uint32]2); $bw.Write([uint16]2)
+    } finally { $bw.Dispose() }
+    $splitMeta = & $shell -NoProfile -ExecutionPolicy Bypass -File $inspectScript -Path $splitShard2 -Json | ConvertFrom-Json
+    Assert-True ($splitMeta.split_no -eq 1 -and $splitMeta.split_count -eq 2) "Expected split_no=1, split_count=2, got $($splitMeta.split_no)/$($splitMeta.split_count)"
 
     $listOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -ListOnly -Json -ModelsDir $modelsDir
     Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -ListOnly -Json failed: $listOut"
     $listObj = ($listOut -join "`n") | ConvertFrom-Json
-    Assert-True (@($listObj.models).Count -eq 2) "Expected 2 valid GGUFs (broken skipped), got $(@($listObj.models).Count)"
+    Assert-True (@($listObj.models).Count -eq 3) "Expected 3 valid GGUFs (broken, 00002-of-00002, split_no=1, -mmproj skipped), got $(@($listObj.models).Count)"
 
     $routerOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -Mode Router -DryRun -Json -ModelsDir $modelsDir
     Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -Mode Router -DryRun -Json failed: $routerOut"
     $routerObj = ($routerOut -join "`n") | ConvertFrom-Json
-    Assert-True (@($routerObj.models).Count -eq 1 -and $routerObj.models[0].alias -eq 'multimodal') 'Router preview should include only standalone valid LLM'
+    Assert-True (@($routerObj.models).Count -eq 2 -and ($routerObj.models.alias -contains 'multimodal') -and ($routerObj.models.alias -contains 'split-model-00001-of-00002')) 'Router preview should include standalone and primary split shard only'
+    Assert-True (-not ($routerObj.cli_args -contains '--models-dir')) 'Router cli_args must omit --models-dir so stray split shards are not auto-loaded'
 
     # 10. Allineamento euristiche IQ-Quants (GPUOpenCL) vs MXFP4 MoE vs TQ1_0
     $heurDir = Join-Path $tempRoot 'heuristics-models'
@@ -288,7 +302,36 @@ try {
     Assert-True ($mxRow.device -eq 'GPUOpenCL' -and [string]::IsNullOrEmpty($mxRow.tensor_split)) "Expected MXFP4 MoE GPUOpenCL (no tensor_split), got $($mxRow.device) $($mxRow.tensor_split)"
     Assert-True ($tqRow.device -eq 'HTP0' -and $tqRow.quantization -eq 'TQ1_0') "Expected TQ1_0 device HTP0, got $($tqRow.device) quant=$($tqRow.quantization)"
 
-    Write-Host 'GGUF_PARSER_TESTS=PASS (INT32/INT64, nested arrays, clip.vision.*, Type_36+/MXFP4/IQ heuristics, truncation, launcher integration)'
+    # 11. Pre-tokenizer qwen4 -> override-kv automatica per llama.cpp ee46715
+    $qwen4Dir = Join-Path $tempRoot 'qwen4-models'
+    [void][IO.Directory]::CreateDirectory($qwen4Dir)
+    $qwen4Fixture = Join-Path $qwen4Dir 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'
+    $bw = New-Object System.IO.BinaryWriter([System.IO.File]::Create($qwen4Fixture))
+    try {
+        Write-GgufHeader $bw 4
+        Write-GgufKvString $bw 'general.architecture' 'qwen4exp'
+        Write-GgufKvUInt32 $bw 'qwen4exp.context_length' 131072
+        Write-GgufKvUInt32 $bw 'qwen4exp.block_count' 40
+        Write-GgufKvString $bw 'tokenizer.ggml.pre' 'qwen4'
+    } finally { $bw.Dispose() }
+
+    $qwen4Meta = & $shell -NoProfile -ExecutionPolicy Bypass -File $inspectScript -Path $qwen4Fixture -Json | ConvertFrom-Json
+    Assert-True ($qwen4Meta.tokenizer_pre -eq 'qwen4') "Expected tokenizer_pre='qwen4', got '$($qwen4Meta.tokenizer_pre)'"
+
+    $qwen4RouterOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -Mode Router -DryRun -Json -SkipSync -ModelsDir $qwen4Dir
+    Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -Mode Router -DryRun -Json (qwen4) failed: $qwen4RouterOut"
+    $qwen4RouterObj = ($qwen4RouterOut -join "`n") | ConvertFrom-Json
+    Assert-True ($qwen4RouterObj.models[0].override_kv -eq 'tokenizer.ggml.pre=str:qwen35') "Expected override_kv='tokenizer.ggml.pre=str:qwen35', got '$($qwen4RouterObj.models[0].override_kv)'"
+
+    $qwen4DirectOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -Mode Direct -Model $qwen4Fixture -DryRun -Json -SkipSync -ModelsDir $qwen4Dir
+    Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -Mode Direct -DryRun -Json (qwen4) failed: $qwen4DirectOut"
+    $qwen4DirectObj = ($qwen4DirectOut -join "`n") | ConvertFrom-Json
+    $overrideFlagIdx = [Array]::IndexOf([string[]]$qwen4DirectObj.cli_args, '--override-kv')
+    Assert-True ($overrideFlagIdx -ge 0 -and $qwen4DirectObj.cli_args[$overrideFlagIdx + 1] -eq 'tokenizer.ggml.pre=str:qwen35') 'Expected --override-kv tokenizer.ggml.pre=str:qwen35 in Direct CLI args'
+    $lmFlagIdx = [Array]::IndexOf([string[]]$qwen4DirectObj.cli_args, '-lm')
+    Assert-True ($lmFlagIdx -ge 0 -and $qwen4DirectObj.cli_args[$lmFlagIdx + 1] -eq 'mmap') 'Expected default -lm mmap in Direct CLI args'
+
+    Write-Host 'GGUF_PARSER_TESTS=PASS (INT32/INT64, nested arrays, clip.vision.*, Type_36+/MXFP4/IQ heuristics, qwen4 override-kv, truncation, launcher integration)'
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -1202,7 +1202,7 @@ ctx-size = 32768
 
   it("formatIniHeader, renderModelsIni e syncDiscoveredModelsToIni supportano RuntimeTuningConfig ed env HEXAGON_*", async () => {
     const defaultIni = formatIniHeader("2026-11-28T00:00:00Z");
-    expect(defaultIni).toContain("load-mode = mlock");
+    expect(defaultIni).toContain("load-mode = mmap");
     expect(defaultIni).toContain("threads = 12");
     expect(defaultIni).not.toContain("cache-type-k");
     expect(defaultIni).not.toContain("cache-type-v");
@@ -1412,5 +1412,79 @@ ctx-size = 32768
     const updatedIni = storage.get("/virtual/ini/hexagon-models.ini")!;
     expect(updatedIni).toContain("device = HTP0");
     expect(updatedIni).not.toContain("tensor-split =");
+  });
+
+  it("esclude shard GGUF split secondari (per nome e per split_no > 0) da scanModels e generateModelsIni", async () => {
+    const listDir = vi.fn(async () => [
+      "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+      "renamed-secondary-shard.gguf",
+    ]);
+    const parseGguf = vi.fn(async (filePath: string): Promise<GgufMetadata> => {
+      if (filePath.includes("renamed-secondary-shard")) {
+        return {
+          architecture: "",
+          model_name: "",
+          context_length: 0,
+          embedding_length: 0,
+          block_count: 0,
+          head_count: 0,
+          head_count_kv: 0,
+          expert_count: 0,
+          expert_used_count: 0,
+          sliding_window: 0,
+          file_type: 0,
+          split_no: 1,
+          split_count: 2,
+          file_size_bytes: 10_000_000_000,
+          size_gb: 9.31,
+          quant_name: "F32",
+          is_moe: false,
+        };
+      }
+      return {
+        architecture: "qwen4exp",
+        model_name: "Qwen4-35B-A3B",
+        context_length: 131072,
+        embedding_length: 4096,
+        block_count: 40,
+        head_count: 32,
+        head_count_kv: 8,
+        expert_count: 64,
+        expert_used_count: 4,
+        sliding_window: 0,
+        file_type: 15,
+        split_no: 0,
+        split_count: 2,
+        file_size_bytes: 24_000_000_000,
+        size_gb: 22.35,
+        quant_name: "K-Quants",
+        is_moe: true,
+        tokenizer_pre: "qwen4",
+      };
+    });
+
+    const scanned = await scanModels({
+      modelsDir: "/virtual/models",
+      deps: { listDir, exists: async () => true, parseGguf },
+    });
+    expect(scanned.map((m) => m.id)).toEqual([
+      "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002",
+      "renamed-secondary-shard",
+    ]);
+    expect(scanned[0].status).not.toBe("incompatible");
+    expect(scanned[0].overrideKv).toBe("tokenizer.ggml.pre=str:qwen35");
+    expect(scanned[1].status).toBe("incompatible");
+
+    const iniRes = await generateModelsIni({
+      modelsDir: "/virtual/models",
+      deps: { listDir, exists: async () => true, parseGguf },
+      timestamp: "2026-12-04T20:28:00Z",
+    });
+    expect(iniRes.modelCount).toBe(1);
+    expect(iniRes.iniContent).toContain("[Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002]");
+    expect(iniRes.iniContent).toContain("override-kv = tokenizer.ggml.pre=str:qwen35");
+    expect(iniRes.iniContent).not.toContain("00002-of-00002");
+    expect(iniRes.iniContent).not.toContain("renamed-secondary-shard");
   });
 });

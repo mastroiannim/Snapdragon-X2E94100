@@ -134,6 +134,21 @@ function swapHealthResponse(url: string, models: string[] = ["Ornith-1.5-9B-Q4_0
 }
 
 describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e TTL", () => {
+  it("renderLlamaSwapConfig propaga overrideKv come --override-kv nella YAML", () => {
+    const baseModel = makeModelsFixture()[2];
+    const yaml = renderLlamaSwapConfig(
+      [{ ...baseModel, overrideKv: "tokenizer.ggml.pre=str:qwen35" }],
+      {
+        runtimeDir: "C:\\Program Files\\Hexagon Runtime\\bin",
+        serverExe: "C:\\Program Files\\Hexagon Runtime\\bin\\llama-server.exe",
+        tuning: { loadMode: "mlock" },
+        aliases: {},
+        env: {},
+      },
+    );
+    expect(yaml).toContain("--override-kv tokenizer.ggml.pre=str:qwen35");
+  });
+
   it("renderLlamaSwapConfig genera YAML deterministico con percorsi Windows con spazi/backslash, MoE tensor-split, mmproj, esclusione incompatible, gruppi e ttl", () => {
     const models = makeModelsFixture();
     const opts = {

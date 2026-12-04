@@ -119,7 +119,15 @@ function Get-RuntimeProcesses($Directory) { return @() }
         $env:PSModulePath = $savedModPath
     }
     Write-Host 'PASS sync-geniex.ps1 works even when PSModulePath shadows Get-FileHash'
-    Write-Host 'ENTRYPOINT_TESTS=PASS (4 Windows process scenarios)'
+
+    Remove-Item -LiteralPath (Join-Path $genie 'geniex.exe') -Force
+    if (Test-Path $env:HEXAGON_TEST_MARKER) { Remove-Item -LiteralPath $env:HEXAGON_TEST_MARKER -Force }
+    $result = Run-Entry ('-NoProfile -File "' + (Join-Path $checkout 'launch-hexagon.ps1') + '" -Mode Router -SkipSync')
+    if ($result.Code -ne 0 -or -not (Test-Path $env:HEXAGON_TEST_MARKER)) { throw "SkipSync launch failed without GenieX: $($result.Output) $($result.Error)" }
+    $result = Run-Entry ('-NoProfile -File "' + (Join-Path $checkout 'launch-hexagon.ps1') + '" -SkipSync -CheckRuntime')
+    if ($result.Code -eq 0) { throw 'SkipSync combined with CheckRuntime should fail' }
+    Write-Host 'PASS launch-hexagon.ps1 -SkipSync runs standalone binary without GenieX sync'
+    Write-Host 'ENTRYPOINT_TESTS=PASS (5 Windows process scenarios)'
 } finally {
     $env:USERPROFILE=$savedProfile; $env:LOCALAPPDATA=$savedAppData
     $env:HEXAGON_TEST_MARKER=$savedMarker

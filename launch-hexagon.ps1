@@ -24,6 +24,9 @@
 .PARAMETER CheckRuntime
     Verifica soltanto, senza aggiornare. Per default l'avvio installa/allinea il runtime a GenieX.
 
+.PARAMETER SkipSync
+    Salta il controllo/sincronizzazione GenieX e avvia direttamente il binario gia' presente in -BinPath.
+
 .PARAMETER Json
     Con ListOnly o DryRun emette un piano JSON senza creare link, scrivere INI o avviare processi.
 
@@ -47,6 +50,7 @@ param(
     [string]$Mode = "Direct",
     [switch]$ListOnly,
     [switch]$CheckRuntime,
+    [switch]$SkipSync,
     [switch]$Json,
     [int]$ModelsMax = 2,
     [string]$BinPath = (Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64"),
@@ -58,6 +62,9 @@ $ErrorActionPreference = "Stop"
 if ($Json -and -not ($ListOnly -or $DryRun)) {
     throw "L'output JSON e' disponibile solo con -ListOnly oppure -DryRun."
 }
+if ($SkipSync -and $CheckRuntime) {
+    throw "Specificare -SkipSync oppure -CheckRuntime, non entrambi."
+}
 
 # Percorsi base
 $ServerExe = Join-Path $BinPath "llama-server.exe"
@@ -65,10 +72,13 @@ $ServerExe = Join-Path $BinPath "llama-server.exe"
 # Prima preparazione inclusa: non richiede un llama-server gia' installato.
 # Inventario e anteprima non installano il runtime e non richiedono l'eseguibile.
 if (-not $ListOnly -and -not $DryRun) {
-    $syncScript = Join-Path $PSScriptRoot "sync-geniex.ps1"
-    & $syncScript -BinPath $BinPath -GenieXDir $GenieXDir -Apply:(-not $CheckRuntime)
-    if ($LASTEXITCODE -ne 0) { throw "Preparazione runtime fallita (exit $LASTEXITCODE)." }
-    if (-not (Test-Path -LiteralPath $ServerExe -PathType Leaf)) { throw "llama-server.exe non trovato dopo il bootstrap." }
+    if (-not $SkipSync) {
+        $syncScript = Join-Path $PSScriptRoot "sync-geniex.ps1"
+        & $syncScript -BinPath $BinPath -GenieXDir $GenieXDir -Apply:(-not $CheckRuntime)
+        if ($LASTEXITCODE -ne 0) { throw "Preparazione runtime fallita (exit $LASTEXITCODE)." }
+    }
+    $missingExeMsg = if ($SkipSync) { "llama-server.exe non trovato in $BinPath." } else { "llama-server.exe non trovato dopo il bootstrap." }
+    if (-not (Test-Path -LiteralPath $ServerExe -PathType Leaf)) { throw $missingExeMsg }
 }
 
 # -------------------------------------------------------------
@@ -238,6 +248,12 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
         $ctx = [Math]::Min([long]$ctx, [long]$meta.ContextLength)
     }
 
+    $overrideKv = $null
+    $tokPre = if ($meta.PSObject.Properties['TokenizerPre'] -and $meta.TokenizerPre) { $meta.TokenizerPre.Trim().ToLowerInvariant() } else { "" }
+    if ($tokPre -eq "qwen4") {
+        $overrideKv = "tokenizer.ggml.pre=str:qwen35"
+    }
+
     return [PSCustomObject]@{
         Device = $dev
         TensorSplit = $ts
@@ -247,6 +263,7 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
         IsMoE = $isMoE
         ActiveParamsEst = if ($isMoE) { "$($meta.ExpertUsedCount) / $($meta.ExpertCount) exp" } else { "100% dense" }
         SizeGB = $sizeGB
+        OverrideKv = $overrideKv
         Threads = 12
         ThreadsBatch = 12
         BatchSize = 4096
@@ -255,33 +272,34 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
 }
 
 # -------------------------------------------------------------
-# Scansione Modelli Disponibili e Auto-Linking
+# Scansione Modelli Disponibili
 # -------------------------------------------------------------
-# Esponi i .gguf dei sotto-repo nella root solo nei flussi legacy. L'inventario
-# JSON attraversa le sottodirectory senza creare link o modificare il disco.
+function Test-MmprojGguf([string]$FileName) {
+    return ($FileName -match '(?i)(?:^mmproj|-mmproj)')
+}
+
+function Test-NonPrimarySplitGguf([string]$FileName) {
+    if ($FileName -match '-(\d+)-of-(\d+)\.gguf$') {
+        return ([int]$Matches[1] -gt 1)
+    }
+    return $false
+}
+
 if (-not (Test-Path -LiteralPath $ModelsDir -PathType Container)) {
     throw "Cache modelli assente: $ModelsDir. Scaricare un GGUF con GenieX (geniex pull) oppure indicare -ModelsDir."
 }
-if (-not $Json -and -not $DryRun -and -not $ListOnly) {
-    Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -Recurse -File | ForEach-Object {
-        if ($_.DirectoryName -ne $ModelsDir -and $_.Name -notlike "mmproj*") {
-            $linkTarget = Join-Path $ModelsDir $_.Name
-            if (-not (Test-Path $linkTarget)) {
-                Write-Host "Creazione hard-link per modello in sotto-cartella: $($_.Name)" -ForegroundColor DarkGray
-                cmd /c "mklink /H `"$linkTarget`" `"$($_.FullName)`"" 2>$null | Out-Null
-                if (-not (Test-Path -LiteralPath $linkTarget -PathType Leaf)) {
-                    Write-Warning "Hard-link non creato per $($_.Name): il modello non sara' visibile al router (volume diverso?)."
-                }
-            }
-        }
-    }
-}
 
-$allGguf = if ($Json -or $DryRun -or $ListOnly) {
-    Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -Recurse -File | Where-Object { $_.Name -notlike "mmproj*" }
-} else {
-    Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -File | Where-Object { $_.Name -notlike "mmproj*" }
-}
+$seenFileNames = @{}
+$allGguf = @(Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -Recurse -File |
+    Where-Object { -not (Test-MmprojGguf $_.Name) -and -not (Test-NonPrimarySplitGguf $_.Name) } |
+    Sort-Object @{ Expression = { $_.DirectoryName -ne $ModelsDir } }, FullName |
+    ForEach-Object {
+        $key = $_.Name.ToLowerInvariant()
+        if (-not $seenFileNames.ContainsKey($key)) {
+            $seenFileNames[$key] = $true
+            $_
+        }
+    })
 if (@($allGguf).Count -eq 0) {
     Write-Error "Nessun file .gguf trovato in $ModelsDir"
     exit 1
@@ -291,7 +309,7 @@ if ($ListOnly) {
     if (-not $Json) { Write-Host "`n=== MODELLI DISPONIBILI IN $ModelsDir ===" -ForegroundColor Cyan }
     $table = foreach ($file in $allGguf) {
         $meta = Read-GgufMetaSafe $file.FullName
-        if ($meta) {
+        if ($meta -and $meta.SplitNo -eq 0) {
             $cfg = Get-HexagonOptimalConfig $meta
             [PSCustomObject]@{
                 name = $file.Name
@@ -321,6 +339,16 @@ if ($ListOnly) {
     exit 0
 }
 
+$loadMode = "mmap"
+if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_LOAD_MODE)) {
+    $rawLoadMode = $env:HEXAGON_LOAD_MODE.Trim().ToLowerInvariant()
+    if ($rawLoadMode -notin @("mmap", "mlock")) {
+        Write-Error "Valore HEXAGON_LOAD_MODE non valido '$($env:HEXAGON_LOAD_MODE)': valori ammessi: mmap, mlock."
+        exit 1
+    }
+    $loadMode = $rawLoadMode
+}
+
 # =============================================================
 # MODALITA' ROUTER: genera il file INI e avvia multi-modello
 # =============================================================
@@ -346,7 +374,7 @@ if ($Mode -eq "Router") {
     $iniLines += "flash-attn = on"
     $iniLines += "n-gpu-layers = 999"
     $iniLines += "parallel = 1"
-    $iniLines += "load-mode = mlock"
+    $iniLines += "load-mode = $loadMode"
     $iniLines += "fit = off"
     $iniLines += "threads = 12"
     $iniLines += "threads-batch = 12"
@@ -364,8 +392,8 @@ if ($Mode -eq "Router") {
         $seenAliases[$alias] = $true
         $meta = Read-GgufMetaSafe $file.FullName
         if (-not $meta) { continue }
-        if ($meta.Architecture -eq "clip" -or $meta.Architecture -eq "") {
-            # Artefatto non autonomo (es. proiettore multimodale clip)
+        if ($meta.Architecture -eq "clip" -or $meta.Architecture -eq "" -or $meta.SplitNo -gt 0) {
+            # Artefatto non autonomo (es. proiettore multimodale clip o shard split secondario)
             continue
         }
 
@@ -375,7 +403,7 @@ if ($Mode -eq "Router") {
             architecture = $meta.Architecture; model_name = $meta.ModelName
             quantization = $meta.QuantName; size_gb = $cfg.SizeGB
             device = $cfg.Device; tensor_split = $cfg.TensorSplit
-            context_size = $cfg.ContextSize; strategy = $cfg.Strategy
+            context_size = $cfg.ContextSize; override_kv = $cfg.OverrideKv; strategy = $cfg.Strategy
         }
 
         $iniLines += "# --- $($meta.ModelName) ($($cfg.SizeGB) GB, $($meta.Architecture), $($meta.QuantName)) ---"
@@ -385,6 +413,7 @@ if ($Mode -eq "Router") {
         $iniLines += "device = $($cfg.Device)"
         if ($cfg.TensorSplit) { $iniLines += "tensor-split = $($cfg.TensorSplit)" }
         $iniLines += "ctx-size = $($cfg.ContextSize)"
+        if ($cfg.OverrideKv) { $iniLines += "override-kv = $($cfg.OverrideKv)" }
 
         $mmprojPathResolved = $null
         $mmprojCandidates = @(
@@ -424,7 +453,6 @@ if ($Mode -eq "Router") {
         "--jinja",
         "--agent",
         "-lv", "3",
-        "--models-dir", $ModelsDir,
         "--models-preset", $iniPath,
         "--models-max", $ModelsMax
     )
@@ -524,6 +552,10 @@ if (-not $meta) {
     Write-Error "Impossibile analizzare i metadati GGUF del file selezionato."
     exit 1
 }
+if ($meta.SplitNo -gt 0) {
+    Write-Error "Impossibile avviare uno shard split secondario ($($targetModelFile.Name), split.no=$($meta.SplitNo)): selezionare il primo shard (00001-of-...)."
+    exit 1
+}
 $cfg = Get-HexagonOptimalConfig $meta
 
 if (-not $Json) {
@@ -558,7 +590,7 @@ $cliArgs = @(
     "--jinja",
     "--agent",
     "-np", "1",
-    "-lm", "mlock",
+    "-lm", $loadMode,
     "-lv", "3",
     "-ngl", "999",
     "-c", $cfg.ContextSize,
@@ -574,6 +606,9 @@ $cliArgs = @(
 
 if ($cfg.TensorSplit) {
     $cliArgs += @("-ts", $cfg.TensorSplit)
+}
+if ($cfg.OverrideKv) {
+    $cliArgs += @("--override-kv", $cfg.OverrideKv)
 }
 
 $cliArgs += @("-m", $targetModelFile.FullName, "--alias", [System.IO.Path]::GetFileNameWithoutExtension($targetModelFile.Name))

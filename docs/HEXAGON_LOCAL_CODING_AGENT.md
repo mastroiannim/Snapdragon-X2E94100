@@ -233,7 +233,7 @@ Precedenza: opzioni programmatiche > variabili `HEXAGON_*` > sezione `[*]` di `h
 
 | Variabile | Valori / Default | Effetto |
 | :--- | :--- | :--- |
-| `HEXAGON_LOAD_MODE` | `mlock` *(default)* \| `mmap` | Modalità di caricamento pesi (`mmap` utile se `mlock` fallisce o sotto pressione RAM). |
+| `HEXAGON_LOAD_MODE` | `mmap` *(default)* \| `mlock` | Modalità di caricamento pesi (`mmap` riduce pressione RAM su modelli grandi/split; `mlock` blocca i pesi in RAM fisica). |
 | `HEXAGON_KV_CACHE_TYPE` | `f16` *(default)* \| `q8_0` \| `q4_0` | Quantizzazione KV cache per K e V (override granulari: `HEXAGON_KV_CACHE_TYPE_K`, `HEXAGON_KV_CACHE_TYPE_V`). **Sconsigliato `q8_0` su `HTP0`:** su `X2E-94-100` (`HTP v81`) dimezza quasi la KV (`-46,9%`), ma degrada il prefill del `-24%..-26%` e il decode del `-31%` (`d=16384`) fino a `-49%` (`d=32768`); mantenere `f16` per uso standard. |
 | `HEXAGON_THREADS` / `HEXAGON_THREADS_BATCH` | `12` *(default)* | Thread CPU usati per generazione e prompt batching. |
 | `HEXAGON_BATCH_SIZE` / `HEXAGON_UBATCH_SIZE` | `4096` / `512` *(default)* | Dimensione batch logico (`-b`) e micro-batch (`-ub`). |
@@ -292,7 +292,7 @@ node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable
 | :--- | :--- |
 | `.\setup-kilo.ps1 [-CheckOnly] [-VerifyOffline]` | Controllo prerequisiti, integrità runtime e conformità offline. |
 | `.\launch-kilo.ps1 [-CheckOnly] [-GenerateConfigOnly] [-NoAutoStart] [-Pure]` | Avvio integrato router + Kilo Code (o sola verifica / rigenerazione `kilo.json`). |
-| `.\launch-hexagon.ps1 [-Mode Direct \| Router] [-ListOnly] [-DryRun] [-CheckRuntime] [-Model <file>]` | Avvio diretto o router standalone di `llama-server.exe` senza Kilo (`llama-server.bat` / `llama-server-all.bat`). |
+| `.\launch-hexagon.ps1 [-Mode Direct \| Router] [-ListOnly] [-DryRun] [-CheckRuntime] [-SkipSync] [-Model <file>]` | Avvio diretto o router standalone di `llama-server.exe` senza Kilo (`llama-server.bat` / `llama-server-all.bat`). Con `-SkipSync` usa il binario gia' in `-BinPath` senza allineamento GenieX. |
 | `.\sync-geniex.ps1 [-Apply] [-UpdateGenieX] [-CheckOnly]` | Controllo e riallineamento manuale tra GenieX CLI e `llama.cpp`. |
 | `.\benchmark-hexagon.ps1 [-Models <lista>] [-Device <dev>] [-TensorSplit <pesi>] [-Depth <N>]` | Benchmark `llama-bench.exe` con telemetria offload (`cpuFallback`/`cpuSpillMiB`), contesto `-Depth` e consumi PMIC. |
 

@@ -203,8 +203,6 @@ export function buildRouterArgs(options: RouterArgsOptions): string[] {
     "--agent",
     "-lv",
     "3",
-    "--models-dir",
-    options.modelsDir,
     "--models-preset",
     options.iniPath,
     "--models-max",
@@ -269,6 +267,7 @@ export function buildDirectArgs(
   if (resolved.cacheTypeV) args.push("-ctv", resolved.cacheTypeV);
   if (model.tensorSplit) args.push("-ts", model.tensorSplit);
   if (model.mmproj) args.push("--mmproj", model.mmproj);
+  if (model.flags["override-kv"]) args.push("--override-kv", model.flags["override-kv"]);
   args.push("-m", model.model, "--alias", model.name);
   return args;
 }
@@ -660,7 +659,7 @@ export function isManagedRouterProcess(
 
   if (scope.modelsDir) {
     const modelsDirArg = getCliFlagValue(args, "--models-dir");
-    if (!modelsDirArg || normalizePathForCompare(modelsDirArg) !== normalizePathForCompare(scope.modelsDir)) {
+    if (modelsDirArg && normalizePathForCompare(modelsDirArg) !== normalizePathForCompare(scope.modelsDir)) {
       return false;
     }
   }

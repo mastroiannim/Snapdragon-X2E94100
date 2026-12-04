@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DiscoveredModel } from "./discovery.js";
+import { isNonPrimarySplitFile } from "./gguf.js";
 import {
   buildHexagonProvider as baseBuildHexagonProvider,
   DEFAULT_CONTEXT_WINDOW,
@@ -316,7 +317,7 @@ export function buildHexagonProvider(
   }
   if (options.liveModels) {
     for (const mid of options.liveModels) {
-      if (!mid || base.models[mid]) continue;
+      if (!mid || base.models[mid] || isNonPrimarySplitFile(mid)) continue;
       if (options.registry?.[mid]?.status === "incompatible") continue;
       const reg = options.registry?.[mid];
       const ctx =

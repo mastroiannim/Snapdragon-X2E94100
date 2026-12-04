@@ -279,6 +279,23 @@ describe("gguf.ts — parseGgufMetadata", () => {
     expect(noArchMeta.context_length).toBe(16384);
     expect(noArchMeta.block_count).toBe(24);
     expect(noArchMeta.embedding_length).toBe(0);
+
+    // Split shard metadata (split.no / split.count come UINT16)
+    const splitShardBytes = new GgufBuilder()
+      .header(2, 3)
+      .pushString("split.no").pushUint32(GGUF_TYPE.UINT16).pushUint16(1)
+      .pushString("split.count").pushUint32(GGUF_TYPE.UINT16).pushUint16(2)
+      .build();
+    const splitMeta = await parseGgufMetadata(writeFixture("split-shard-2", splitShardBytes));
+    expect(splitMeta.split_no).toBe(1);
+    expect(splitMeta.split_count).toBe(2);
+
+    const qwen4TokBytes = new GgufBuilder()
+      .header(1, 3)
+      .kvString("tokenizer.ggml.pre", "qwen4")
+      .build();
+    const qwen4TokMeta = await parseGgufMetadata(writeFixture("qwen4-pre-tokenizer", qwen4TokBytes));
+    expect(qwen4TokMeta.tokenizer_pre).toBe("qwen4");
   });
 
   it("gestisce general.architecture tardiva e ignora int32/int64 negativi", async () => {

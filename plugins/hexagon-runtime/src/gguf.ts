@@ -7,6 +7,13 @@
  */
 import { open, type FileHandle } from "node:fs/promises";
 
+export function isNonPrimarySplitFile(fileName: string): boolean {
+  const match = /-(\d+)-of-(\d+)(?:\.gguf)?$/i.exec(fileName);
+  if (!match) return false;
+  const shardIndex = Number.parseInt(match[1], 10);
+  return Number.isFinite(shardIndex) && shardIndex > 1;
+}
+
 export interface GgufMetadata {
   architecture: string;
   model_name: string;
@@ -19,6 +26,9 @@ export interface GgufMetadata {
   expert_used_count: number;
   sliding_window: number;
   file_type: number;
+  tokenizer_pre?: string;
+  split_no?: number;
+  split_count?: number;
   file_size_bytes: number;
   size_gb: number;
   quant_name: string;
@@ -177,6 +187,20 @@ class BufferedGgufReader {
     return magic;
   }
 
+  async readUint16(): Promise<number> {
+    await this.ensureBytes(2, "GGUF file truncated or incomplete");
+    const val = this.view.getUint16(this.bufPos, true);
+    this.bufPos += 2;
+    return val;
+  }
+
+  async readInt16(): Promise<number> {
+    await this.ensureBytes(2, "GGUF file truncated or incomplete");
+    const val = this.view.getInt16(this.bufPos, true);
+    this.bufPos += 2;
+    return val;
+  }
+
   async readUint32(): Promise<number> {
     await this.ensureBytes(4, "GGUF file truncated or incomplete");
     const val = this.view.getUint32(this.bufPos, true);
@@ -288,7 +312,7 @@ async function skipArray(reader: BufferedGgufReader, depth: number): Promise<voi
 }
 
 function isTrackedNumericKey(key: string): boolean {
-  if (key === "general.file_type") return true;
+  if (key === "general.file_type" || key === "split.no" || key === "split.count") return true;
   return ARCHITECTURE_FIELDS.some((field) => key.endsWith(`.${field}`));
 }
 
@@ -323,6 +347,7 @@ export async function parseGgufMetadata(filePath: string): Promise<GgufMetadata>
   let fileSize = 0n;
   let architecture = "";
   let modelName = "";
+  let tokenizerPre = "";
   const numericKvs = new Map<string, bigint>();
 
   try {
@@ -369,12 +394,28 @@ export async function parseGgufMetadata(filePath: string): Promise<GgufMetadata>
               MAX_STRING_LENGTH,
               "GGUF metadata string length invalid",
             );
+          } else if (key === "tokenizer.ggml.pre") {
+            tokenizerPre = await reader.readString(
+              sLen,
+              MAX_STRING_LENGTH,
+              "GGUF metadata string length invalid",
+            );
           } else {
             if (sLen > MAX_STRING_LENGTH || sLen > reader.remainingBytes()) {
               throw new Error("GGUF metadata string length invalid");
             }
             await reader.skip(sLen);
           }
+          break;
+        }
+        case 2: {
+          const v = BigInt(await reader.readUint16());
+          if (isTrackedNumericKey(key)) numericKvs.set(key, v);
+          break;
+        }
+        case 3: {
+          const v = await reader.readInt16();
+          if (v >= 0 && isTrackedNumericKey(key)) numericKvs.set(key, BigInt(v));
           break;
         }
         case 4: {
@@ -437,6 +478,8 @@ export async function parseGgufMetadata(filePath: string): Promise<GgufMetadata>
   const sizeGb = Math.round((fileSizeBytes / 1_073_741_824) * 100) / 100;
   const quantName = QUANT_NAME_BY_FILE_TYPE[fileType] ?? `Type_${fileType}`;
   const isMoe = expertCount > 0 && expertUsedCount > 0;
+  const splitNoVal = numericKvs.get("split.no");
+  const splitCountVal = numericKvs.get("split.count");
 
   return {
     architecture,
@@ -450,6 +493,9 @@ export async function parseGgufMetadata(filePath: string): Promise<GgufMetadata>
     expert_used_count: expertUsedCount,
     sliding_window: slidingWindow,
     file_type: fileType,
+    ...(tokenizerPre ? { tokenizer_pre: tokenizerPre } : {}),
+    ...(splitNoVal !== undefined ? { split_no: Number(splitNoVal) } : {}),
+    ...(splitCountVal !== undefined ? { split_count: Number(splitCountVal) } : {}),
     file_size_bytes: fileSizeBytes,
     size_gb: sizeGb,
     quant_name: quantName,

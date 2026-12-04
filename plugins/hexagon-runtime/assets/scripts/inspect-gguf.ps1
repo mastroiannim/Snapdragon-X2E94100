@@ -32,6 +32,7 @@ using System.Text;
 public class GgufModelMeta {
     public string Architecture = "";
     public string ModelName = "";
+    public string TokenizerPre = "";
     public ulong ContextLength = 0;
     public ulong EmbeddingLength = 0;
     public ulong BlockCount = 0;
@@ -41,6 +42,8 @@ public class GgufModelMeta {
     public ulong ExpertUsedCount = 0;
     public ulong SlidingWindow = 0;
     public uint FileType = 0;
+    public ulong SplitNo = 0;
+    public ulong SplitCount = 0;
     public ulong FileSizeBytes = 0;
     public string QuantName = "UNKNOWN";
 
@@ -132,7 +135,7 @@ public class GgufModelMeta {
     }
 
     private static bool IsTrackedNumericKey(string key) {
-        if (key == "general.file_type") return true;
+        if (key == "general.file_type" || key == "split.no" || key == "split.count") return true;
         for (int i = 0; i < ArchitectureFields.Length; i++) {
             if (key.EndsWith("." + ArchitectureFields[i], StringComparison.Ordinal)) {
                 return true;
@@ -199,6 +202,13 @@ public class GgufModelMeta {
                         string s = Encoding.UTF8.GetString(ReadExactBytes(fs, br, sLen, MaxStringLength, "GGUF metadata string length invalid"));
                         if (key == "general.architecture") m.Architecture = s;
                         if (key == "general.name") m.ModelName = s;
+                        if (key == "tokenizer.ggml.pre") m.TokenizerPre = s;
+                    } else if (valType == 2) { // uint16
+                        ulong v = br.ReadUInt16();
+                        if (IsTrackedNumericKey(key)) numericKvs[key] = v;
+                    } else if (valType == 3) { // int16
+                        short v = br.ReadInt16();
+                        if (v >= 0 && IsTrackedNumericKey(key)) numericKvs[key] = (ulong)v;
                     } else if (valType == 4) { // uint32
                         ulong v = br.ReadUInt32();
                         if (IsTrackedNumericKey(key)) numericKvs[key] = v;
@@ -215,8 +225,6 @@ public class GgufModelMeta {
                         SkipArray(fs, br, 0);
                     } else if (valType == 0 || valType == 1 || valType == 7) {
                         SkipBytes(fs, 1);
-                    } else if (valType == 2 || valType == 3) {
-                        SkipBytes(fs, 2);
                     } else if (valType == 6) {
                         SkipBytes(fs, 4);
                     } else if (valType == 12) {
@@ -234,6 +242,9 @@ public class GgufModelMeta {
         if (numericKvs.TryGetValue("general.file_type", out fileTypeVal) && fileTypeVal <= uint.MaxValue) {
             m.FileType = (uint)fileTypeVal;
         }
+        ulong splitVal;
+        if (numericKvs.TryGetValue("split.no", out splitVal)) m.SplitNo = splitVal;
+        if (numericKvs.TryGetValue("split.count", out splitVal)) m.SplitCount = splitVal;
         m.ContextLength = ResolveField(numericKvs, m.Architecture, "context_length");
         m.EmbeddingLength = ResolveField(numericKvs, m.Architecture, "embedding_length");
         m.BlockCount = ResolveField(numericKvs, m.Architecture, "block_count");
@@ -290,6 +301,7 @@ try {
     $out = [PSCustomObject]@{
         architecture = $meta.Architecture
         model_name = $meta.ModelName
+        tokenizer_pre = $meta.TokenizerPre
         context_length = [long]$meta.ContextLength
         embedding_length = [long]$meta.EmbeddingLength
         block_count = [long]$meta.BlockCount
@@ -299,6 +311,8 @@ try {
         expert_used_count = [long]$meta.ExpertUsedCount
         sliding_window = [long]$meta.SlidingWindow
         file_type = [long]$meta.FileType
+        split_no = [long]$meta.SplitNo
+        split_count = [long]$meta.SplitCount
         file_size_bytes = [long]$meta.FileSizeBytes
         size_gb = [math]::Round($meta.FileSizeBytes / 1GB, 2)
         quant_name = $meta.QuantName

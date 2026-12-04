@@ -7,7 +7,7 @@
 import { mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { installProviderConfig } from "./config.js";
-import { parseGgufMetadata, type GgufMetadata } from "./gguf.js";
+import { isNonPrimarySplitFile, parseGgufMetadata, type GgufMetadata } from "./gguf.js";
 import { TESTED_CONTEXT_WINDOWS } from "./models.js";
 import { nodeIsDirectory, nodeListDir, nodeWriteFile } from "./os.js";
 import { parseModelsIni } from "./process.js";
@@ -64,6 +64,7 @@ export interface OptimalConfig {
   threadsBatch: number;
   batchSize: number;
   ubatchSize: number;
+  overrideKv?: string;
 }
 
 export interface DiscoveredModel {
@@ -75,6 +76,7 @@ export interface DiscoveredModel {
   device: string;
   tensorSplit?: string;
   contextWindow: number;
+  overrideKv?: string;
   strategy: string;
   metadata?: GgufMetadata;
   mmprojPath?: string;
@@ -96,6 +98,8 @@ export interface InspectOptions {
   exec?: ExecFn;
   scriptPath?: string;
 }
+
+export { isNonPrimarySplitFile };
 
 /** Verifica se il nome file e' un artefatto proiettore multimodale. */
 export function isMmprojFile(fileName: string): boolean {
@@ -335,6 +339,9 @@ export function calculateOptimalConfig(
     contextSize = Math.min(contextSize, metaCtxLen);
   }
 
+  const tokPre = (meta.tokenizer_pre ?? "").trim().toLowerCase();
+  const overrideKv = tokPre === "qwen4" ? "tokenizer.ggml.pre=str:qwen35" : undefined;
+
   return {
     device,
     tensorSplit,
@@ -348,6 +355,7 @@ export function calculateOptimalConfig(
     threadsBatch: resolvedTuning.threadsBatch,
     batchSize: resolvedTuning.batchSize,
     ubatchSize: resolvedTuning.ubatchSize,
+    ...(overrideKv ? { overrideKv } : {}),
   };
 }
 
@@ -521,6 +529,8 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
       const list = mmprojByDir.get(entry.dirPath) ?? [];
       list.push(entry.filePath);
       mmprojByDir.set(entry.dirPath, list);
+    } else if (isNonPrimarySplitFile(entry.fileName)) {
+      continue;
     } else {
       const id = entry.fileName.replace(/\.gguf$/i, "");
       const existing = modelMap.get(id);
@@ -609,18 +619,21 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
       };
     }
 
-    const isSupported = isArchitectureSupported(meta?.architecture);
+    const isSecondarySplit = typeof meta?.split_no === "number" && meta.split_no > 0;
+    const isSupported = !isSecondarySplit && isArchitectureSupported(meta?.architecture);
     const status: ModelStatus =
       !isSupported || isRegistryIncompatible
         ? "incompatible"
         : isCertified
           ? "certified"
           : "untested";
-    const strategy = !isSupported
-      ? `Incompatibile: architettura '${meta?.architecture ?? "sconosciuta"}' non supportata dal runtime llama.cpp installato`
-      : isRegistryIncompatible
-        ? `Incompatibile: ${registryEntry?.error ?? "marcato INCOMPATIBLE in models-registry.json"}`
-        : config.strategy;
+    const strategy = isSecondarySplit
+      ? `Incompatibile: shard split secondario (split.no=${meta?.split_no}); caricare dal primo shard`
+      : !isSupported
+        ? `Incompatibile: architettura '${meta?.architecture ?? "sconosciuta"}' non supportata dal runtime llama.cpp installato`
+        : isRegistryIncompatible
+          ? `Incompatibile: ${registryEntry?.error ?? "marcato INCOMPATIBLE in models-registry.json"}`
+          : config.strategy;
 
     const device = isRegistryCertified && registryEntry.device ? registryEntry.device : config.device;
     const tensorSplit =
@@ -645,6 +658,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
       device,
       tensorSplit,
       contextWindow,
+      ...(config.overrideKv ? { overrideKv: config.overrideKv } : {}),
       strategy,
       metadata: meta,
       mmprojPath,
@@ -710,6 +724,7 @@ export function formatModelIniSection(model: DiscoveredModel): string[] {
     `device = ${model.device}`,
     ...(model.tensorSplit ? [`tensor-split = ${model.tensorSplit}`] : []),
     `ctx-size = ${model.contextWindow}`,
+    ...(model.overrideKv ? [`override-kv = ${model.overrideKv}`] : []),
     ...(model.mmprojPath ? [`mmproj = ${model.mmprojPath}`] : []),
     "",
   ];

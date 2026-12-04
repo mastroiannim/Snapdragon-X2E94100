@@ -605,7 +605,7 @@ export function renderLlamaSwapConfig(
           ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
           ctxSize: model.contextWindow,
           ...(model.mmprojPath ? { mmproj: model.mmprojPath } : {}),
-          flags: {},
+          flags: model.overrideKv ? { "override-kv": model.overrideKv } : {},
         },
         globals,
         {
@@ -999,6 +999,7 @@ export async function syncLlamaSwapConfigFromIni(
       tensorSplit: m.tensorSplit,
       contextWindow: m.ctxSize ?? 65_536,
       strategy: "INI",
+      ...(m.flags["override-kv"] ? { overrideKv: m.flags["override-kv"] } : {}),
       mmprojPath: m.mmproj,
     })),
   );

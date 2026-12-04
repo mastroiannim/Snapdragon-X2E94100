@@ -123,6 +123,23 @@ function Test-FrontendRuntime($Frontend, [string]$Commit) {
         $Frontend.Devices -match '\bHTP0\b' -and $Frontend.Devices -match '\bGPUOpenCL\b')
 }
 
+function Get-PropValue($Object, [string]$Name) {
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $Object[$Name] }
+        return $null
+    }
+    if ($Object.PSObject.Properties[$Name]) { return $Object.$Name }
+    return $null
+}
+
+function Get-HttpStatusCode($Exception) {
+    $resp = Get-PropValue $Exception 'Response'
+    $code = Get-PropValue $resp 'StatusCode'
+    if ($null -ne $code) { return [int]$code }
+    return $null
+}
+
 function Get-RuntimeJson([string]$Url) {
     # Invoke-RestMethod puo' emettere un array JSON come un solo oggetto di pipeline.
     # Assegna prima il risultato: il return della variabile ne enumera gli elementi.
@@ -138,11 +155,9 @@ function Get-RuntimeJson([string]$Url) {
         $data = Invoke-RestMethod -Uri $Url -Headers $headers -TimeoutSec 30
         return $data
     } catch {
-        if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
-            $statusCode = [int]$_.Exception.Response.StatusCode
-            if ($statusCode -eq 403 -or $statusCode -eq 429) {
-                throw "Rate-limit GitHub API (HTTP $statusCode) su $Url. Impostare `$env:GITHUB_TOKEN per passare da 60 a 5000 req/h."
-            }
+        $statusCode = Get-HttpStatusCode $_.Exception
+        if ($statusCode -eq 403 -or $statusCode -eq 429) {
+            throw "Rate-limit GitHub API (HTTP $statusCode) su $Url. Impostare `$env:GITHUB_TOKEN per passare da 60 a 5000 req/h."
         }
         throw
     }
@@ -158,11 +173,133 @@ function Get-TagCommit([string]$Tag) {
     return $object.sha
 }
 
+function Get-PublishedReleaseByTag([string]$Base, [string]$Tag) {
+    try {
+        return (Get-RuntimeJson "$Base/releases/tags/$Tag")
+    } catch {
+        # Un tag Git puo' esistere senza una GitHub Release pubblicata (HTTP 404).
+        if ((Get-HttpStatusCode $_.Exception) -eq 404) { return $null }
+        throw
+    }
+}
+
+function Select-WindowsArm64Asset($Release, [string]$Tag, [switch]$Strict) {
+    $assets = Get-PropValue $Release 'assets'
+    if ($null -eq $assets) {
+        if ($Strict) { throw "Asset Windows ARM64 CPU assente o ambiguo nella release $Tag." }
+        return $null
+    }
+    $asset = @($assets | Where-Object { $_.name -match 'bin-win-cpu-arm64\.zip$' })
+    if ($asset.Count -ne 1) {
+        if ($Strict) { throw "Asset Windows ARM64 CPU assente o ambiguo nella release $Tag." }
+        return $null
+    }
+    $digest = Get-PropValue $asset[0] 'digest'
+    if (-not $digest -or $digest -notmatch '^sha256:[a-fA-F0-9]{64}$') {
+        if ($Strict) { throw "SHA-256 dell'asset $($asset[0].name) non disponibile su GitHub." }
+        return $null
+    }
+    return $asset[0]
+}
+
+function Test-CompatibleRuntimeCompare($Compare, [int]$MaxDistance = 3) {
+    if ($null -eq $Compare) { return $false }
+    $status = Get-PropValue $Compare 'status'
+    if ($status -notin @('ahead', 'behind')) { return $false }
+    $ahead = Get-PropValue $Compare 'ahead_by'
+    $behind = Get-PropValue $Compare 'behind_by'
+    if ($null -eq $ahead -or $null -eq $behind) { return $false }
+    $distance = [int]$ahead + [int]$behind
+    if ($distance -lt 1 -or $distance -gt $MaxDistance) { return $false }
+    $rawFiles = Get-PropValue $Compare 'files'
+    if ($null -eq $rawFiles) { return $false }
+    $files = @($rawFiles)
+    if ($files.Count -eq 0) { return $false }
+    foreach ($file in $files) {
+        $path = [string](Get-PropValue $file 'filename')
+        # common/* (llama-common.dll), include/* (llama.h), src/* e tools/* toccano confini ABI con i frontend.
+        if ($path -match '^(?:common|include|src|tools)/') { return $false }
+        if ($path -match '^ggml/include/') {
+            if ((Get-PropValue $file 'status') -ne 'modified') { return $false }
+            $deletions = Get-PropValue $file 'deletions'
+            if ($null -eq $deletions -or [int]$deletions -ne 0) { return $false }
+            $patch = [string](Get-PropValue $file 'patch')
+            if ([string]::IsNullOrWhiteSpace($patch)) { return $false }
+            foreach ($line in ($patch -split "`r?`n")) {
+                if ($line.StartsWith('+') -and -not $line.StartsWith('+++')) {
+                    $added = $line.Substring(1)
+                    if ($added -notmatch '^\s*(?://.*|/\*.*|\*.*|#define\s+[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?(?:\s+[^\\]*)?)?$') {
+                        return $false
+                    }
+                }
+            }
+        }
+    }
+    return $true
+}
+
+function Find-CompatibleNeighborRelease([string]$Base, [string]$ResolvedCommit, [int]$AnchorBuild, [hashtable]$TagCommitCache, [int[]]$Offsets) {
+    foreach ($offset in $Offsets) {
+        $buildNum = $AnchorBuild + $offset
+        if ($buildNum -lt 1) { continue }
+        $candidate = "b$buildNum"
+        $candSha = $null
+        if ($TagCommitCache.ContainsKey($candidate)) {
+            $candSha = $TagCommitCache[$candidate]
+        } else {
+            try {
+                $candSha = Get-TagCommit $candidate
+                $TagCommitCache[$candidate] = $candSha
+            } catch {
+                if ((Get-HttpStatusCode $_.Exception) -eq 404) { continue }
+                throw
+            }
+        }
+        if (-not $candSha -or $candSha -eq $ResolvedCommit) { continue }
+        $candRelease = Get-PublishedReleaseByTag $Base $candidate
+        if (-not $candRelease) { continue }
+        $candAsset = Select-WindowsArm64Asset $candRelease $candidate
+        if (-not $candAsset) { continue }
+        $cmp = $null
+        try {
+            $cmp = Get-RuntimeJson "$Base/compare/${ResolvedCommit}...${candSha}"
+        } catch {
+            if ((Get-HttpStatusCode $_.Exception) -eq 404) { continue }
+            throw
+        }
+        if (Test-CompatibleRuntimeCompare $cmp 3) {
+            return [pscustomobject]@{
+                Tag                 = $candidate
+                Commit              = $candSha
+                Url                 = $candAsset.browser_download_url
+                Size                = [long]$candAsset.size
+                Sha256              = $candAsset.digest.Substring(7)
+                RequestedCommit     = $ResolvedCommit
+                AbiVerifiedFallback = $true
+                CompareDistance     = ([int]$cmp.ahead_by + [int]$cmp.behind_by)
+            }
+        }
+    }
+    return $null
+}
+
 function Get-LlamaReleaseAsset([string]$Commit) {
     $base = 'https://api.github.com/repos/ggml-org/llama.cpp'
-    $resolved = (Get-RuntimeJson "$base/commits/$Commit").sha
+    try {
+        $resolved = (Get-RuntimeJson "$base/commits/$Commit").sha
+    } catch {
+        $statusCode = Get-HttpStatusCode $_.Exception
+        if ($statusCode -eq 404 -or $statusCode -eq 422) {
+            throw "Commit GenieX $Commit non trovato su ggml-org/llama.cpp (HTTP $statusCode)."
+        }
+        throw
+    }
     if (-not (Test-CommitEqual $resolved $Commit)) { throw 'Commit GenieX non risolto da GitHub.' }
     $tag = $null
+    $release = $null
+    $estimate = $null
+    $tagCommitCache = @{}
+    $tagsWithoutRelease = [System.Collections.Generic.List[string]]::new()
     # Stima usata solo per cercare: ogni candidato deve poi avere esattamente lo SHA richiesto.
     $latest = @(Get-RuntimeJson "$base/releases?per_page=5") | Where-Object { $_.tag_name -match '^b\d+$' } | Select-Object -First 1
     if ($latest) {
@@ -170,32 +307,65 @@ function Get-LlamaReleaseAsset([string]$Commit) {
         $estimate = [int]$latest.tag_name.Substring(1) - [int]$compare.ahead_by + [int]$compare.behind_by
         foreach ($offset in @(0, -1, 1, -2, 2, -3, 3, -4, 4)) {
             $candidate = "b$($estimate + $offset)"
-            try { $candidateCommit = Get-TagCommit $candidate } catch {
+            try {
+                $candidateCommit = Get-TagCommit $candidate
+                $tagCommitCache[$candidate] = $candidateCommit
+            } catch {
                 # Un 404 e' atteso per b* senza tag; gli altri errori non autorizzano fallback approssimativi.
-                if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response -and
-                    [int]$_.Exception.Response.StatusCode -eq 404) { continue }
+                if ((Get-HttpStatusCode $_.Exception) -eq 404) { continue }
                 throw
             }
-            if ($candidateCommit -eq $resolved) { $tag = $candidate; break }
+            if ($candidateCommit -eq $resolved) {
+                $release = Get-PublishedReleaseByTag $base $candidate
+                if ($release) { $tag = $candidate }
+                elseif (-not $tagsWithoutRelease.Contains($candidate)) { $tagsWithoutRelease.Add($candidate) }
+                break
+            }
         }
     }
-    if (-not $tag) {
+    if (-not $tag -and $tagsWithoutRelease.Count -eq 0) {
         for ($page = 1; $page -le 10; $page++) {
             $tags = @(Get-RuntimeJson "$base/tags?per_page=100&page=$page")
-            $match = $tags | Where-Object { $_.commit.sha -eq $resolved } | Select-Object -First 1
-            if ($match) { $tag = $match.name; break }
-            if ($tags.Count -lt 100) { break }
+            $matches = @($tags | Where-Object { $_.commit.sha -eq $resolved })
+            foreach ($match in $matches) {
+                $candidate = [string]$match.name
+                $release = Get-PublishedReleaseByTag $base $candidate
+                if ($release) { $tag = $candidate; break }
+                if (-not $tagsWithoutRelease.Contains($candidate)) { $tagsWithoutRelease.Add($candidate) }
+            }
+            if ($tag -or $tags.Count -lt 100) { break }
         }
     }
-    if (-not $tag) { throw "Nessuna release identificata per il commit GenieX $Commit. Installazione esistente conservata." }
-    $release = Get-RuntimeJson "$base/releases/tags/$tag"
-    $asset = @($release.assets | Where-Object { $_.name -match 'bin-win-cpu-arm64\.zip$' })
-    if ($asset.Count -ne 1) { throw "Asset Windows ARM64 CPU assente o ambiguo nella release $tag." }
-    if (-not ($asset[0].PSObject.Properties.Name -contains 'digest') -or $asset[0].digest -notmatch '^sha256:[a-fA-F0-9]{64}$') {
-        throw "SHA-256 dell'asset $($asset[0].name) non disponibile su GitHub."
+    if ($tag -and $release) {
+        $selectedAsset = Select-WindowsArm64Asset $release $tag -Strict
+        return [pscustomobject]@{ Tag = $tag; Commit = $resolved; Url = $selectedAsset.browser_download_url;
+            Size = [long]$selectedAsset.size; Sha256 = $selectedAsset.digest.Substring(7) }
     }
-    return [pscustomobject]@{ Tag = $tag; Commit = $resolved; Url = $asset[0].browser_download_url;
-        Size = [long]$asset[0].size; Sha256 = $asset[0].digest.Substring(7) }
+
+    # Se il tag esatto (es. b12949) non ha release pubblicata, cerca una release adiacente
+    # entro <=3 commit lineari e senza modifiche ai confini ABI (common/, include/, src/, tools/).
+    $anchorBuild = $null
+    $fallbackOffsets = @(0, 1, -1, 2, -2, 3, -3)
+    foreach ($unreleased in $tagsWithoutRelease) {
+        if ($unreleased -match '^b(\d+)$') {
+            $anchorBuild = [int]$Matches[1]
+            $fallbackOffsets = @(1, -1, 2, -2, 3, -3)
+            break
+        }
+    }
+    if ($null -eq $anchorBuild -and $null -ne $estimate) {
+        $anchorBuild = [int]$estimate
+    }
+    if ($null -ne $anchorBuild) {
+        $neighbor = Find-CompatibleNeighborRelease $base $resolved $anchorBuild $tagCommitCache $fallbackOffsets
+        if ($neighbor) { return $neighbor }
+    }
+
+    if ($tagsWithoutRelease.Count -gt 0) {
+        $tagList = $tagsWithoutRelease -join ', '
+        throw "Nessuna release pubblicata su ggml-org/llama.cpp per il commit GenieX $Commit (tag $tagList senza GitHub Release o asset binari e nessun build adiacente ABI-compatibile trovato; HTTP 404)."
+    }
+    throw "Nessuna release identificata per il commit GenieX $Commit."
 }
 
 function Get-RuntimeArchive($Asset, [string]$Destination) {
@@ -384,6 +554,9 @@ function Sync-HexagonRuntime {
         if (-not (Test-GenieFiles $genie $stage)) { throw 'Verifica SHA-256 dei file GenieX in staging fallita.' }
         $stagedFrontend = Get-FrontendRuntime $stage
         if (-not (Test-FrontendRuntime $stagedFrontend $genie.Commit)) { throw 'Frontend in staging non allineato o device HTP0/GPUOpenCL non enumerati.' }
+        foreach ($companion in @('llama-cli.exe', 'llama-bench.exe')) {
+            [void](Invoke-RuntimeNative (Join-Path $stage $companion) '--version' $stage)
+        }
         $manifestFiles = @(Get-ChildItem -LiteralPath $stage -File | Where-Object { $_.Name -ne 'hexagon-runtime.json' } | ForEach-Object {
             [pscustomobject]@{ Name = $_.Name; Size = $_.Length; Sha256 = (Get-FileSha256 $_.FullName) }
         })
@@ -401,7 +574,7 @@ function Sync-HexagonRuntime {
         $newPlaced = $true
         if (-not (Test-FrontendRuntime (Get-FrontendRuntime $BinPath) $genie.Commit)) { throw 'Verifica dopo la sostituzione fallita.' }
     } catch {
-        $failure = $_.Exception.Message
+        $failure = $_.Exception.Message.TrimEnd('.')
         try {
             if ($newPlaced -and (Test-Path -LiteralPath $BinPath)) { Remove-Item -LiteralPath $BinPath -Recurse -Force }
             if ($oldMoved) { Move-RuntimeDirectory $backup $BinPath; $oldMoved = $false }
@@ -419,8 +592,12 @@ function Sync-HexagonRuntime {
         Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
     }
     if ($restartError) { throw "Runtime aggiornato, ma riavvio del server non completato: $restartError. Backup: $backup" }
+    $doneMessage = 'Runtime installato/aggiornato e verificato; backup precedente conservato se presente.'
+    if (Get-PropValue $asset 'AbiVerifiedFallback') {
+        $doneMessage = "Runtime installato/aggiornato e verificato (frontend $($asset.Tag) compatibile ABI con GenieX $($genie.Commit)); backup precedente conservato se presente."
+    }
     return [pscustomobject]@{ Updated = $true; Commit = $genie.Commit; Files = @($genie.Files.Name);
-        Backup = $(if ($oldMoved) { $backup } else { '' }); Message = 'Runtime installato/aggiornato e verificato; backup precedente conservato se presente.' }
+        Backup = $(if ($oldMoved) { $backup } else { '' }); Message = $doneMessage }
 }
 
 function Get-HexagonRuntimeStatus {
