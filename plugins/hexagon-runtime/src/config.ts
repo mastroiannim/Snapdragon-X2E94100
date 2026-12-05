@@ -203,6 +203,13 @@ export function buildCandidatePool(options: BuildCandidatePoolOptions): {
   const candidateMap = new Map<string, ModelCandidateInfo>();
   const registry = options.registry;
   const testedIds = options.testedIds;
+  const hasDiscoveredSnapshot = options.discoveredModels !== undefined;
+  const discoveredIds = new Set((options.discoveredModels ?? []).map((m) => m.id));
+  const incompatibleDiscovered = new Set(
+    (options.discoveredModels ?? [])
+      .filter((m) => m.status === "incompatible")
+      .map((m) => m.id),
+  );
 
   const addCandidate = (
     id: string,
@@ -214,7 +221,13 @@ export function buildCandidatePool(options: BuildCandidatePoolOptions): {
   ) => {
     if (!id || candidateMap.has(id)) return;
     const reg = registry?.[id];
-    if (reg?.status === "incompatible" || partial.status === "incompatible") return;
+    if (
+      reg?.status === "incompatible" ||
+      partial.status === "incompatible" ||
+      incompatibleDiscovered.has(id)
+    ) {
+      return;
+    }
     const isTested = testedIds ? id in testedIds : false;
     candidateMap.set(id, {
       id,
@@ -238,6 +251,7 @@ export function buildCandidatePool(options: BuildCandidatePoolOptions): {
     });
   }
   for (const [id, cfg] of Object.entries(options.ini?.models ?? {})) {
+    if (hasDiscoveredSnapshot && !discoveredIds.has(id)) continue;
     addCandidate(id, { device: cfg.device });
   }
   for (const id of options.extraIds ?? []) {
@@ -249,7 +263,8 @@ export function buildCandidatePool(options: BuildCandidatePoolOptions): {
 
 /**
  * Risolve un riferimento modello (model, small_model o agente): usa override esplicito
- * se presente, sostituisce il default legacy se assente dai modelli reali, altrimenti preserva.
+ * se presente, sostituisce il default legacy (o qualsiasi `hexagon/*` rimosso quando
+ * `pruneMissingHexagonRef` e' attivo) se assente dai modelli reali, altrimenti preserva.
  */
 export function resolveConfiguredModelRef(options: {
   existingValue: string | undefined;
@@ -257,16 +272,21 @@ export function resolveConfiguredModelRef(options: {
   discoveredId: string;
   legacyDefaultId?: string;
   hasRealDiscovery: boolean;
+  pruneMissingHexagonRef?: boolean;
   candidateMap: Map<string, ModelCandidateInfo>;
 }): string {
   if (options.explicitOverride) return `hexagon/${options.explicitOverride}`;
   if (!options.existingValue) return `hexagon/${options.discoveredId}`;
-  if (options.hasRealDiscovery && options.existingValue.startsWith("hexagon/")) {
+  if (options.existingValue.startsWith("hexagon/")) {
     const existingId = options.existingValue.slice("hexagon/".length);
     const isLegacyOrDefault =
       LEGACY_DEFAULT_MODEL_IDS.has(existingId) ||
       (options.legacyDefaultId !== undefined && existingId === options.legacyDefaultId);
-    if (isLegacyOrDefault && !options.candidateMap.has(existingId)) {
+    const missingFromDiscovery = !options.candidateMap.has(existingId);
+    if (
+      (options.hasRealDiscovery && missingFromDiscovery && (isLegacyOrDefault || options.pruneMissingHexagonRef)) ||
+      (!options.hasRealDiscovery && options.pruneMissingHexagonRef && missingFromDiscovery)
+    ) {
       return `hexagon/${options.discoveredId}`;
     }
   }
@@ -301,6 +321,19 @@ export function buildHexagonProvider(
           models: {},
         }
       : baseBuildHexagonProvider(ini, options.registry);
+  if (options.discoveredModels !== undefined) {
+    const validDiscoveredIds = new Set(
+      options.discoveredModels
+        .filter((m) => m.id && m.status !== "incompatible" && options.registry?.[m.id]?.status !== "incompatible")
+        .map((m) => m.id),
+    );
+    const liveIds = new Set((options.liveModels ?? []).filter(Boolean));
+    for (const id of Object.keys(base.models)) {
+      if (!validDiscoveredIds.has(id) && !liveIds.has(id)) {
+        delete base.models[id];
+      }
+    }
+  }
   if (options.discoveredModels) {
     for (const m of options.discoveredModels) {
       if (!m.id || m.status === "incompatible") continue;
@@ -399,11 +432,35 @@ export interface SetupConfigOptions {
   mainModel?: string;
   smallModel?: string;
   pluginSpecifier?: string;
+  /** Se true, evita di sovrascrivere un kilo.json portabile ("models": {}, "hexagon/default") durante sync automatici. */
+  preservePortableBaseline?: boolean;
   readFile?: ReadFileFn;
   writeFile?: WriteFileFn;
   exists?: (path: string) => boolean | Promise<boolean>;
   mkdir?: MkdirFn;
   now?: NowFn;
+}
+
+/** Verifica se un kilo.json esistente usa la configurazione base portabile senza modelli locali materiali. */
+export function isPortablePlaceholderConfig(cfg: KiloConfig): boolean {
+  const providers = cfg.provider as Record<string, unknown> | undefined;
+  const hex = providers?.hexagon as Record<string, unknown> | undefined;
+  if (!hex || typeof hex !== "object" || Array.isArray(hex)) return false;
+  const models = hex.models;
+  if (models !== undefined) {
+    if (typeof models !== "object" || models === null || Array.isArray(models)) return false;
+    if (Object.keys(models).length > 0) return false;
+  }
+  const defaultRef = `hexagon/${DEFAULT_MODEL_ID}`;
+  if (cfg.model !== undefined && cfg.model !== defaultRef) return false;
+  if (cfg.small_model !== undefined && cfg.small_model !== defaultRef) return false;
+  if (cfg.agent?.explore?.model !== undefined && cfg.agent.explore.model !== defaultRef) {
+    return false;
+  }
+  if (cfg.agent?.ask?.model !== undefined && cfg.agent.ask.model !== defaultRef) {
+    return false;
+  }
+  return true;
 }
 
 export interface SetupResult {
@@ -727,6 +784,34 @@ export async function installProviderConfig(
   const mainModel = options.mainModel ?? selected.mainModel;
   const smallModel = options.smallModel ?? selected.smallModel;
 
+  const hasExplicitSetupOverride = Boolean(
+    options.mainModel ||
+      options.smallModel ||
+      options.host ||
+      options.port ||
+      options.backend ||
+      options.binPath ||
+      options.orchestrator ||
+      options.llamaSwapExe,
+  );
+  if (
+    options.preservePortableBaseline &&
+    options.workspaceDir &&
+    fileExisted &&
+    !hasExplicitSetupOverride &&
+    isPortablePlaceholderConfig(existing)
+  ) {
+    return {
+      updated: false,
+      targetPath,
+      modelCount: modelKeys.length,
+      mainModel,
+      smallModel,
+      ...(resolvedBackend ? { backend: resolvedBackend } : {}),
+      ...(resolvedOrchestrator ? { orchestrator: resolvedOrchestrator } : {}),
+    };
+  }
+
   const mergedProviders = { ...existingProviders, hexagon: provider };
 
   const existingPlugins = Array.isArray(existing.plugin) ? existing.plugin : [];
@@ -747,6 +832,10 @@ export async function installProviderConfig(
     ? cleanedPlugins
     : [...cleanedPlugins, defaultPlugin];
 
+  const pruneMissingHexagonRef =
+    options.discoveredModels !== undefined ||
+    (resolvedBackend === "geniex-native" && options.liveModels !== undefined);
+
   const resolveModelField = (
     existingValue: string | undefined,
     explicitOverride: string | undefined,
@@ -757,6 +846,7 @@ export async function installProviderConfig(
       explicitOverride,
       discoveredId,
       hasRealDiscovery,
+      pruneMissingHexagonRef,
       candidateMap,
     });
 

@@ -257,6 +257,50 @@ public class HexagonCliFixture {
     Assert-True ($overrideArgs -match '-m\s+hexagon/Custom' -and $overrideArgs -match '--agent\s+ask') "Atteso -m esplicito con -Model, ottenuto: $overrideArgs"
     Write-Host 'PASS launch-kilo.ps1 preserva agent.ask.model senza -m implicito'
 
+    # 12. launch-kilo.ps1 preserva un kilo.json portabile valido ("models": {}, "hexagon/default") senza iniettare modelli locali su disco
+    $portableWs = Join-Path $root 'portable-ws'
+    [void][IO.Directory]::CreateDirectory((Join-Path $portableWs '.kilo\agents'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $portableWs 'plugins\hexagon-runtime\dist'))
+    Copy-Item -LiteralPath (Join-Path $repo 'launch-kilo.ps1') -Destination (Join-Path $portableWs 'launch-kilo.ps1')
+    Copy-Item -Path (Join-Path $repo '.kilo\agents\*.md') -Destination (Join-Path $portableWs '.kilo\agents')
+    Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\dist\*') -Destination (Join-Path $portableWs 'plugins\hexagon-runtime\dist') -Recurse -Force
+    $portableCfgObj = [ordered]@{
+        '$schema'   = 'https://app.kilo.ai/config.json'
+        plugin      = @('./plugins/hexagon-runtime')
+        provider    = [ordered]@{
+            hexagon = [ordered]@{
+                name    = 'Hexagon Local Runtime'
+                npm     = '@ai-sdk/openai-compatible'
+                options = [ordered]@{
+                    baseURL      = "http://127.0.0.1:$port/v1"
+                    apiKey       = 'local'
+                    orchestrator = 'llama-server'
+                }
+                models  = [ordered]@{}
+            }
+        }
+        model       = 'hexagon/default'
+        small_model = 'hexagon/default'
+        permission  = [ordered]@{
+            read  = [ordered]@{ '*' = 'allow' }
+            edit  = [ordered]@{ '*' = 'ask' }
+            write = [ordered]@{ '*' = 'ask' }
+            bash  = [ordered]@{ '*' = 'ask'; 'git status *' = 'allow' }
+            task  = 'ask'
+        }
+        agent       = [ordered]@{
+            explore = [ordered]@{ model = 'hexagon/default' }
+            ask     = [ordered]@{ model = 'hexagon/default' }
+        }
+    }
+    $portableCfgPath = Join-Path $portableWs 'kilo.json'
+    $portableJsonRaw = ($portableCfgObj | ConvertTo-Json -Depth 10) + "`n"
+    [IO.File]::WriteAllText($portableCfgPath, $portableJsonRaw, [Text.UTF8Encoding]::new($false))
+    $keepRes = Invoke-IsolatedPs (Join-Path $portableWs 'launch-kilo.ps1') @('-Agent', 'ask', '-Message', 'ping', '-Port', "$port", '-BindHost', '127.0.0.1') $cleanPath $profileDir $appDataDir
+    Assert-True ($keepRes.Code -eq 0) "launch-kilo.ps1 su kilo.json portabile fallito (exit $($keepRes.Code)): $($keepRes.Out) $($keepRes.Err)"
+    Assert-True ((Get-Content -LiteralPath $portableCfgPath -Raw -Encoding UTF8) -eq $portableJsonRaw) 'launch-kilo.ps1 ha modificato un kilo.json portabile valido'
+    Write-Host 'PASS launch-kilo.ps1 mantiene kilo.json portabile intatto al lancio normale'
+
     Write-Host 'NO_PYTHON_CLI_TESTS=PASS (setup-kilo.ps1, launch-kilo.ps1, cli.js senza Python nel PATH)'
 } finally {
     if ($listener) {

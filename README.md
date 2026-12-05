@@ -40,11 +40,11 @@ cd ..\..
 # 2. Controlla prerequisiti, runtime e conformità offline (opzionale: -ModelsDir, -Backend, -BinPath, -Orchestrator, -LlamaSwapExe)
 .\setup-kilo.ps1 -VerifyOffline
 
-# 3. Genera/allinea kilo.json dai tuoi modelli locali e avvia router + Kilo Code TUI
+# 3. Avvia router + Kilo Code TUI (il plugin carica dinamicamente i modelli senza sporcare kilo.json)
 .\launch-kilo.ps1        # oppure doppio clic su launch-kilo.bat
 ```
 
-- **Scoperta automatica dei modelli:** il file [kilo.json](kilo.json) incluso nel repo è una configurazione base neutra (`"hexagon/default"`, `models: {}`); `node .\plugins\hexagon-runtime\dist\cli.js setup --workspace` (eseguito anche da `launch-kilo.ps1`) scansiona la tua directory GGUF (o `/v1/models` su `geniex-native`), registra solo i modelli effettivamente presenti e seleziona automaticamente la coppia `model` / `small_model` migliore. Puoi comunque fissare i tuoi ID con `--main-model "<id>" --small-model "<id>"` oppure con `.\launch-kilo.ps1 -Model "hexagon/<id>" -SmallModel "hexagon/<id>"`.
+- **Scoperta automatica dei modelli:** il file [kilo.json](kilo.json) incluso nel repo è una configurazione base neutra (`"hexagon/default"`, `models: {}`); all'avvio di Kilo il plugin scansiona in memoria la tua directory GGUF (o `/v1/models` su `geniex-native`) e seleziona automaticamente i modelli senza modificare `kilo.json` su disco. Se vuoi invece materializzare esplicitamente i modelli in `kilo.json`, esegui `node .\plugins\hexagon-runtime\dist\cli.js setup --workspace` (o `.\launch-kilo.ps1 -GenerateConfigOnly`), oppure fissa i tuoi ID con `.\launch-kilo.ps1 -Model "hexagon/<id>" -SmallModel "hexagon/<id>"`.
 - **Usare una cartella modelli personalizzata:** `node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --models-dir "D:\Modelli\GGUF"` oppure `.\launch-kilo.ps1 -ModelsDir "D:\Modelli\GGUF"` (o impostando `$env:HEXAGON_MODELS_DIR`).
 - **Usare un ruolo specifico o un singolo prompt:** `.\launch-kilo.ps1 -Agent plan` oppure `.\launch-kilo.ps1 -Agent ask -Message "Verifica i modelli GGUF disponibili"`.
 - **Usare Hexagon in qualsiasi progetto sul PC:** esegui una volta `node .\plugins\hexagon-runtime\dist\cli.js setup --global` (opzionale: `--backend geniex-graft|llamacpp-native|geniex-native`, `--orchestrator llama-server|llama-swap`, `--bin-path <dir>`, `--models-dir <dir>` o `--llama-swap-exe <path>`; default `geniex-graft` + `llama-server`), poi lancia `kilo` in qualunque cartella. Gli stessi flag (`-Backend`, `-Orchestrator`, `-BinPath`, `-ModelsDir`, `-LlamaSwapExe`) sono supportati anche da `.\setup-kilo.ps1` e `.\launch-kilo.ps1`.

@@ -1155,6 +1155,8 @@ export async function syncDiscoveredModelsToIni(
       iniPath,
       registryPath: options.registryPath,
       registry,
+      discoveredModels: discovered,
+      preservePortableBaseline: Boolean(options.workspaceDir),
       host: options.host,
       port: options.port,
       backend: options.backend,

@@ -1353,6 +1353,7 @@ describe("hook config: provider hexagon dinamico", () => {
         listDir: async () => [
           "Qwen3.8-27B-Q4_0.gguf",
           "Spark-X2.5-4B-Q4_K_M.gguf",
+          "custom-ask.gguf",
         ],
         readFile: async () => "",
       },
@@ -1371,6 +1372,95 @@ describe("hook config: provider hexagon dinamico", () => {
     expect(input.agent?.explore?.model).toBe("hexagon/Spark-X2.5-4B-Q4_K_M");
     expect(input.agent?.ask?.model).toBe("hexagon/custom-ask");
     expect(input.provider?.hexagon?.models?.["Qwen3.8-27B-Q4_0"]).toBeDefined();
+  });
+
+  it("rimuove modelli eliminati da disco (kilo.jsonc/INI/registry) e aggiorna riferimenti hexagon/* stantii", async () => {
+    const regPath = "/virtual/registry/models-registry.json";
+    const iniPath = "/virtual/repo/hexagon-models.ini";
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      modelsDir: "/virtual/cache/models",
+      iniPath,
+      registryPath: regPath,
+      deps: {
+        exists: async (p) =>
+          p === "/virtual/cache/models" || p === iniPath || p === regPath,
+        listDir: async () => [
+          "Qwen3.8-27B-Q4_0.gguf",
+          "Spark-X2.5-4B-Q4_K_M.gguf",
+        ],
+        readFile: async (p) =>
+          p === regPath
+            ? JSON.stringify({
+                "flint-UD-Q4_K_XL": {
+                  modelId: "flint-UD-Q4_K_XL",
+                  status: "certified",
+                  device: "HTP0",
+                  contextWindow: 131_072,
+                  timestamp: "2026-12-05T00:00:00Z",
+                },
+              })
+            : "[flint-UD-Q4_K_XL]\nmodel = flint.gguf\ndevice = HTP0\nctx-size = 131072\n[Qwen3.8-27B-Q4_0]\nmodel = qwen38.gguf\ndevice = HTP0\nctx-size = 65536\n",
+      },
+    });
+    const input = {
+      model: "hexagon/flint-UD-Q4_K_XL",
+      small_model: "hexagon/flint-UD-Q4_K_XL",
+      provider: {
+        hexagon: {
+          models: {
+            "flint-UD-Q4_K_XL": {
+              name: "flint-UD-Q4_K_XL (HTP0)",
+              limit: { context: 131_072, output: 16_384 },
+            },
+          },
+        },
+      },
+      agent: {
+        explore: { model: "hexagon/flint-UD-Q4_K_XL" },
+        ask: { model: "alibaba/external-keep" },
+      },
+    } as unknown as ConfigInput;
+    await hooks.config!(input);
+    expect(input.provider?.hexagon?.models?.["flint-UD-Q4_K_XL"]).toBeUndefined();
+    expect(Object.keys(input.provider?.hexagon?.models ?? {})).toEqual([
+      "Qwen3.8-27B-Q4_0",
+      "Spark-X2.5-4B-Q4_K_M",
+    ]);
+    expect(input.model).toBe("hexagon/Qwen3.8-27B-Q4_0");
+    expect(input.small_model).toBe("hexagon/Spark-X2.5-4B-Q4_K_M");
+    expect(input.agent?.explore?.model).toBe("hexagon/Spark-X2.5-4B-Q4_K_M");
+    expect(input.agent?.ask?.model).toBe("alibaba/external-keep");
+
+    // Se la cache viene svuotata, elimina anche gli ultimi residui e resetta a hexagon/default
+    const emptyHooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      modelsDir: "/virtual/cache/empty",
+      iniPath: "/virtual/repo/missing.ini",
+      deps: {
+        exists: async (p) => p === "/virtual/cache/empty",
+        listDir: async () => [],
+        readFile: async () => "",
+      },
+    });
+    const emptyInput = {
+      model: "hexagon/flint-UD-Q4_K_XL",
+      small_model: "hexagon/flint-UD-Q4_K_XL",
+      provider: {
+        hexagon: {
+          models: {
+            "flint-UD-Q4_K_XL": {
+              name: "flint-UD-Q4_K_XL (HTP0)",
+              limit: { context: 131_072, output: 16_384 },
+            },
+          },
+        },
+      },
+    } as unknown as ConfigInput;
+    await emptyHooks.config!(emptyInput);
+    expect(emptyInput.provider?.hexagon?.models).toEqual({});
+    expect(emptyInput.model).toBe("hexagon/default");
+    expect(emptyInput.small_model).toBe("hexagon/default");
   });
 });
 

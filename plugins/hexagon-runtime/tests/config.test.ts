@@ -813,4 +813,124 @@ describe("installProviderConfig", () => {
     expect(written3.provider.hexagon.options.orchestrator).toBe("llama-server");
     expect(written3.provider.hexagon.options.llamaSwapExe).toBe("C:/tools/llama-swap.exe");
   });
+
+  it("installProviderConfig rimuove modelli stantii da INI/registry e aggiorna model rimosso quando discoveredModels e' presente", async () => {
+    const wsDir = "/virtual-prune";
+    const target = join(wsDir, "kilo.json");
+    const iniPath = "/virtual-prune/hexagon-models.ini";
+    const regPath = "/virtual-prune/models-registry.json";
+    const fs = createMemoryFs({
+      [target]: JSON.stringify({
+        model: "hexagon/flint-UD-Q4_K_XL",
+        small_model: "hexagon/flint-UD-Q4_K_XL",
+        agent: {
+          explore: { model: "hexagon/flint-UD-Q4_K_XL" },
+          ask: { model: "anthropic/keep-external" },
+        },
+        provider: {
+          hexagon: {
+            models: {
+              "flint-UD-Q4_K_XL": { name: "flint-UD-Q4_K_XL (HTP0)", limit: { context: 131_072, output: 16_384 } },
+            },
+          },
+        },
+      }),
+      [iniPath]:
+        "[flint-UD-Q4_K_XL]\nmodel = flint.gguf\ndevice = HTP0\nctx-size = 131072\n[Active-8B-Q4_0]\nmodel = active.gguf\ndevice = HTP0\nctx-size = 65536\n",
+      [regPath]: JSON.stringify({
+        "flint-UD-Q4_K_XL": {
+          modelId: "flint-UD-Q4_K_XL",
+          status: "certified",
+          device: "HTP0",
+          contextWindow: 131_072,
+          timestamp: "2026-12-05T00:00:00Z",
+        },
+      }),
+    });
+
+    const res = await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath,
+      registryPath: regPath,
+      discoveredModels: [
+        {
+          id: "Active-8B-Q4_0",
+          fileName: "Active-8B-Q4_0.gguf",
+          filePath: "/cache/Active-8B-Q4_0.gguf",
+          sizeGb: 5.0,
+          status: "untested",
+          device: "HTP0",
+          contextWindow: 65_536,
+          strategy: "Dense",
+        },
+      ],
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+
+    const parsed = JSON.parse(fs.files.get(target)!);
+    expect(res.modelCount).toBe(1);
+    expect(parsed.provider.hexagon.models["flint-UD-Q4_K_XL"]).toBeUndefined();
+    expect(parsed.provider.hexagon.models["Active-8B-Q4_0"]).toBeDefined();
+    expect(parsed.model).toBe("hexagon/Active-8B-Q4_0");
+    expect(parsed.small_model).toBe("hexagon/Active-8B-Q4_0");
+    expect(parsed.agent.explore.model).toBe("hexagon/Active-8B-Q4_0");
+    expect(parsed.agent.ask.model).toBe("anthropic/keep-external");
+  });
+
+  it("preservePortableBaseline evita la scrittura di modelli locali su kilo.json portabile durante sync automatici", async () => {
+    const wsDir = "/virtual-portable-keep";
+    const target = join(wsDir, "kilo.json");
+    const portableRaw = JSON.stringify(
+      {
+        $schema: "https://app.kilo.ai/config.json",
+        plugin: ["./plugins/hexagon-runtime"],
+        provider: {
+          hexagon: {
+            name: "Hexagon Local Runtime",
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: "http://127.0.0.1:18803/v1", apiKey: "local" },
+            models: {},
+          },
+        },
+        model: "hexagon/default",
+        small_model: "hexagon/default",
+        agent: {
+          explore: { model: "hexagon/default" },
+          ask: { model: "hexagon/default" },
+        },
+      },
+      null,
+      2,
+    );
+    const fs = createMemoryFs({ [target]: portableRaw });
+
+    const res = await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath: "/virtual-portable-keep/missing.ini",
+      preservePortableBaseline: true,
+      discoveredModels: [
+        {
+          id: "LocalOnly-9B-Q4_0",
+          fileName: "LocalOnly-9B-Q4_0.gguf",
+          filePath: "/cache/LocalOnly-9B-Q4_0.gguf",
+          sizeGb: 5.1,
+          status: "certified",
+          device: "HTP0",
+          contextWindow: 65_536,
+          strategy: "Dense",
+        },
+      ],
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+
+    expect(res.updated).toBe(false);
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(fs.files.get(target)).toBe(portableRaw);
+  });
 });

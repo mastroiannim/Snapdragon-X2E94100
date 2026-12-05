@@ -417,10 +417,34 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           backend.kind === "geniex-native"
             ? await getLoadedModels({ fetch: deps.fetch, host, port, timeoutMs: 1_500 })
             : undefined;
+        let discoveredModels: Awaited<ReturnType<typeof scanModels>> | undefined;
+        const modelsDir = deps.modelsDir ?? paths.modelsDir;
+        const listDir = deps.listDir ?? nodeListDir;
+        const exists = deps.exists ?? nodeExists;
+        const canScanModelsDir = Boolean(deps.listDir) || !deps.exists;
+        if (
+          backend.kind !== "geniex-native" &&
+          canScanModelsDir &&
+          (await exists(modelsDir).catch(() => false))
+        ) {
+          discoveredModels = await scanModels({
+            modelsDir,
+            registryPath: deps.registryPath,
+            deps: {
+              listDir,
+              exists,
+              exec: deps.exec,
+              isDirectory: deps.isDirectory,
+              readFile: deps.readFile,
+            },
+            skipInspection: true,
+          }).catch(() => undefined);
+        }
         const res = await installProviderConfig({
           workspaceDir: args.workspace ? deps.workspaceDir : undefined,
           configDir: deps.configDir,
           iniPath: deps.iniPath ?? paths.iniPath,
+          registryPath: deps.registryPath,
           host: deps.host ?? (host !== ROUTER_HOST ? host : undefined),
           port: deps.port ?? (port !== ROUTER_PORT ? port : undefined),
           backend: scoped.backend,
@@ -429,6 +453,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           llamaSwapExe: scoped.llamaSwapExe,
           skipIni: backend.kind === "geniex-native",
           liveModels,
+          discoveredModels,
           readFile: deps.readFile,
           writeFile: deps.writeFile,
           exists: deps.exists,

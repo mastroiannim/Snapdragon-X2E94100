@@ -47,27 +47,24 @@ cd ..\..
 
 Verifica piattaforma ARM64, Node.js, Kilo CLI, prerequisiti del backend selezionato (`geniex-graft`, `llamacpp-native` o `geniex-native`, plus eventuale `--orchestrator llama-swap` / `-LlamaSwapExe`), presenza dei file `.gguf` primari nella cartella configurata (`-ModelsDir`, `$env:HEXAGON_MODELS_DIR` oppure `%USERPROFILE%\.cache\geniex\models`), sicurezza loopback di [kilo.json](../kilo.json) e integrità dei ruoli in [.kilo/agents/](../.kilo/agents/code.md).
 
-### Passo 3 — Configura il workspace dai tuoi modelli e avvia Kilo Code
+### Passo 3 — Avvia Kilo Code con scoperta dinamica dei modelli
 
 ```powershell
-# Rigenera kilo.json scoprendo dinamicamente i .gguf nella tua cartella modelli
-node .\plugins\hexagon-runtime\dist\cli.js setup --workspace
-# Oppure con cartella modelli personalizzata:
-# node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --models-dir "D:\Modelli\GGUF"
-
-kilo
-```
-
-In alternativa puoi avviare direttamente con il launcher PowerShell (che esegue automaticamente il setup del workspace e l'avvio del router se offline) oppure con doppio clic da Esplora File:
-
-```powershell
+# Avvio integrato consigliato: mantiene kilo.json portabile e carica dinamicamente i .gguf in memoria tramite il plugin
 .\launch-kilo.ps1        # oppure .\launch-kilo.bat
 # Oppure con cartella/backend/orchestratore personalizzati:
 # .\launch-kilo.ps1 -ModelsDir "D:\Modelli\GGUF" -Backend llamacpp-native -BinPath "C:\llama-cpp\bin"
 ```
 
+Se invece preferisci materializzare esplicitamente i modelli trovati nel file `kilo.json` del workspace (oppure usi `kilo` direttamente dopo aver popolato il file):
+
+```powershell
+node .\plugins\hexagon-runtime\dist\cli.js setup --workspace
+# Oppure via wrapper: .\launch-kilo.ps1 -GenerateConfigOnly
+```
+
 > [!IMPORTANT]
-> Il file [kilo.json](../kilo.json) presente nel repository è una **configurazione base neutra** (`"hexagon/default"`, `models: {}`). Eseguendo `cli.js setup --workspace` o `.\launch-kilo.ps1`, il provider `hexagon`, `model`, `small_model` e gli agenti `explore`/`ask` vengono popolati automaticamente in base ai modelli effettivamente trovati sul tuo PC (o su `/v1/models` con `geniex-native`); in modalità `llama-swap`, `.\launch-kilo.ps1` rigenera `llama-swap.yaml` e avvia automaticamente l'orchestratore.
+> Il file [kilo.json](../kilo.json) presente nel repository è una **configurazione base neutra** (`"hexagon/default"`, `models: {}`). Al lancio standard, `.\launch-kilo.ps1` e il sync automatico in sessione preservano `kilo.json` intatto su disco lasciando al plugin il caricamento dinamico dei modelli locali (e su `llama-swap` rigenerano `llama-swap.yaml` e avviano l'orchestratore); solo `cli.js setup --workspace` o `.\launch-kilo.ps1 -GenerateConfigOnly` (o override espliciti come `-Model`/`-SmallModel`) riscrivono `kilo.json`.
 
 ### Cosa fa automaticamente il plugin all'avvio della sessione
 

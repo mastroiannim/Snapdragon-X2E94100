@@ -303,27 +303,56 @@ if (-not $IsOnline) {
 }
 
 # 3. Sincronizzazione o verifica sola lettura kilo.json + runtime (100% TypeScript via cli.js)
+$KiloJsonPath = Join-Path $ScriptDir "kilo.json"
 if (-not $CheckOnly) {
-    Write-Host " * Sincronizzazione:  Aggiornamento kilo.json via plugin TS..." -ForegroundColor Gray
-    $setupRes = Invoke-CliCaptured $NodeCmd.Source $setupArgs
-    if ($setupRes.Code -ne 0) {
-        $kiloJsonCheck = Join-Path $ScriptDir "kilo.json"
-        if (-not (Test-Path -LiteralPath $kiloJsonCheck -PathType Leaf)) {
-            Write-Error "cli.js setup fallito (exit $($setupRes.Code)) e kilo.json assente: $($setupRes.Text)"
-            exit 1
+    $needsWorkspaceSetup = (
+        ($Model -ne "") -or
+        ($SmallModel -ne "") -or
+        -not [string]::IsNullOrWhiteSpace($Backend) -or
+        -not [string]::IsNullOrWhiteSpace($BinPath) -or
+        -not [string]::IsNullOrWhiteSpace($Orchestrator) -or
+        -not [string]::IsNullOrWhiteSpace($LlamaSwapExe) -or
+        -not (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf)
+    )
+    if (-not $needsWorkspaceSetup) {
+        $existingVal = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
+        if ($existingVal.Code -ne 0) {
+            $needsWorkspaceSetup = $true
+        } elseif ($Port -ne 18803 -or $BindHost -ne "127.0.0.1") {
+            try {
+                $existingCfg = Get-Content -LiteralPath $KiloJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $existingBaseUrl = [string]$existingCfg.provider.hexagon.options.baseURL
+                if ($existingBaseUrl -ne $BaseUrl) {
+                    $needsWorkspaceSetup = $true
+                }
+            } catch {
+                $needsWorkspaceSetup = $true
+            }
         }
-        $valCheck = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
-        if ($valCheck.Code -ne 0) {
-            Write-Error "cli.js setup fallito (exit $($setupRes.Code)) e kilo.json non valido: $($setupRes.Text)"
-            exit 1
+    }
+
+    if ($needsWorkspaceSetup) {
+        Write-Host " * Sincronizzazione:  Aggiornamento kilo.json via plugin TS..." -ForegroundColor Gray
+        $setupRes = Invoke-CliCaptured $NodeCmd.Source $setupArgs
+        if ($setupRes.Code -ne 0) {
+            if (-not (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf)) {
+                Write-Error "cli.js setup fallito (exit $($setupRes.Code)) e kilo.json assente: $($setupRes.Text)"
+                exit 1
+            }
+            $valCheck = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
+            if ($valCheck.Code -ne 0) {
+                Write-Error "cli.js setup fallito (exit $($setupRes.Code)) e kilo.json non valido: $($setupRes.Text)"
+                exit 1
+            }
+            Write-Warning "cli.js setup ha restituito codice $($setupRes.Code) ma kilo.json esistente e' valido: $($setupRes.Text)"
         }
-        Write-Warning "cli.js setup ha restituito codice $($setupRes.Code) ma kilo.json esistente e' valido: $($setupRes.Text)"
+    } else {
+        Write-Host " * Configurazione:    kilo.json portabile valido (modelli risolti dinamicamente dal plugin)" -ForegroundColor Green
     }
 }
 
 $ExplicitModel = $Model
 $DisplayModel = $Model
-$KiloJsonPath = Join-Path $ScriptDir "kilo.json"
 if (($DisplayModel -eq "" -or $SmallModel -eq "") -and (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf)) {
     try {
         $resolvedCfg = Get-Content -LiteralPath $KiloJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -408,8 +437,22 @@ if ($Message -ne "") {
     if ($Pure) {
         $runArgs += "--pure"
     }
-    & $KiloCmd.Source @runArgs
-    exit $LASTEXITCODE
+    $prevHexModelsDir = $env:HEXAGON_MODELS_DIR
+    try {
+        if ($EffectiveModelsDir -ne "") {
+            $env:HEXAGON_MODELS_DIR = $EffectiveModelsDir
+        }
+        & $KiloCmd.Source @runArgs
+        exit $LASTEXITCODE
+    } finally {
+        if ($EffectiveModelsDir -ne "") {
+            if ($null -eq $prevHexModelsDir) {
+                Remove-Item Env:HEXAGON_MODELS_DIR -ErrorAction SilentlyContinue
+            } else {
+                $env:HEXAGON_MODELS_DIR = $prevHexModelsDir
+            }
+        }
+    }
 } else {
     $startArgs = @()
     if ($ExplicitModel -ne "") {
@@ -431,7 +474,11 @@ if ($Message -ne "") {
     # kilo.cmd esegue `title %COMSPEC%` prima di lanciare node, azzerando il titolo finestra.
     # Se disponibile, invochiamo direttamente l'entrypoint Node di @kilocode/cli.
     $kiloEntry = Join-Path (Split-Path -Parent $KiloCmd.Source) "node_modules\@kilocode\cli\bin\kilo"
+    $prevHexModelsDir = $env:HEXAGON_MODELS_DIR
     try {
+        if ($EffectiveModelsDir -ne "") {
+            $env:HEXAGON_MODELS_DIR = $EffectiveModelsDir
+        }
         if ($NodeCmd -and (Test-Path -LiteralPath $kiloEntry -PathType Leaf)) {
             & $NodeCmd.Source $kiloEntry @startArgs
         } else {
@@ -439,6 +486,13 @@ if ($Message -ne "") {
         }
         $kiloExit = $LASTEXITCODE
     } finally {
+        if ($EffectiveModelsDir -ne "") {
+            if ($null -eq $prevHexModelsDir) {
+                Remove-Item Env:HEXAGON_MODELS_DIR -ErrorAction SilentlyContinue
+            } else {
+                $env:HEXAGON_MODELS_DIR = $prevHexModelsDir
+            }
+        }
         if ($null -ne $prevTitle) {
             try { $Host.UI.RawUI.WindowTitle = $prevTitle } catch { }
         }

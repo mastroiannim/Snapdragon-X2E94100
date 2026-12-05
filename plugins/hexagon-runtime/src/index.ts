@@ -743,14 +743,30 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     let ini: ModelsIni | undefined;
     let discoveredModels: DiscoveredModel[] | undefined;
     let liveModels: string[] | undefined;
+    let liveCatalogReached = false;
 
     if (resolved.kind === "geniex-native") {
-      liveModels = await getLoadedModels({
-        fetch: deps.fetch,
-        host: resolved.host,
-        port: resolved.port,
-        timeoutMs: 1_500,
-      }).catch(() => []);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1_500);
+      try {
+        const res = await deps.fetch(
+          `http://${formatHttpHost(resolved.host)}:${resolved.port}/v1/models`,
+          { signal: controller.signal },
+        );
+        if (res.ok) {
+          const body = (await res.json().catch(() => null)) as
+            | { data?: Array<{ id?: string }> }
+            | null;
+          if (body && Array.isArray(body.data)) {
+            liveModels = body.data.map((m) => m.id ?? "").filter(Boolean);
+            liveCatalogReached = true;
+          }
+        }
+      } catch {
+        /* endpoint esterno offline o non raggiungibile */
+      } finally {
+        clearTimeout(timer);
+      }
     } else {
       if (await deps.exists(iniPath)) {
         const text = await deps.readFile(iniPath).catch(() => "");
@@ -773,6 +789,11 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       }
     }
 
+    const hasAuthoritativeCatalog =
+      resolved.kind === "geniex-native"
+        ? liveCatalogReached
+        : discoveredModels !== undefined;
+
     const provider = buildHexagonProvider(ini, {
       host: resolved.host,
       port: resolved.port,
@@ -788,7 +809,9 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       ),
     });
 
-    const mergedModels = { ...existing?.models, ...provider.models };
+    const mergedModels = hasAuthoritativeCatalog
+      ? { ...provider.models }
+      : { ...existing?.models, ...provider.models };
     if (registry) {
       for (const [id, prof] of Object.entries(registry)) {
         if (prof?.status === "incompatible") {
@@ -812,7 +835,9 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     const { candidateMap, hasRealDiscovery } = buildCandidatePool({
       discoveredModels,
       ini,
-      extraIds: [...(liveModels ?? []), ...Object.keys(existing?.models ?? {})],
+      extraIds: hasAuthoritativeCatalog
+        ? (liveModels ?? [])
+        : [...(liveModels ?? []), ...Object.keys(existing?.models ?? {})],
       registry,
     });
     const selectionPool: ModelCandidateInfo[] = hasRealDiscovery
@@ -823,27 +848,20 @@ export function createHexagonHooks(options: HookOptions): Hooks {
           status: registry?.[id]?.status === "certified" ? "certified" : "untested",
         }));
 
-    if (selectionPool.length > 0) {
+    if (selectionPool.length > 0 || hasAuthoritativeCatalog) {
       const selected = selectBestModels(selectionPool);
-      input.model = resolveConfiguredModelRef({
-        existingValue: input.model,
-        discoveredId: selected.mainModel,
-        hasRealDiscovery,
-        candidateMap,
-      });
-      input.small_model = resolveConfiguredModelRef({
-        existingValue: input.small_model,
-        discoveredId: selected.smallModel,
-        hasRealDiscovery,
-        candidateMap,
-      });
-      const resolveAgent = (current?: string) =>
+      const resolveRef = (existingValue: string | undefined, discoveredId: string) =>
         resolveConfiguredModelRef({
-          existingValue: current,
-          discoveredId: selected.smallModel,
+          existingValue,
+          discoveredId,
           hasRealDiscovery,
+          pruneMissingHexagonRef: hasAuthoritativeCatalog,
           candidateMap,
         });
+      input.model = resolveRef(input.model, selected.mainModel);
+      input.small_model = resolveRef(input.small_model, selected.smallModel);
+      const resolveAgent = (current?: string) =>
+        resolveRef(current, selected.smallModel);
       input.agent = {
         ...input.agent,
         explore: {
