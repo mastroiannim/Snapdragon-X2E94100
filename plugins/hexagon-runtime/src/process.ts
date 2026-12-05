@@ -268,6 +268,7 @@ export function buildDirectArgs(
   if (model.tensorSplit) args.push("-ts", model.tensorSplit);
   if (model.mmproj) args.push("--mmproj", model.mmproj);
   if (model.flags["override-kv"]) args.push("--override-kv", model.flags["override-kv"]);
+  if (model.flags.poll) args.push("--poll", model.flags.poll);
   args.push("-m", model.model, "--alias", model.name);
   return args;
 }

@@ -182,6 +182,55 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfg.contextSize).toBe(32768);
   });
 
+  it("MoE qwen4exp non-split 22.5-31GB (Q4_0 29.96GB, Q3_K_S 26.65GB): HTP0,GPUOpenCL 95,5 e poll=100; split UD-Q4_K_XL resta HTP0", () => {
+    const q40Meta: GgufMetadata = {
+      architecture: "qwen4exp",
+      model_name: "Qwen4 35B A3B",
+      tokenizer_pre: "qwen4",
+      context_length: 1048576,
+      embedding_length: 2048,
+      block_count: 41,
+      head_count: 16,
+      head_count_kv: 2,
+      expert_count: 256,
+      expert_used_count: 8,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 32_171_284_768,
+      size_gb: 29.96,
+      quant_name: "Q4_0",
+      is_moe: true,
+    };
+    const cfgQ40 = calculateOptimalConfig(q40Meta);
+    expect(cfgQ40.device).toBe("HTP0,GPUOpenCL");
+    expect(cfgQ40.tensorSplit).toBe("95,5");
+    expect(cfgQ40.poll).toBe(100);
+    expect(cfgQ40.contextSize).toBe(65536);
+    expect(cfgQ40.overrideKv).toBe("tokenizer.ggml.pre=str:qwen35");
+
+    const cfgQ3 = calculateOptimalConfig({
+      ...q40Meta,
+      file_type: 11,
+      quant_name: "K-Quants",
+      size_gb: 26.65,
+    });
+    expect(cfgQ3.device).toBe("HTP0,GPUOpenCL");
+    expect(cfgQ3.tensorSplit).toBe("95,5");
+    expect(cfgQ3.poll).toBe(100);
+
+    const cfgSplit = calculateOptimalConfig({
+      ...q40Meta,
+      file_type: 15,
+      quant_name: "K-Quants",
+      split_no: 0,
+      split_count: 2,
+      size_gb: 23.02,
+    });
+    expect(cfgSplit.device).toBe("HTP0");
+    expect(cfgSplit.tensorSplit).toBeUndefined();
+    expect(cfgSplit.poll).toBeUndefined();
+  });
+
   it("MoE Gigante Q4_0 (>13.5GB, es. Qwen3.6-35B-A3B): 100% GPUOpenCL e clamp context_length", () => {
     const meta: GgufMetadata = {
       architecture: "qwen3moe",
@@ -204,6 +253,55 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfg.device).toBe("GPUOpenCL");
     expect(cfg.tensorSplit).toBeUndefined();
     expect(cfg.contextSize).toBe(32768);
+  });
+
+  it("MoE qwen4exp non-split 22.5-31GB (Q4_0 29.96GB, Q3_K_S 26.65GB): HTP0,GPUOpenCL 95,5 e poll=100; split UD-Q4_K_XL resta HTP0", () => {
+    const q40Meta: GgufMetadata = {
+      architecture: "qwen4exp",
+      model_name: "Qwen4 35B A3B",
+      tokenizer_pre: "qwen4",
+      context_length: 1048576,
+      embedding_length: 2048,
+      block_count: 41,
+      head_count: 16,
+      head_count_kv: 2,
+      expert_count: 256,
+      expert_used_count: 8,
+      sliding_window: 0,
+      file_type: 2,
+      file_size_bytes: 32_171_284_768,
+      size_gb: 29.96,
+      quant_name: "Q4_0",
+      is_moe: true,
+    };
+    const cfgQ40 = calculateOptimalConfig(q40Meta);
+    expect(cfgQ40.device).toBe("HTP0,GPUOpenCL");
+    expect(cfgQ40.tensorSplit).toBe("95,5");
+    expect(cfgQ40.poll).toBe(100);
+    expect(cfgQ40.contextSize).toBe(65536);
+    expect(cfgQ40.overrideKv).toBe("tokenizer.ggml.pre=str:qwen35");
+
+    const cfgQ3 = calculateOptimalConfig({
+      ...q40Meta,
+      file_type: 11,
+      quant_name: "K-Quants",
+      size_gb: 26.65,
+    });
+    expect(cfgQ3.device).toBe("HTP0,GPUOpenCL");
+    expect(cfgQ3.tensorSplit).toBe("95,5");
+    expect(cfgQ3.poll).toBe(100);
+
+    const cfgSplit = calculateOptimalConfig({
+      ...q40Meta,
+      file_type: 15,
+      quant_name: "K-Quants",
+      split_no: 0,
+      split_count: 2,
+      size_gb: 23.02,
+    });
+    expect(cfgSplit.device).toBe("HTP0");
+    expect(cfgSplit.tensorSplit).toBeUndefined();
+    expect(cfgSplit.poll).toBeUndefined();
   });
 
   it("MoE K-Quants >13.5GB con Sliding Window (Flint): guardia OpenCL 2GB su HTP0 e contesto 131k", () => {
@@ -981,6 +1079,17 @@ ctx-size = 32768
     expect(iq4nl.tensorSplit).toBeUndefined();
     expect(iq4nl.contextSize).toBe(65_536);
 
+    const iq4nlFt25 = calculateOptimalConfig({
+      ...baseMeta,
+      file_type: 25,
+      quant_name: "IQ-Quants",
+      size_gb: 32.36,
+      is_moe: true,
+      expert_count: 256,
+      expert_used_count: 8,
+    });
+    expect(iq4nlFt25.device).toBe("HTP0");
+
     const mxfp4MoE = calculateOptimalConfig({
       ...baseMeta,
       file_type: 38,
@@ -1483,7 +1592,9 @@ ctx-size = 32768
     });
     expect(iniRes.modelCount).toBe(1);
     expect(iniRes.iniContent).toContain("[Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002]");
+    expect(iniRes.iniContent).toContain("device = HTP0");
     expect(iniRes.iniContent).toContain("override-kv = tokenizer.ggml.pre=str:qwen35");
+    expect(iniRes.iniContent).not.toContain("tensor-split = 95,5");
     expect(iniRes.iniContent).not.toContain("00002-of-00002");
     expect(iniRes.iniContent).not.toContain("renamed-secondary-shard");
   });

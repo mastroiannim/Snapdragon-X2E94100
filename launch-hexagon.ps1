@@ -124,15 +124,17 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
     $fileType = [long]$meta.FileType
     $blockCount = [long]$meta.BlockCount
     $isKQuant = ($quantName -eq "K-Quants")
-    $isIQ4NL = ($fileType -eq 23 -or $quantName -match 'IQ4_NL')
+    $isIQ4NL = ($fileType -eq 23 -or $fileType -eq 25 -or $quantName -match 'IQ4_NL')
     $isIQQuant = ($quantName -eq "IQ-Quants" -or $quantName -match '^IQ\d' -or ($fileType -ge 19 -and $fileType -le 31 -and $fileType -ne 21))
     $isMXFP4 = ($fileType -eq 38 -or $quantName -match 'MXFP4')
     $isType36PlusOther = (-not $isMXFP4) -and ($fileType -ge 36 -or $quantName -match '^(?:TQ[12]_0|Type_(?:3[6-9]|[4-9]\d|\d{3,}))$')
     $isSubByteCompact = ($isIQQuant -or $isMXFP4 -or $isType36PlusOther)
+    $isSplitMultiShard = ($meta.SplitCount -gt 1 -or $meta.SplitNo -gt 0)
     $quantLabel = if ($quantName) { $quantName } else { "Type_$fileType" }
 
     $dev = "HTP0"
     $ts = $null
+    $poll = $null
     $strategy = ""
     $ctx = 65536
     $ctxReason = ""
@@ -150,6 +152,12 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
             $dev = "GPUOpenCL"
             $ts = $null
             $strategy = "MoE lfm2moe (LFM2.5): 100% GPUOpenCL (nessun crash su GPU pura; 848 pp512 / 55.6 tg128, load ~2x piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)"
+        } elseif ($meta.Architecture -eq "qwen4exp" -and (-not $isIQQuant -or $isIQ4NL) -and (-not $isSplitMultiShard) -and $sizeGB -gt 22.5 -and $sizeGB -le 31.0) {
+            # qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB): 95,5 scarica ~406-523 MiB di coda/output su GPUOpenCL (3 splits) + poll=100 -> +23..34% tg128 e load piu' rapido
+            $dev = "HTP0,GPUOpenCL"
+            $ts = "95,5"
+            $poll = 100
+            $strategy = "MoE qwen4exp 95/5 (${quantLabel} ${sizeGB}GB): HTP0 + coda output su GPUOpenCL (~0.4-0.5 GiB, 3 splits, massimizza tg128)"
         } elseif (($isKQuant -or $isType36PlusOther) -and $sizeGB -gt 13.5) {
             # K-Quants e Type_36+ non-MXFP4 > 13.5 GB possono superare il limite OpenCL 2 GiB su output.weight BF16/FP16
             $dev = "HTP0"
@@ -163,10 +171,15 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
             $dev = "GPUOpenCL"
             $ts = $null
             $strategy = "MoE <=13.5GB (${quantLabel}): 100% GPUOpenCL (evita split ibridi 80/20, carico ~2x piu' rapido e nessuno spill CPU HTP0)"
-        } else {
+        } elseif ($sizeGB -le 22.5) {
             $dev = "GPUOpenCL"
             $ts = $null
-            $strategy = "MoE ${quantLabel} (>13.5GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e split ibridi 50/50; load ~2x piu' rapido)"
+            $strategy = "MoE ${quantLabel} (13.5-22.5GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e rientra nel budget Adreno OpenCL)"
+        } else {
+            # Oltre ~22.5 GiB (budget OpenCL ~23.3 GiB) GPUOpenCL genera commit privato elevato e cala in decode
+            $dev = "HTP0"
+            $ts = $null
+            $strategy = "MoE ${quantLabel} (>22.5GB): 100% NPU HTP0 (evita saturazione commit OpenCL >22.5GB e massimizza efficienza/decode)"
         }
     } else {
         # Modelli Densi (Full Self-Attention)
@@ -264,6 +277,7 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
         ActiveParamsEst = if ($isMoE) { "$($meta.ExpertUsedCount) / $($meta.ExpertCount) exp" } else { "100% dense" }
         SizeGB = $sizeGB
         OverrideKv = $overrideKv
+        Poll = $poll
         Threads = 12
         ThreadsBatch = 12
         BatchSize = 4096
@@ -403,7 +417,7 @@ if ($Mode -eq "Router") {
             architecture = $meta.Architecture; model_name = $meta.ModelName
             quantization = $meta.QuantName; size_gb = $cfg.SizeGB
             device = $cfg.Device; tensor_split = $cfg.TensorSplit
-            context_size = $cfg.ContextSize; override_kv = $cfg.OverrideKv; strategy = $cfg.Strategy
+            context_size = $cfg.ContextSize; override_kv = $cfg.OverrideKv; poll = $cfg.Poll; strategy = $cfg.Strategy
         }
 
         $iniLines += "# --- $($meta.ModelName) ($($cfg.SizeGB) GB, $($meta.Architecture), $($meta.QuantName)) ---"
@@ -414,6 +428,7 @@ if ($Mode -eq "Router") {
         if ($cfg.TensorSplit) { $iniLines += "tensor-split = $($cfg.TensorSplit)" }
         $iniLines += "ctx-size = $($cfg.ContextSize)"
         if ($cfg.OverrideKv) { $iniLines += "override-kv = $($cfg.OverrideKv)" }
+        if ($cfg.Poll) { $iniLines += "poll = $($cfg.Poll)" }
 
         $mmprojPathResolved = $null
         $mmprojCandidates = @(
@@ -609,6 +624,9 @@ if ($cfg.TensorSplit) {
 }
 if ($cfg.OverrideKv) {
     $cliArgs += @("--override-kv", $cfg.OverrideKv)
+}
+if ($cfg.Poll) {
+    $cliArgs += @("--poll", "$($cfg.Poll)")
 }
 
 $cliArgs += @("-m", $targetModelFile.FullName, "--alias", [System.IO.Path]::GetFileNameWithoutExtension($targetModelFile.Name))

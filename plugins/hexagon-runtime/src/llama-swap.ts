@@ -597,6 +597,9 @@ export function renderLlamaSwapConfig(
   } else {
     lines.push("models:");
     for (const model of validModels) {
+      const modelFlags: Record<string, string> = {};
+      if (model.overrideKv) modelFlags["override-kv"] = model.overrideKv;
+      if (model.poll !== undefined) modelFlags.poll = String(model.poll);
       const directArgs = buildDirectArgs(
         {
           name: model.id,
@@ -605,7 +608,7 @@ export function renderLlamaSwapConfig(
           ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
           ctxSize: model.contextWindow,
           ...(model.mmprojPath ? { mmproj: model.mmprojPath } : {}),
-          flags: model.overrideKv ? { "override-kv": model.overrideKv } : {},
+          flags: modelFlags,
         },
         globals,
         {
@@ -1000,6 +1003,9 @@ export async function syncLlamaSwapConfigFromIni(
       contextWindow: m.ctxSize ?? 65_536,
       strategy: "INI",
       ...(m.flags["override-kv"] ? { overrideKv: m.flags["override-kv"] } : {}),
+      ...(m.flags.poll && /^\d+$/.test(m.flags.poll.trim())
+        ? { poll: Number.parseInt(m.flags.poll.trim(), 10) }
+        : {}),
       mmprojPath: m.mmproj,
     })),
   );

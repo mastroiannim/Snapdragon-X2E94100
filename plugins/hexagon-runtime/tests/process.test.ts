@@ -116,7 +116,7 @@ describe("buildRouterArgs", () => {
 describe("buildDirectArgs", () => {
   const ini = parseModelsIni(INI_SAMPLE);
 
-  it("propagates override-kv as --override-kv for qwen4 pre-tokenizer models", () => {
+  it("propagates override-kv and poll as --override-kv and --poll for qwen4 models", () => {
     const parsed = parseModelsIni(`
 version = 1
 
@@ -124,14 +124,18 @@ version = 1
 parallel = 1
 
 [Qwen4-35B-A3B]
-model = C:/models/Qwen4-35B-A3B-00001-of-00002.gguf
+model = C:/models/Qwen4-35B-A3B-Q4_0.gguf
 ctx-size = 65536
 override-kv = tokenizer.ggml.pre=str:qwen35
+poll = 100
 `);
     const args = buildDirectArgs(parsed.models["Qwen4-35B-A3B"], parsed.globals);
     const idx = args.indexOf("--override-kv");
     expect(idx).toBeGreaterThan(-1);
     expect(args[idx + 1]).toBe("tokenizer.ggml.pre=str:qwen35");
+    const pollIdx = args.indexOf("--poll");
+    expect(pollIdx).toBeGreaterThan(-1);
+    expect(args[pollIdx + 1]).toBe("100");
   });
 
   it("modello NPU: context 65536 e device HTP0", () => {

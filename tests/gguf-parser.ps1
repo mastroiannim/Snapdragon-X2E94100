@@ -331,6 +331,22 @@ try {
     $lmFlagIdx = [Array]::IndexOf([string[]]$qwen4DirectObj.cli_args, '-lm')
     Assert-True ($lmFlagIdx -ge 0 -and $qwen4DirectObj.cli_args[$lmFlagIdx + 1] -eq 'mmap') 'Expected default -lm mmap in Direct CLI args'
 
+    # 12. IQ4_NL con general.file_type = 25 (MOSTLY_IQ4_NL corrente in llama.cpp) instradato su HTP0
+    $iq4nlFixture = Join-Path $qwen4Dir 'test-iq4nl-ft25.gguf'
+    $bw = New-Object System.IO.BinaryWriter([System.IO.File]::Create($iq4nlFixture))
+    try {
+        Write-GgufHeader $bw 4
+        Write-GgufKvString $bw 'general.architecture' 'llama'
+        Write-GgufKvUInt32 $bw 'llama.context_length' 65536
+        Write-GgufKvUInt32 $bw 'llama.block_count' 32
+        Write-GgufKvUInt32 $bw 'general.file_type' 25
+    } finally { $bw.Dispose() }
+    $iq4ListOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -ListOnly -Json -ModelsDir $qwen4Dir
+    Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -ListOnly -Json (iq4_nl) failed: $iq4ListOut"
+    $iq4ListObj = ($iq4ListOut -join "`n") | ConvertFrom-Json
+    $iq4Row = @($iq4ListObj.models | Where-Object { $_.alias -eq 'test-iq4nl-ft25' })[0]
+    Assert-True ($iq4Row.device -eq 'HTP0') "Expected IQ4_NL (file_type=25) device HTP0, got $($iq4Row.device)"
+
     Write-Host 'GGUF_PARSER_TESTS=PASS (INT32/INT64, nested arrays, clip.vision.*, Type_36+/MXFP4/IQ heuristics, qwen4 override-kv, truncation, launcher integration)'
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

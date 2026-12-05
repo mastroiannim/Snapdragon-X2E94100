@@ -65,6 +65,7 @@ export interface OptimalConfig {
   batchSize: number;
   ubatchSize: number;
   overrideKv?: string;
+  poll?: number;
 }
 
 export interface DiscoveredModel {
@@ -77,6 +78,7 @@ export interface DiscoveredModel {
   tensorSplit?: string;
   contextWindow: number;
   overrideKv?: string;
+  poll?: number;
   strategy: string;
   metadata?: GgufMetadata;
   mmprojPath?: string;
@@ -153,7 +155,7 @@ export function classifyGgufModel(meta: GgufMetadata): GgufClassification {
   const fileType = typeof meta.file_type === "number" ? meta.file_type : 0;
   const blockCount = typeof meta.block_count === "number" ? meta.block_count : 0;
   const isKQuant = quantName === "K-Quants";
-  const isIQ4NL = fileType === 23 || /IQ4_NL/i.test(quantName);
+  const isIQ4NL = fileType === 23 || fileType === 25 || /IQ4_NL/i.test(quantName);
   const isIQQuant =
     quantName === "IQ-Quants" ||
     /^IQ\d/i.test(quantName) ||
@@ -236,8 +238,13 @@ export function calculateOptimalConfig(
     metaCtxLen,
   } = classifyGgufModel(meta);
 
+  const splitCount = typeof meta.split_count === "number" ? meta.split_count : 0;
+  const splitNo = typeof meta.split_no === "number" ? meta.split_no : 0;
+  const isSplitMultiShard = splitCount > 1 || splitNo > 0;
+
   let device = "HTP0";
   let tensorSplit: string | undefined;
+  let poll: number | undefined;
   let strategy = "";
   let contextSize = 65_536;
   let contextReason = "";
@@ -256,6 +263,19 @@ export function calculateOptimalConfig(
       device = "GPUOpenCL";
       strategy =
         "MoE lfm2moe (LFM2.5): 100% GPUOpenCL (nessun crash su GPU pura; 848 pp512 / 55.6 tg128, load ~2x piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)";
+    } else if (
+      archLower === "qwen4exp" &&
+      (!isIQQuant || isIQ4NL) &&
+      !isSplitMultiShard &&
+      sizeGb > 22.5 &&
+      sizeGb <= 31.0
+    ) {
+      // qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB): 95,5 sposta ~406-523 MiB output su GPUOpenCL (3 splits) + poll=100 -> +23..34% tg128
+      device = "HTP0,GPUOpenCL";
+      tensorSplit = "95,5";
+      poll = 100;
+      strategy =
+        `MoE qwen4exp 95/5 (${quantLabel} ${sizeGb}GB): HTP0 + coda output su GPUOpenCL (~0.4-0.5 GiB, 3 splits, massimizza tg128)`;
     } else if ((isKQuant || isType36PlusOther) && sizeGb > 13.5) {
       // K-Quants e Type_36+ non-MXFP4 > 13.5 GB possono superare il limite OpenCL 2 GiB su output.weight BF16/FP16
       device = "HTP0";
@@ -266,10 +286,15 @@ export function calculateOptimalConfig(
       device = "GPUOpenCL";
       strategy =
         `MoE <=13.5GB (${quantLabel}): 100% GPUOpenCL (evita split ibridi 80/20, carico ~2x piu' rapido e nessuno spill CPU HTP0)`;
-    } else {
+    } else if (sizeGb <= 22.5) {
       device = "GPUOpenCL";
       strategy =
-        `MoE ${quantLabel} (>13.5GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e split ibridi 50/50; load ~2x piu' rapido)`;
+        `MoE ${quantLabel} (13.5-22.5GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e rientra nel budget Adreno OpenCL)`;
+    } else {
+      // Oltre ~22.5 GiB (budget OpenCL ~23.3 GiB) GPUOpenCL genera commit privato elevato e cala in decode
+      device = "HTP0";
+      strategy =
+        `MoE ${quantLabel} (>22.5GB): 100% NPU HTP0 (evita saturazione commit OpenCL >22.5GB e massimizza efficienza/decode)`;
     }
   } else {
     // Modelli Densi (Full Self-Attention)
@@ -356,6 +381,7 @@ export function calculateOptimalConfig(
     batchSize: resolvedTuning.batchSize,
     ubatchSize: resolvedTuning.ubatchSize,
     ...(overrideKv ? { overrideKv } : {}),
+    ...(poll !== undefined ? { poll } : {}),
   };
 }
 
@@ -659,6 +685,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
       tensorSplit,
       contextWindow,
       ...(config.overrideKv ? { overrideKv: config.overrideKv } : {}),
+      ...(config.poll !== undefined ? { poll: config.poll } : {}),
       strategy,
       metadata: meta,
       mmprojPath,
@@ -725,6 +752,7 @@ export function formatModelIniSection(model: DiscoveredModel): string[] {
     ...(model.tensorSplit ? [`tensor-split = ${model.tensorSplit}`] : []),
     `ctx-size = ${model.contextWindow}`,
     ...(model.overrideKv ? [`override-kv = ${model.overrideKv}`] : []),
+    ...(model.poll !== undefined ? [`poll = ${model.poll}`] : []),
     ...(model.mmprojPath ? [`mmproj = ${model.mmprojPath}`] : []),
     "",
   ];
