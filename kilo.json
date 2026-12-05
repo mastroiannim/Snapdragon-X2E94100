@@ -55,13 +55,6 @@
             "output": 16384
           }
         },
-        "Inkling-2-Mini-UD-Q4_K_M": {
-          "name": "Inkling-2-Mini-UD-Q4_K_M (HTP0)",
-          "limit": {
-            "context": 131072,
-            "output": 16384
-          }
-        },
         "LFM2.5-24B-A2B-QAD-Q4_0": {
           "name": "LFM2.5-24B-A2B-QAD-Q4_0 (GPUOpenCL)",
           "limit": {
@@ -76,29 +69,8 @@
             "output": 16384
           }
         },
-        "Qwen_Qwen3.6-35B-A3B-Q4_0": {
-          "name": "Qwen_Qwen3.6-35B-A3B-Q4_0 (GPUOpenCL)",
-          "limit": {
-            "context": 65536,
-            "output": 16384
-          }
-        },
         "Qwen3.5-0.8B-WSP-Q4_0": {
           "name": "Qwen3.5-0.8B-WSP-Q4_0 (HTP0)",
-          "limit": {
-            "context": 65536,
-            "output": 16384
-          }
-        },
-        "Qwen3.8-27B-Q4_0": {
-          "name": "Qwen3.8-27B-Q4_0 (HTP0)",
-          "limit": {
-            "context": 65536,
-            "output": 16384
-          }
-        },
-        "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002": {
-          "name": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002 (HTP0)",
           "limit": {
             "context": 65536,
             "output": 16384
@@ -120,13 +92,6 @@
         },
         "Qwen4-35B-A3B-Q4_0": {
           "name": "Qwen4-35B-A3B-Q4_0 (HTP0,GPUOpenCL)",
-          "limit": {
-            "context": 65536,
-            "output": 16384
-          }
-        },
-        "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002": {
-          "name": "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002 (GPUOpenCL)",
           "limit": {
             "context": 65536,
             "output": 16384
