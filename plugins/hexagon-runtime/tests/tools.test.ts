@@ -559,7 +559,7 @@ describe("createHexagonTools", () => {
     const tools = createHexagonTools({
       ...deps,
       listDir: async () => [
-        "Ornith-1.5-9B-Q4_0.gguf",
+        "modello-nuovo.gguf",
         "custom-cert.gguf",
         "custom-bad.gguf",
       ],
@@ -572,7 +572,7 @@ describe("createHexagonTools", () => {
       tensorSplit?: string;
       error?: string;
     }>;
-    expect(parsed.find((m) => m.id === "Ornith-1.5-9B-Q4_0")?.status).toBe("certified");
+    expect(parsed.find((m) => m.id === "modello-nuovo")?.status).toBe("untested");
     expect(parsed.find((m) => m.id === "custom-cert")).toMatchObject({
       status: "certified",
       device: "HTP0,GPUOpenCL",

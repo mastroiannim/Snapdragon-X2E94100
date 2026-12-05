@@ -18,13 +18,33 @@
 
 .PARAMETER BindHost
     Indirizzo bind del router (default: 127.0.0.1).
+
+.PARAMETER ModelsDir
+    Directory opzionale contenente i modelli .gguf (default: HEXAGON_MODELS_DIR o %USERPROFILE%\.cache\geniex\models).
+
+.PARAMETER Backend
+    Backend runtime opzionale (geniex-graft | llamacpp-native | geniex-native).
+
+.PARAMETER BinPath
+    Directory binari llama.cpp opzionale (per llamacpp-native o override percorso).
+
+.PARAMETER Orchestrator
+    Orchestratore opzionale (llama-server | llama-swap).
+
+.PARAMETER LlamaSwapExe
+    Percorso opzionale dell'eseguibile llama-swap.
 #>
 
 param(
     [switch]$VerifyOffline,
     [switch]$CheckOnly,
     [int]$Port = 18803,
-    [string]$BindHost = "127.0.0.1"
+    [string]$BindHost = "127.0.0.1",
+    [string]$ModelsDir = "",
+    [string]$Backend = "",
+    [string]$BinPath = "",
+    [string]$Orchestrator = "",
+    [string]$LlamaSwapExe = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -87,9 +107,15 @@ Report-Check "Kilo Code CLI" ($null -ne $KiloCmd) "Versione: $KiloVer"
 
 # 4. Runtime Hexagon / GenieX via cli.js status --check-runtime
 $HasPluginCli = ($null -ne $NodeCmd) -and (Test-Path -LiteralPath $PluginCli -PathType Leaf)
+$statusObj = $null
+$EffectiveBackend = if (-not [string]::IsNullOrWhiteSpace($Backend)) { $Backend.Trim().ToLowerInvariant() } else { "" }
 if ($HasPluginCli) {
-    $statusRes = Invoke-CliCaptured $NodeCmd.Source @("status", "--check-runtime", "--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost)
-    $statusObj = $null
+    $statusCliArgs = @("status", "--check-runtime", "--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost)
+    if (-not [string]::IsNullOrWhiteSpace($Backend)) { $statusCliArgs += @("--backend", $Backend.Trim()) }
+    if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $statusCliArgs += @("--bin-path", $BinPath.Trim()) }
+    if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $statusCliArgs += @("--orchestrator", $Orchestrator.Trim()) }
+    if (-not [string]::IsNullOrWhiteSpace($LlamaSwapExe)) { $statusCliArgs += @("--llama-swap-exe", $LlamaSwapExe.Trim()) }
+    $statusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
     if ($statusRes.Code -eq 0 -and $statusRes.Text.Trim()) {
         try {
             $statusObj = $statusRes.Text | ConvertFrom-Json
@@ -100,36 +126,65 @@ if ($HasPluginCli) {
 
     if ($statusObj -and $statusObj.runtime) {
         $rt = $statusObj.runtime
-        $geniexOk = [bool]$rt.geniexInstalled
-        $llamaOk = [bool]$rt.llamaServerInstalled
-        $commitAligned = [bool]$rt.commitAligned
-        $filesAligned = [bool]$rt.allFilesAligned
-        $geniexVer = if ($rt.geniexVersion) { [string]$rt.geniexVersion } else { "Non rilevato" }
-        $llamaVer = if ($rt.llamaServerVersion) { [string]$rt.llamaServerVersion } else { "Non rilevato" }
-        $sigStatus = if ($rt.catalogSignature) { [string]$rt.catalogSignature } else { "N/D" }
+        if ($statusObj.backend) {
+            $EffectiveBackend = [string]$statusObj.backend
+        } elseif ($rt.backend) {
+            $EffectiveBackend = [string]$rt.backend
+        } elseif (-not $EffectiveBackend) {
+            $EffectiveBackend = "geniex-graft"
+        }
 
-        Report-Check "GenieX CLI Runtime" $geniexOk "Versione: $geniexVer"
-        Report-Check "llama-server Hexagon" $llamaOk "Versione: $llamaVer"
-        $commitDetail = if ($commitAligned) {
-            "Commit corrispondente"
+        if ($EffectiveBackend -eq "llamacpp-native") {
+            $llamaOk = [bool]$rt.llamaServerInstalled
+            $benchOk = [bool]$rt.llamaBenchInstalled
+            $llamaVer = if ($rt.llamaServerVersion) { [string]$rt.llamaServerVersion } else { "Non rilevato" }
+            $devList = if ($rt.devices) { (@($rt.devices) -join ", ") } else { "" }
+            Report-Check "llama-server standalone ($EffectiveBackend)" $llamaOk "Versione: $llamaVer$(if ($devList) { "; Devices: $devList" })"
+            Report-Check "llama-bench standalone" $benchOk $(if ($rt.binPath) { "Percorso: $($rt.binPath)" } else { "" })
+        } elseif ($EffectiveBackend -eq "geniex-native") {
+            $geniexOk = [bool]$rt.geniexInstalled
+            $endpointOk = [bool]$rt.endpointReady
+            $endpointUrl = if ($rt.endpointUrl) { [string]$rt.endpointUrl } else { "http://${BindHost}:${Port}/v1" }
+            Report-Check "GenieX CLI Runtime" $geniexOk "Backend: geniex-native"
+            Report-Check "Endpoint GenieX loopback" $endpointOk $endpointUrl
         } else {
-            "GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit)"
-        }
-        Report-Check "Allineamento Commit Runtime" $commitAligned $commitDetail
-        $filesDetail = if ($filesAligned) {
-            "File e firma Authenticode ($sigStatus) verificati"
-        } else {
-            $parts = @()
-            if ($rt.missingFiles -and @($rt.missingFiles).Count -gt 0) {
-                $parts += "Mancanti: $((@($rt.missingFiles)) -join ', ')"
+            $geniexOk = [bool]$rt.geniexInstalled
+            $llamaOk = [bool]$rt.llamaServerInstalled
+            $commitAligned = [bool]$rt.commitAligned
+            $filesAligned = [bool]$rt.allFilesAligned
+            $geniexVer = if ($rt.geniexVersion) { [string]$rt.geniexVersion } else { "Non rilevato" }
+            $llamaVer = if ($rt.llamaServerVersion) { [string]$rt.llamaServerVersion } else { "Non rilevato" }
+            $sigStatus = if ($rt.catalogSignature) { [string]$rt.catalogSignature } else { "N/D" }
+
+            Report-Check "GenieX CLI Runtime" $geniexOk "Versione: $geniexVer"
+            Report-Check "llama-server Hexagon" $llamaOk "Versione: $llamaVer"
+            $commitDetail = if ($commitAligned) {
+                "Commit corrispondente"
+            } else {
+                "GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit)"
             }
-            if ($rt.staleFiles -and @($rt.staleFiles).Count -gt 0) {
-                $parts += "Non allineati: $((@($rt.staleFiles)) -join ', ')"
+            Report-Check "Allineamento Commit Runtime" $commitAligned $commitDetail
+            $filesDetail = if ($filesAligned) {
+                "File e firma Authenticode ($sigStatus) verificati"
+            } else {
+                $parts = @()
+                if ($rt.missingFiles -and @($rt.missingFiles).Count -gt 0) {
+                    $parts += "Mancanti: $((@($rt.missingFiles)) -join ', ')"
+                }
+                if ($rt.staleFiles -and @($rt.staleFiles).Count -gt 0) {
+                    $parts += "Non allineati: $((@($rt.staleFiles)) -join ', ')"
+                }
+                if ($parts.Count -eq 0 -and $rt.error) { $parts += [string]$rt.error }
+                $parts -join "; "
             }
-            if ($parts.Count -eq 0 -and $rt.error) { $parts += [string]$rt.error }
-            $parts -join "; "
+            Report-Check "Integrita' Binari Runtime" $filesAligned $filesDetail
         }
-        Report-Check "Integrita' Binari Runtime" $filesAligned $filesDetail
+
+        if ($statusObj.llamaSwap) {
+            $swapOk = [bool]$statusObj.llamaSwap.installed
+            $swapDetail = if ($statusObj.llamaSwap.exePath) { [string]$statusObj.llamaSwap.exePath } elseif ($statusObj.llamaSwap.error) { [string]$statusObj.llamaSwap.error } else { "" }
+            Report-Check "Orchestratore llama-swap" $swapOk $swapDetail
+        }
     } else {
         Report-Check "Verifica Stack Runtime" $false "cli.js status --check-runtime ha fallito l'ispezione"
     }
@@ -137,23 +192,40 @@ if ($HasPluginCli) {
     Report-Check "Verifica Stack Runtime" $false "Node.js o $PluginCli non disponibile (eseguire npm run build in plugins/hexagon-runtime)"
 }
 
-# 5. Modelli GGUF in cache
-$ModelsDir = Join-Path $env:USERPROFILE ".cache\geniex\models"
-$ModelsExist = Test-Path $ModelsDir
+# 5. Modelli GGUF in cache o directory configurata
+$EffectiveModelsDir = if (-not [string]::IsNullOrWhiteSpace($ModelsDir)) {
+    $ModelsDir.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_MODELS_DIR)) {
+    $env:HEXAGON_MODELS_DIR.Trim()
+} else {
+    Join-Path $env:USERPROFILE ".cache\geniex\models"
+}
+$ModelsExist = Test-Path -LiteralPath $EffectiveModelsDir -PathType Container
 $GgufCount = 0
 if ($ModelsExist) {
-    $GgufCount = @(Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -File | Where-Object { $_.Name -notlike "mmproj*" }).Count
-    if ($GgufCount -eq 0) {
-        $GgufCount = @(Get-ChildItem -Path $ModelsDir -Filter "*.gguf" -File -Recurse | Where-Object { $_.Name -notlike "mmproj*" }).Count
-    }
+    $GgufCount = @(Get-ChildItem -LiteralPath $EffectiveModelsDir -Filter "*.gguf" -File -Recurse -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Name -notmatch '(?i)(?:^mmproj|-mmproj)' -and
+            -not ($_.Name -match '-(\d+)-of-(\d+)\.gguf$' -and [int]$Matches[1] -gt 1)
+        }).Count
 }
-Report-Check "Cache Modelli GGUF" ($GgufCount -gt 0) "Trovati $GgufCount file in $ModelsDir"
+if ($EffectiveBackend -eq "geniex-native" -and $statusObj -and $statusObj.loadedModels -and @($statusObj.loadedModels).Count -gt 0) {
+    $exposedCount = @($statusObj.loadedModels).Count
+    Report-Check "Modelli disponibili (endpoint GenieX)" $true "Esposti $exposedCount modelli su /v1/models"
+} else {
+    Report-Check "Cache Modelli GGUF" ($GgufCount -gt 0) "Trovati $GgufCount modelli primari in $EffectiveModelsDir"
+}
 
 # 6. Configurazione Kilo Code locale
 $KiloJsonPath = Join-Path $ScriptDir "kilo.json"
 if (-not (Test-Path $KiloJsonPath) -and -not $CheckOnly) {
     if ($HasPluginCli) {
-        $setupRes = Invoke-CliCaptured $NodeCmd.Source @("setup", "--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost)
+        $setupCliArgs = @("setup", "--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost, "--models-dir", $EffectiveModelsDir)
+        if (-not [string]::IsNullOrWhiteSpace($Backend)) { $setupCliArgs += @("--backend", $Backend.Trim()) }
+        if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $setupCliArgs += @("--bin-path", $BinPath.Trim()) }
+        if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $setupCliArgs += @("--orchestrator", $Orchestrator.Trim()) }
+        if (-not [string]::IsNullOrWhiteSpace($LlamaSwapExe)) { $setupCliArgs += @("--llama-swap-exe", $LlamaSwapExe.Trim()) }
+        $setupRes = Invoke-CliCaptured $NodeCmd.Source $setupCliArgs
         if ($setupRes.Code -ne 0) {
             Report-Warn "Generazione kilo.json" $setupRes.Text
         }

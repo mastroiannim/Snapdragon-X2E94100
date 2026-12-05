@@ -8,7 +8,6 @@ import { mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { installProviderConfig } from "./config.js";
 import { isNonPrimarySplitFile, parseGgufMetadata, type GgufMetadata } from "./gguf.js";
-import { TESTED_CONTEXT_WINDOWS } from "./models.js";
 import { nodeIsDirectory, nodeListDir, nodeWriteFile } from "./os.js";
 import { parseModelsIni } from "./process.js";
 import {
@@ -262,7 +261,7 @@ export function calculateOptimalConfig(
       // GPUOpenCL puro carica senza crash e batte HTP0 su prefill, decode e loadTimeMs.
       device = "GPUOpenCL";
       strategy =
-        "MoE lfm2moe (LFM2.5): 100% GPUOpenCL (nessun crash su GPU pura; 848 pp512 / 55.6 tg128, load ~2x piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)";
+        "MoE lfm2moe: 100% GPUOpenCL (nessun crash su GPU pura; load piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)";
     } else if (
       archLower === "qwen4exp" &&
       (!isIQQuant || isIQ4NL) &&
@@ -583,9 +582,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
   const registryCertifiedIds = Object.entries(registry)
     .filter(([, prof]) => prof?.status === "certified")
     .map(([id]) => id);
-  const certifiedSet =
-    options.certifiedIds ??
-    new Set([...Object.keys(TESTED_CONTEXT_WINDOWS), ...registryCertifiedIds]);
+  const certifiedSet = options.certifiedIds ?? new Set(registryCertifiedIds);
   const entries = [...modelMap.entries()];
   const models: DiscoveredModel[] = new Array(entries.length);
 
@@ -617,7 +614,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
       } catch {
         config = {
           device: "HTP0",
-          contextSize: isCertified ? (TESTED_CONTEXT_WINDOWS[id] ?? 65_536) : 32_768,
+          contextSize: isCertified ? 65_536 : 32_768,
           contextReason: "Fallback: ispezione non riuscita",
           strategy: "Fallback: ispezione non riuscita, parametri conservativi",
           isMoE: false,
@@ -632,7 +629,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
     } else {
       config = {
         device: "HTP0",
-        contextSize: isCertified ? (TESTED_CONTEXT_WINDOWS[id] ?? 65_536) : 32_768,
+        contextSize: isCertified ? 65_536 : 32_768,
         contextReason: "Discovery veloce (ispezione saltata)",
         strategy: "Discovery veloce (ispezione saltata)",
         isMoE: false,
@@ -669,9 +666,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
 
     const rawCtx = isRegistryCertified && registryEntry.contextWindow > 0
       ? registryEntry.contextWindow
-      : isCertified
-        ? (TESTED_CONTEXT_WINDOWS[id] ?? config.contextSize)
-        : config.contextSize;
+      : config.contextSize;
     const contextWindow =
       meta && meta.context_length > 0 ? Math.min(rawCtx, meta.context_length) : rawCtx;
 
@@ -804,7 +799,7 @@ export async function generateModelsIni(
   if (validModels.length === 0) {
     throw new Error(
       `Nessun modello GGUF valido trovato in ${options.modelsDir}: ` +
-      "scaricare un modello con GenieX (geniex pull) prima di generare hexagon-models.ini.",
+      "copiare o scaricare un modello .gguf (es. via geniex pull oppure indicando --models-dir) prima di generare hexagon-models.ini.",
     );
   }
   return {

@@ -17,7 +17,7 @@ Puoi usare questo progetto in **due modalità**, entrambe 100% locali su `http:/
 ### Prerequisiti minimi
 
 - **Windows 11 ARM64** su Qualcomm Snapdragon supportato, con driver NPU (MCDM/FastRPC) e OpenCL funzionanti.
-- **Almeno un file `.gguf`** (singolo o multi-shard `00001-of-...`, con eventuale proiettore multimodale `mmproj*.gguf`) nella cache predefinita `%USERPROFILE%\.cache\geniex\models` **oppure** in una qualsiasi cartella locale indicata con `--models-dir <percorso>` / `-ModelsDir <percorso>`.
+- **Almeno un file `.gguf`** (singolo o multi-shard `00001-of-...`, con eventuale proiettore multimodale `mmproj*.gguf`) nella cache predefinita `%USERPROFILE%\.cache\geniex\models` **oppure** in una qualsiasi cartella locale indicata con `--models-dir <percorso>` / `-ModelsDir <percorso>` (o tramite la variabile d'ambiente `HEXAGON_MODELS_DIR`).
 - **Runtime di inferenza** (a scelta tra tre backend):
   - **`geniex-graft` *(default)*:** **Qualcomm GenieX CLI** in `%LOCALAPPDATA%\GenieX CLI` (o nel `PATH`); Internet serve solo alla prima preparazione per scaricare i frontend `llama.cpp` Windows ARM64 allineati al commit di GenieX (verifica SHA-256).
   - **`llamacpp-native`:** qualsiasi build standalone di `llama.cpp` (`--bin-path <dir>` o `HEXAGON_BIN_PATH`), senza dipendere da GenieX.
@@ -37,17 +37,17 @@ npm install
 npm run build
 cd ..\..
 
-# 2. Controlla prerequisiti, runtime e conformità offline
+# 2. Controlla prerequisiti, runtime e conformità offline (opzionale: -ModelsDir, -Backend, -BinPath, -Orchestrator, -LlamaSwapExe)
 .\setup-kilo.ps1 -VerifyOffline
 
 # 3. Genera/allinea kilo.json dai tuoi modelli locali e avvia router + Kilo Code TUI
 .\launch-kilo.ps1        # oppure doppio clic su launch-kilo.bat
 ```
 
-- **Scoperta automatica dei modelli:** il file [kilo.json](kilo.json) incluso nel repo è una configurazione di esempio; `node .\plugins\hexagon-runtime\dist\cli.js setup --workspace` (eseguito anche da `launch-kilo.ps1`) scansiona la tua directory GGUF (o `/v1/models` su `geniex-native`), registra solo i modelli effettivamente presenti e seleziona automaticamente la coppia `model` / `small_model` migliore. Puoi comunque fissare i tuoi ID con `--main-model "<id>" --small-model "<id>"` oppure con `.\launch-kilo.ps1 -Model "hexagon/<id>" -SmallModel "hexagon/<id>"`.
-- **Usare una cartella modelli personalizzata:** `node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --models-dir "D:\Modelli\GGUF"`.
+- **Scoperta automatica dei modelli:** il file [kilo.json](kilo.json) incluso nel repo è una configurazione base neutra (`"hexagon/default"`, `models: {}`); `node .\plugins\hexagon-runtime\dist\cli.js setup --workspace` (eseguito anche da `launch-kilo.ps1`) scansiona la tua directory GGUF (o `/v1/models` su `geniex-native`), registra solo i modelli effettivamente presenti e seleziona automaticamente la coppia `model` / `small_model` migliore. Puoi comunque fissare i tuoi ID con `--main-model "<id>" --small-model "<id>"` oppure con `.\launch-kilo.ps1 -Model "hexagon/<id>" -SmallModel "hexagon/<id>"`.
+- **Usare una cartella modelli personalizzata:** `node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --models-dir "D:\Modelli\GGUF"` oppure `.\launch-kilo.ps1 -ModelsDir "D:\Modelli\GGUF"` (o impostando `$env:HEXAGON_MODELS_DIR`).
 - **Usare un ruolo specifico o un singolo prompt:** `.\launch-kilo.ps1 -Agent plan` oppure `.\launch-kilo.ps1 -Agent ask -Message "Verifica i modelli GGUF disponibili"`.
-- **Usare Hexagon in qualsiasi progetto sul PC:** esegui una volta `node .\plugins\hexagon-runtime\dist\cli.js setup --global` (opzionale: `--backend geniex-graft|llamacpp-native|geniex-native`, `--orchestrator llama-server|llama-swap`, `--bin-path <dir>`, `--models-dir <dir>` o `--llama-swap-exe <path>`; default `geniex-graft` + `llama-server`), poi lancia `kilo` in qualunque cartella.
+- **Usare Hexagon in qualsiasi progetto sul PC:** esegui una volta `node .\plugins\hexagon-runtime\dist\cli.js setup --global` (opzionale: `--backend geniex-graft|llamacpp-native|geniex-native`, `--orchestrator llama-server|llama-swap`, `--bin-path <dir>`, `--models-dir <dir>` o `--llama-swap-exe <path>`; default `geniex-graft` + `llama-server`), poi lancia `kilo` in qualunque cartella. Gli stessi flag (`-Backend`, `-Orchestrator`, `-BinPath`, `-ModelsDir`, `-LlamaSwapExe`) sono supportati anche da `.\setup-kilo.ps1` e `.\launch-kilo.ps1`.
 - **Validazione portabile di `kilo.json`:** `node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable`.
 
 ### Opzione B — Server locale standalone (senza Kilo Code)
@@ -72,7 +72,7 @@ Avvia `llama-server.exe` con configurazione hardware automatica dai metadati `.g
 ### Manutenzione e benchmark
 
 - **Controllo / riallineamento manuale runtime GenieX ↔ `llama.cpp`:** `.\sync-geniex.ps1` (sola lettura) oppure `.\sync-geniex.ps1 -Apply`.
-- **Benchmark prestazioni e telemetria PMIC:** `.\benchmark-hexagon.ps1 -Models "<modello>.gguf"` (oppure `-ModelsDir "D:\Modelli\GGUF" -Models "<modello>.gguf"`; genera `BENCHMARK_AUTO.md` e `.telemetry.json` e supporta `-Depth <N>`, es. `-Depth 16384` o `-Depth 32768`, per verificare la tenuta KV/FastRPC a contesto lungo). I file [BENCHMARK_AUTO.md](BENCHMARK_AUTO.md) e [BENCHMARK_D16384.md](BENCHMARK_D16384.md) nel repository sono report di riferimento acquisiti su un sistema di test Snapdragon X2E-94-100 (48 GB), non una lista di modelli richiesti.
+- **Benchmark prestazioni e telemetria PMIC:** `.\benchmark-hexagon.ps1` (scopre ed esegue automaticamente tutti i `.gguf` primari presenti in `-ModelsDir` / `HEXAGON_MODELS_DIR`, escludendo `mmproj` e shard secondari `-00002-of-...`) oppure `.\benchmark-hexagon.ps1 -ModelsDir "D:\Modelli\GGUF" -Models "<modello>.gguf"` per selezionare modelli specifici; genera `BENCHMARK_AUTO.md` e `.telemetry.json` e supporta `-Depth <N>` (es. `-Depth 16384` o `-Depth 32768`) per verificare la tenuta KV/FastRPC a contesto lungo. I file [BENCHMARK_AUTO.md](BENCHMARK_AUTO.md) e [BENCHMARK_D16384.md](BENCHMARK_D16384.md) nel repository sono report di riferimento acquisiti su un sistema di test Snapdragon X2E-94-100 (48 GB), non una lista di modelli richiesti.
 - **Euristiche hardware predefinite (calibrate su Snapdragon X2E-94-100, applicate dinamicamente ai metadati GGUF):**
   - **Modelli densi (`<= 6 GB`, `6–13.5 GB`, `> 13.5 GB`):** `HTP0` (100% NPU) è il default empirico con KV cache nativa `f16` (prefill `~2.3x–2.5x` rispetto a `GPUOpenCL` a `d=0`; tenuta KV/FastRPC su `HTP0` `v81` + `dma64` verificata fino a `-d 32768` su modelli densi `9B–27B Q4_0` con `100%` layer offloaded e zero spill CPU, mentre `ctx-size = 65536` resta estrapolato). `hexagon_qualify` (`autoTune: true`) mantiene `GPUOpenCL` e `50,50` (`HTP0,GPUOpenCL`) come fallback automatici per i densi `> 13.5 GB` non-KQuant/non-`Type_36+`, mentre `K-Quants` e `Type_36+` (non-`MXFP4`) `> 13.5 GB` restano su `HTP0` (guardia buffer OpenCL 2 GB per `output.weight` BF16/FP16). Su `HTP0` mantenere la KV cache `f16`: `q8_0` dimezza quasi la KV ma degrada sensibilmente prefill e decode.
   - **Modelli MoE (`expert_count > 0`) e `IQ-Quants` (escluso `IQ4_NL`):**

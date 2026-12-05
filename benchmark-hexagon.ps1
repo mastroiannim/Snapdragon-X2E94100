@@ -1,14 +1,7 @@
 ﻿param(
-    [string]$BinPath = (Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64"),
-    [string]$ModelsDir = (Join-Path $env:USERPROFILE ".cache\geniex\models"),
-    [string[]]$Models = @(
-        "Qwen3.5-0.8B-WSP-Q4_0.gguf",
-        "Spark-X2.5-4B-Q4_K_M.gguf",
-        "Ornith-1.5-9B-Q4_0.gguf",
-        "LFM2.5-24B-A2B-QAD-Q4_0.gguf",
-        "Qwen3.8-27B-Q4_0.gguf",
-        "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf"
-    ),
+    [string]$BinPath = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) { $env:HEXAGON_BIN_PATH.Trim() } else { Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64" }),
+    [string]$ModelsDir = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_MODELS_DIR)) { $env:HEXAGON_MODELS_DIR.Trim() } else { Join-Path $env:USERPROFILE ".cache\geniex\models" }),
+    [string[]]$Models = @(),
     [string]$Device = "",
     [string]$TensorSplit = "",
     [string]$OverrideKv = "",
@@ -507,6 +500,39 @@ function Parse-LlamaBenchStderr([string]$StderrText, [double]$BenchWallMs, $Eval
     }
 }
 
+function Test-BenchmarkAuxiliaryGguf([string]$FileName) {
+    if ($FileName -match '(?i)(?:^mmproj|-mmproj)') { return $true }
+    if ($FileName -match '-(\d+)-of-(\d+)\.gguf$') {
+        return ([int]$Matches[1] -gt 1)
+    }
+    return $false
+}
+
+function Get-DiscoveredBenchmarkModels([string]$Directory) {
+    if ([string]::IsNullOrWhiteSpace($Directory) -or -not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        return @()
+    }
+    $rootFull = [IO.Path]::GetFullPath($Directory)
+    $rootPrefix = $rootFull.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $seenNames = @{}
+    $discovered = New-Object 'System.Collections.Generic.List[string]'
+    $files = @(Get-ChildItem -LiteralPath $rootFull -Filter "*.gguf" -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { -not (Test-BenchmarkAuxiliaryGguf $_.Name) } |
+        Sort-Object @{ Expression = { $_.DirectoryName -ne $rootFull } }, FullName)
+    foreach ($file in $files) {
+        $key = $file.Name.ToLowerInvariant()
+        if ($seenNames.ContainsKey($key)) { continue }
+        $seenNames[$key] = $true
+        $full = [IO.Path]::GetFullPath($file.FullName)
+        if ($full.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            $discovered.Add($full.Substring($rootPrefix.Length))
+        } else {
+            $discovered.Add($file.Name)
+        }
+    }
+    return @($discovered.ToArray())
+}
+
 function Resolve-ModelPath([string]$ModelRef) {
     if ([string]::IsNullOrWhiteSpace($ModelRef)) { return $null }
     if (-not (Test-Path -LiteralPath $ModelsDir -PathType Container)) { return $null }
@@ -527,13 +553,13 @@ function Resolve-ModelPath([string]$ModelRef) {
 
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         $leaf = [IO.Path]::GetFileName($candidate)
-        if ($leaf -match '^mmproj') { return $null }
+        if (Test-BenchmarkAuxiliaryGguf $leaf) { return $null }
         return $candidate
     }
 
     if (-not ($ModelRef -match '[\\/]')) {
         $found = Get-ChildItem -LiteralPath $modelsRootFull -Filter $ModelRef -File -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '^mmproj' } |
+            Where-Object { -not (Test-BenchmarkAuxiliaryGguf $_.Name) } |
             Select-Object -First 1
         if ($found) {
             return $found.FullName
@@ -780,6 +806,10 @@ function Resolve-BenchmarkProfiles {
     return @(@{ Name = $pName; Args = "-dev $normDev" })
 }
 
+if (-not $PSBoundParameters.ContainsKey('Models')) {
+    $Models = @(Get-DiscoveredBenchmarkModels -Directory $ModelsDir)
+}
+
 $profiles = @(Resolve-BenchmarkProfiles -RequestedDevice $Device -RequestedTensorSplit $TensorSplit)
 
 Write-Host "=====================================================================" -ForegroundColor Cyan
@@ -856,7 +886,11 @@ if (-not $SkipReportWrite -and $allResults.Count -gt 0) {
     [System.IO.File]::WriteAllText($telemetryPath, ($telemetryPayload | ConvertTo-Json -Depth 8), $utf8NoBom)
     Write-Host "[OK] Telemetria offload/warm-up salvata in: $telemetryPath" -ForegroundColor Green
 } elseif (-not $SkipReportWrite -and $allResults.Count -eq 0) {
-    $errMsg = "[ERRORE] Nessun risultato benchmark valido prodotto: verificare modello, profili hardware e output JSON di llama-bench."
+    $errMsg = if ($Models.Count -eq 0) {
+        "[ERRORE] Nessun file .gguf valido trovato in ${ModelsDir}: scaricare o copiare un modello .gguf oppure specificare -ModelsDir / -Models."
+    } else {
+        "[ERRORE] Nessun risultato benchmark valido prodotto: verificare modello, profili hardware e output JSON di llama-bench."
+    }
     [Console]::Error.WriteLine($errMsg)
     Write-Host $errMsg -ForegroundColor Red
     exit 1

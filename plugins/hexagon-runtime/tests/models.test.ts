@@ -12,11 +12,8 @@ import {
 import { parseModelsIni } from "../src/process.js";
 
 describe("TESTED_CONTEXT_WINDOWS", () => {
-  it("espone i contesti reali testati sul Snapdragon X2 Elite", () => {
-    expect(TESTED_CONTEXT_WINDOWS["Ornith-1.5-9B-Q4_0"]).toBe(65_536);
-    expect(TESTED_CONTEXT_WINDOWS["MiniCPM5-2B-Q4_K_M"]).toBe(65_536);
-    expect(TESTED_CONTEXT_WINDOWS["flint-UD-Q4_K_XL"]).toBe(131_072);
-    expect(TESTED_CONTEXT_WINDOWS["gpt-oss-20b-Q4_0"]).toBe(131_072);
+  it("non pre-registra modelli locali statici (catalogo vuoto di default)", () => {
+    expect(TESTED_CONTEXT_WINDOWS).toEqual({});
   });
 });
 
@@ -33,13 +30,23 @@ describe("isLocalModel", () => {
 
 describe("contextWindowFor", () => {
   const ini = parseModelsIni(
-    "[Ornith-1.5-9B-Q4_0]\nctx-size = 4096\n[altro-modello]\nctx-size = 32768\n[senza-ctx]\nmodel = x.gguf\n",
+    "[modello-a]\nctx-size = 4096\n[altro-modello]\nctx-size = 32768\n[senza-ctx]\nmodel = x.gguf\n",
   );
+  const registry = {
+    "modello-a": {
+      modelId: "modello-a",
+      status: "certified" as const,
+      device: "HTP0",
+      contextWindow: 131_072,
+      timestamp: "2026-12-05T00:00:00Z",
+    },
+  };
 
-  it("il contesto testato ha precedenza sull'INI", () => {
-    expect(contextWindowFor("Ornith-1.5-9B-Q4_0", ini)).toBe(65_536);
+  it("il contesto certificato in models-registry.json ha precedenza sull'INI", () => {
+    expect(contextWindowFor("modello-a", ini, registry)).toBe(131_072);
   });
-  it("modelli fuori catalogo: ctx-size dall'INI", () => {
+  it("modelli non certificati: ctx-size dall'INI", () => {
+    expect(contextWindowFor("modello-a", ini)).toBe(4096);
     expect(contextWindowFor("altro-modello", ini)).toBe(32_768);
   });
   it("fallback prudente senza INI o senza ctx-size", () => {
@@ -50,25 +57,33 @@ describe("contextWindowFor", () => {
 });
 
 describe("listKnownModels", () => {
-  it("catalogo testato senza INI", () => {
-    const models = listKnownModels();
-    expect(models).toHaveLength(4);
-    expect(models.every((model) => model.tested)).toBe(true);
-    expect(models.find((model) => model.id === "flint-UD-Q4_K_XL")?.contextWindow).toBe(131_072);
+  it("nessun modello phantom senza INI o registry", () => {
+    expect(listKnownModels()).toEqual([]);
   });
 
-  it("unione con INI senza duplicati e device preservato", () => {
+  it("unione INI + registry senza duplicati e device preservato", () => {
     const ini = parseModelsIni(
-      "[Ornith-1.5-9B-Q4_0]\ndevice = HTP0\nctx-size = 4096\n[extra]\ndevice = HTP0,GPUOpenCL\nctx-size = 8192\n",
+      "[modello-alpha]\ndevice = HTP0\nctx-size = 65536\n[extra]\ndevice = HTP0,GPUOpenCL\nctx-size = 8192\n",
     );
-    const models = listKnownModels(ini);
-    expect(models).toHaveLength(5);
-    const ornith = models.find((model) => model.id === "Ornith-1.5-9B-Q4_0");
-    expect(ornith?.tested).toBe(true);
-    expect(ornith?.contextWindow).toBe(65_536);
-    expect(ornith?.device).toBe("HTP0");
+    const registry = {
+      "modello-alpha": {
+        modelId: "modello-alpha",
+        status: "certified" as const,
+        device: "HTP0",
+        contextWindow: 65_536,
+        timestamp: "2026-12-05T00:00:00Z",
+      },
+    };
+    const models = listKnownModels(ini, registry);
+    expect(models).toHaveLength(2);
+    const alpha = models.find((model) => model.id === "modello-alpha");
+    expect(alpha?.tested).toBe(true);
+    expect(alpha?.status).toBe("certified");
+    expect(alpha?.contextWindow).toBe(65_536);
+    expect(alpha?.device).toBe("HTP0");
     const extra = models.find((model) => model.id === "extra");
     expect(extra?.tested).toBe(false);
+    expect(extra?.status).toBe("untested");
     expect(extra?.contextWindow).toBe(8192);
     expect(extra?.device).toBe("HTP0,GPUOpenCL");
   });
@@ -89,7 +104,7 @@ describe("outputLimitFor", () => {
 });
 
 describe("buildHexagonProvider", () => {
-  it("catalogo testato senza INI: provider loopback OpenAI-compatible", () => {
+  it("senza INI/registry: provider loopback OpenAI-compatible con models vuoto", () => {
     const provider = buildHexagonProvider();
     expect(provider.name).toBe("Hexagon Local Runtime");
     expect(provider.npm).toBe("@ai-sdk/openai-compatible");
@@ -97,21 +112,19 @@ describe("buildHexagonProvider", () => {
       baseURL: "http://127.0.0.1:18803/v1",
       apiKey: "local",
     });
-    expect(Object.keys(provider.models)).toHaveLength(4);
-    expect(provider.models["Ornith-1.5-9B-Q4_0"]).toEqual({
-      name: "Ornith-1.5-9B-Q4_0 (HTP0)",
-      limit: { context: 65536, output: 16384 },
-    });
-    expect(provider.models["gpt-oss-20b-Q4_0"].limit.context).toBe(131072);
+    expect(provider.models).toEqual({});
   });
 
-  it("con INI: unione, device reale e contesti testati prioritari", () => {
+  it("con INI: popola i soli modelli effettivamente configurati", () => {
     const ini = parseModelsIni(
-      "[Ornith-1.5-9B-Q4_0]\ndevice = HTP0\nctx-size = 4096\n[extra]\ndevice = HTP0,GPUOpenCL\nctx-size = 32768\n",
+      "[modello-base]\ndevice = HTP0\nctx-size = 4096\n[extra]\ndevice = HTP0,GPUOpenCL\nctx-size = 32768\n",
     );
     const provider = buildHexagonProvider(ini);
-    expect(Object.keys(provider.models)).toHaveLength(5);
-    expect(provider.models["Ornith-1.5-9B-Q4_0"].limit.context).toBe(65536);
+    expect(Object.keys(provider.models)).toEqual(["modello-base", "extra"]);
+    expect(provider.models["modello-base"]).toEqual({
+      name: "modello-base (HTP0)",
+      limit: { context: 4096, output: 2048 },
+    });
     expect(provider.models["extra"]).toEqual({
       name: "extra (HTP0,GPUOpenCL)",
       limit: { context: 32768, output: 8192 },
@@ -120,11 +133,11 @@ describe("buildHexagonProvider", () => {
 
   it("propaga CERTIFIED e esclude INCOMPATIBLE da models-registry.json", () => {
     const ini = parseModelsIni(
-      "[Ornith-1.5-9B-Q4_0]\ndevice = HTP0\nctx-size = 65536\n[custom-cert]\ndevice = HTP0\nctx-size = 32768\n[broken-model]\ndevice = HTP0,GPUOpenCL\nctx-size = 65536\n",
+      "[modello-incompat]\ndevice = HTP0\nctx-size = 65536\n[custom-cert]\ndevice = HTP0\nctx-size = 32768\n[broken-model]\ndevice = HTP0,GPUOpenCL\nctx-size = 65536\n[incompat-ini-fallback]\ndevice = GPUOpenCL\nctx-size = 16384\n[cert-ini-fallback]\ndevice = GPUOpenCL\nctx-size = 32768\n",
     );
     const registry = {
-      "Ornith-1.5-9B-Q4_0": {
-        modelId: "Ornith-1.5-9B-Q4_0",
+      "modello-incompat": {
+        modelId: "modello-incompat",
         status: "incompatible" as const,
         device: "HTP0",
         contextWindow: 65536,
@@ -160,31 +173,10 @@ describe("buildHexagonProvider", () => {
         contextWindow: 16384,
         timestamp: "2026-11-25T00:00:00Z",
       },
-      "MiniCPM5-2B-Q4_K_M": {
-        modelId: "MiniCPM5-2B-Q4_K_M",
-        status: "certified" as const,
-        device: "HTP0",
-        contextWindow: 131_072,
-        timestamp: "2026-11-25T00:00:00Z",
-      },
       "zero-ctx-cert": {
         modelId: "zero-ctx-cert",
         status: "certified" as const,
         device: "HTP0",
-        contextWindow: 0,
-        timestamp: "2026-11-25T00:00:00Z",
-      },
-      "flint-UD-Q4_K_XL": {
-        modelId: "flint-UD-Q4_K_XL",
-        status: "certified" as const,
-        device: "",
-        contextWindow: 0,
-        timestamp: "2026-11-25T00:00:00Z",
-      },
-      "gpt-oss-20b-Q4_0": {
-        modelId: "gpt-oss-20b-Q4_0",
-        status: "incompatible" as const,
-        device: "",
         contextWindow: 0,
         timestamp: "2026-11-25T00:00:00Z",
       },
@@ -203,31 +195,11 @@ describe("buildHexagonProvider", () => {
         timestamp: "2026-11-25T00:00:00Z",
       },
     };
-    const iniWithFallbacks = parseModelsIni(
-      "[Ornith-1.5-9B-Q4_0]\ndevice = HTP0\nctx-size = 65536\n" +
-      "[flint-UD-Q4_K_XL]\ndevice = HTP0,GPUOpenCL\nctx-size = 131072\n" +
-      "[gpt-oss-20b-Q4_0]\ndevice = HTP0,GPUOpenCL\nctx-size = 131072\n" +
-      "[custom-cert]\ndevice = HTP0\nctx-size = 32768\n" +
-      "[broken-model]\ndevice = HTP0,GPUOpenCL\nctx-size = 65536\n" +
-      "[incompat-ini-fallback]\ndevice = GPUOpenCL\nctx-size = 16384\n" +
-      "[cert-ini-fallback]\ndevice = GPUOpenCL\nctx-size = 32768\n",
-    );
 
-    expect(contextWindowFor("custom-cert", iniWithFallbacks, registry)).toBe(131_072);
-    expect(contextWindowFor("MiniCPM5-2B-Q4_K_M", iniWithFallbacks, registry)).toBe(131_072);
-    const known = listKnownModels(iniWithFallbacks, registry);
-    expect(known.find((m) => m.id === "Ornith-1.5-9B-Q4_0")?.status).toBe("incompatible");
-    expect(known.find((m) => m.id === "MiniCPM5-2B-Q4_K_M")?.contextWindow).toBe(131_072);
+    expect(contextWindowFor("custom-cert", ini, registry)).toBe(131_072);
+    const known = listKnownModels(ini, registry);
+    expect(known.find((m) => m.id === "modello-incompat")?.status).toBe("incompatible");
     expect(known.find((m) => m.id === "zero-ctx-cert")?.contextWindow).toBe(DEFAULT_CONTEXT_WINDOW);
-    expect(known.find((m) => m.id === "flint-UD-Q4_K_XL")).toMatchObject({
-      device: "HTP0,GPUOpenCL",
-      contextWindow: 131_072,
-    });
-    expect(known.find((m) => m.id === "gpt-oss-20b-Q4_0")).toMatchObject({
-      status: "incompatible",
-      device: "HTP0,GPUOpenCL",
-      contextWindow: 131_072,
-    });
     expect(known.find((m) => m.id === "incompat-ini-fallback")?.device).toBe("GPUOpenCL");
     expect(known.find((m) => m.id === "cert-ini-fallback")?.device).toBe("GPUOpenCL");
     expect(known.find((m) => m.id === "custom-cert")).toMatchObject({
@@ -239,9 +211,10 @@ describe("buildHexagonProvider", () => {
     expect(known.find((m) => m.id === "registry-only-cert")?.status).toBe("certified");
 
     const provider = buildHexagonProvider(ini, registry);
-    expect(provider.models["Ornith-1.5-9B-Q4_0"]).toBeUndefined();
+    expect(provider.models["modello-incompat"]).toBeUndefined();
     expect(provider.models["broken-model"]).toBeUndefined();
     expect(provider.models["registry-only-incompat"]).toBeUndefined();
+    expect(provider.models["incompat-ini-fallback"]).toBeUndefined();
     expect(provider.models["custom-cert"]).toEqual({
       name: "custom-cert (HTP0,GPUOpenCL)",
       limit: { context: 131_072, output: 16_384 },

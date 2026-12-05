@@ -14,16 +14,31 @@
     Indirizzo bind del router (default: 127.0.0.1, strettamente loopback).
 
 .PARAMETER Model
-    Modello principale per Kilo (default: "hexagon/Ornith-1.5-9B-Q4_0").
+    Modello principale per Kilo (opzionale; default auto-selezionato dai modelli GGUF locali).
 
 .PARAMETER SmallModel
-    Modello compatto ausiliario (default: "hexagon/MiniCPM5-2B-Q4_K_M").
+    Modello compatto ausiliario (opzionale; default auto-selezionato tra i modelli compatti locali).
 
 .PARAMETER Agent
     Ruolo agent iniziale da avviare (es. code, plan, debug, explore, reviewer).
 
 .PARAMETER Message
     Esegue un messaggio singolo non interattivo (kilo run) ed esce.
+
+.PARAMETER ModelsDir
+    Directory opzionale contenente i modelli .gguf (default: HEXAGON_MODELS_DIR o %USERPROFILE%\.cache\geniex\models).
+
+.PARAMETER Backend
+    Backend runtime opzionale (geniex-graft | llamacpp-native | geniex-native).
+
+.PARAMETER BinPath
+    Directory binari llama.cpp opzionale.
+
+.PARAMETER Orchestrator
+    Orchestratore opzionale (llama-server | llama-swap).
+
+.PARAMETER LlamaSwapExe
+    Percorso opzionale dell'eseguibile llama-swap.
 
 .PARAMETER CheckOnly
     Verifica router, modelli, runtime e configurazione senza avviare Kilo.
@@ -45,6 +60,11 @@ param(
     [string]$SmallModel = "",
     [string]$Agent = "",
     [string]$Message = "",
+    [string]$ModelsDir = "",
+    [string]$Backend = "",
+    [string]$BinPath = "",
+    [string]$Orchestrator = "",
+    [string]$LlamaSwapExe = "",
     [switch]$CheckOnly,
     [switch]$GenerateConfigOnly,
     [switch]$NoAutoStart,
@@ -110,13 +130,32 @@ if (-not (Test-Path -LiteralPath $PluginCli -PathType Leaf)) {
 
 $BaseUrl = "http://${BindHost}:${Port}/v1"
 
-$setupArgs = @("setup", "--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost)
+$EffectiveModelsDir = if (-not [string]::IsNullOrWhiteSpace($ModelsDir)) {
+    $ModelsDir.Trim()
+} elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_MODELS_DIR)) {
+    $env:HEXAGON_MODELS_DIR.Trim()
+} else {
+    ""
+}
+
+$sharedScopeArgs = @("--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost)
+if (-not [string]::IsNullOrWhiteSpace($Backend)) { $sharedScopeArgs += @("--backend", $Backend.Trim()) }
+if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $sharedScopeArgs += @("--bin-path", $BinPath.Trim()) }
+if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $sharedScopeArgs += @("--orchestrator", $Orchestrator.Trim()) }
+if (-not [string]::IsNullOrWhiteSpace($LlamaSwapExe)) { $sharedScopeArgs += @("--llama-swap-exe", $LlamaSwapExe.Trim()) }
+
+$setupArgs = @("setup") + $sharedScopeArgs
+if ($EffectiveModelsDir -ne "") {
+    $setupArgs += @("--models-dir", $EffectiveModelsDir)
+}
 if ($Model -ne "") {
     $setupArgs += @("--main-model", ($Model -replace '^hexagon/', ''))
 }
 if ($SmallModel -ne "") {
     $setupArgs += @("--small-model", ($SmallModel -replace '^hexagon/', ''))
 }
+
+$statusCliArgs = @("status", "--check-runtime") + $sharedScopeArgs
 
 # Generazione config isolata senza richiedere l'avvio automatico del router
 if ($GenerateConfigOnly) {
@@ -156,13 +195,20 @@ if (-not $IsOnline) {
             Write-Host " * Stato kilo.json:   Non valido" -ForegroundColor Red
             $valRes.Lines | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
         }
-        $statusRes = Invoke-CliCaptured $NodeCmd.Source @("status", "--check-runtime", "--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost)
+        $statusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
         if ($statusRes.Code -eq 0 -and $statusRes.Text.Trim()) {
             try {
                 $statusObj = $statusRes.Text | ConvertFrom-Json
                 if ($statusObj.runtime) {
                     $rt = $statusObj.runtime
-                    Write-Host " * Runtime GenieX:    $(if ($rt.commitAligned) { "Allineato" } else { "Disallineato" }) (GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit))" -ForegroundColor $(if ($rt.commitAligned) { "Green" } else { "Yellow" })
+                    $rtBackend = if ($statusObj.backend) { [string]$statusObj.backend } elseif ($rt.backend) { [string]$rt.backend } else { "geniex-graft" }
+                    if ($rtBackend -eq "llamacpp-native") {
+                        Write-Host " * Runtime llama.cpp: $(if ($rt.llamaServerInstalled) { "Pronto" } else { "Assente" }) ($($rt.binPath))" -ForegroundColor $(if ($rt.llamaServerInstalled) { "Green" } else { "Yellow" })
+                    } elseif ($rtBackend -eq "geniex-native") {
+                        Write-Host " * Runtime GenieX:    Backend geniex-native ($(if ($rt.geniexInstalled) { "CLI presente" } else { "CLI assente" }))" -ForegroundColor $(if ($rt.geniexInstalled) { "Green" } else { "Yellow" })
+                    } else {
+                        Write-Host " * Runtime GenieX:    $(if ($rt.commitAligned) { "Allineato" } else { "Disallineato" }) (GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit))" -ForegroundColor $(if ($rt.commitAligned) { "Green" } else { "Yellow" })
+                    }
                 }
             } catch { }
         }
@@ -175,26 +221,62 @@ if (-not $IsOnline) {
         exit 1
     }
 
-    Write-Host " * Stato Router:      Offline. Avvio automatico router locale in corso..." -ForegroundColor Yellow
-    $LaunchHexagon = Join-Path $ScriptDir "launch-hexagon.ps1"
-    if (-not (Test-Path $LaunchHexagon)) {
-        Write-Error "Script launch-hexagon.ps1 non trovato in $ScriptDir"
+    $resolvedBackend = if (-not [string]::IsNullOrWhiteSpace($Backend)) { $Backend.Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BACKEND)) { $env:HEXAGON_BACKEND.Trim().ToLowerInvariant() } else { "geniex-graft" }
+    $resolvedOrchestrator = if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $Orchestrator.Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_ORCHESTRATOR)) { $env:HEXAGON_ORCHESTRATOR.Trim().ToLowerInvariant() } else { "llama-server" }
+    $resolvedBinPath = if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $BinPath.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) { $env:HEXAGON_BIN_PATH.Trim() } else { "" }
+
+    $preStatusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
+    if ($preStatusRes.Code -eq 0 -and $preStatusRes.Text.Trim()) {
+        try {
+            $preStatusObj = $preStatusRes.Text | ConvertFrom-Json
+            if ($preStatusObj.backend) { $resolvedBackend = [string]$preStatusObj.backend }
+            if ($preStatusObj.orchestrator) { $resolvedOrchestrator = [string]$preStatusObj.orchestrator }
+            if (-not $resolvedBinPath -and $preStatusObj.runtime -and $preStatusObj.runtime.binPath) {
+                $resolvedBinPath = [string]$preStatusObj.runtime.binPath
+            }
+        } catch { }
+    }
+
+    if ($resolvedBackend -eq "geniex-native") {
+        Write-Error "Backend 'geniex-native' configurato ma nessun server GenieX risponde su $BaseUrl. Avvia prima il server OpenAI-compatible di GenieX."
         exit 1
     }
 
-    # Avvio router in background console separata (con -NoExit per ispezione log)
-    $prevPSModulePath = $env:PSModulePath
-    try {
-        $cleanPSModulePath = Get-WindowsPowerShellModulePath $prevPSModulePath
-        if ($cleanPSModulePath -ne $prevPSModulePath) {
-            $env:PSModulePath = $cleanPSModulePath
+    Write-Host " * Stato Router:      Offline. Avvio automatico router locale in corso ($resolvedOrchestrator)..." -ForegroundColor Yellow
+    if ($resolvedOrchestrator -eq "llama-swap") {
+        $syncArgs = @("sync") + $sharedScopeArgs
+        if ($EffectiveModelsDir -ne "") { $syncArgs += @("--models-dir", $EffectiveModelsDir) }
+        $syncRes = Invoke-CliCaptured $NodeCmd.Source $syncArgs
+        if ($syncRes.Code -ne 0) {
+            Write-Error "Avvio orchestratore llama-swap fallito (exit $($syncRes.Code)): $($syncRes.Text)"
+            exit 1
         }
-        Start-Process powershell -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$LaunchHexagon`" -Mode Router -Port $Port -BindHost $BindHost" -WorkingDirectory $ScriptDir
-    } finally {
-        if ($null -eq $prevPSModulePath) {
-            Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
-        } else {
-            $env:PSModulePath = $prevPSModulePath
+    } else {
+        $LaunchHexagon = Join-Path $ScriptDir "launch-hexagon.ps1"
+        if (-not (Test-Path $LaunchHexagon)) {
+            Write-Error "Script launch-hexagon.ps1 non trovato in $ScriptDir"
+            exit 1
+        }
+
+        $launchArgs = "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$LaunchHexagon`" -Mode Router -Port $Port -BindHost $BindHost"
+        if ($EffectiveModelsDir -ne "") { $launchArgs += " -ModelsDir `"$EffectiveModelsDir`"" }
+        if ($resolvedBinPath -ne "") { $launchArgs += " -BinPath `"$resolvedBinPath`"" }
+        if ($resolvedBackend -eq "llamacpp-native") { $launchArgs += " -SkipSync" }
+
+        # Avvio router in background console separata (con -NoExit per ispezione log)
+        $prevPSModulePath = $env:PSModulePath
+        try {
+            $cleanPSModulePath = Get-WindowsPowerShellModulePath $prevPSModulePath
+            if ($cleanPSModulePath -ne $prevPSModulePath) {
+                $env:PSModulePath = $cleanPSModulePath
+            }
+            Start-Process powershell -ArgumentList $launchArgs -WorkingDirectory $ScriptDir
+        } finally {
+            if ($null -eq $prevPSModulePath) {
+                Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+            } else {
+                $env:PSModulePath = $prevPSModulePath
+            }
         }
     }
 
@@ -273,7 +355,7 @@ if ($CheckOnly) {
         exit 1
     }
 
-    $statusRes = Invoke-CliCaptured $NodeCmd.Source @("status", "--check-runtime", "--workspace", $ScriptDir, "--port", "$Port", "--host", $BindHost)
+    $statusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
     if ($statusRes.Code -ne 0) {
         Write-Error "cli.js status --check-runtime ha restituito codice $($statusRes.Code): $($statusRes.Text)"
         exit 1
@@ -286,8 +368,15 @@ if ($CheckOnly) {
     Write-Host " * Router live:       $routerState ($($statusObj.loadedModels.Count) modelli, latenza $($statusObj.latencyMs) ms)" -ForegroundColor Green
     if ($statusObj.runtime) {
         $rt = $statusObj.runtime
-        $rtOk = [bool]$rt.commitAligned -and [bool]$rt.allFilesAligned
-        Write-Host " * Runtime GenieX:    $(if ($rtOk) { "Allineato" } else { "Disallineato" }) (GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit), firma=$($rt.catalogSignature))" -ForegroundColor $(if ($rtOk) { "Green" } else { "Yellow" })
+        $rtBackend = if ($statusObj.backend) { [string]$statusObj.backend } elseif ($rt.backend) { [string]$rt.backend } else { "geniex-graft" }
+        if ($rtBackend -eq "llamacpp-native") {
+            Write-Host " * Runtime llama.cpp: $(if ($rt.llamaServerInstalled) { "Pronto" } else { "Assente" }) ($($rt.binPath))" -ForegroundColor $(if ($rt.llamaServerInstalled) { "Green" } else { "Yellow" })
+        } elseif ($rtBackend -eq "geniex-native") {
+            Write-Host " * Runtime GenieX:    Backend geniex-native ($(if ($rt.endpointReady) { "endpoint pronto" } else { "endpoint non pronto" }))" -ForegroundColor $(if ($rt.endpointReady) { "Green" } else { "Yellow" })
+        } else {
+            $rtOk = [bool]$rt.commitAligned -and [bool]$rt.allFilesAligned
+            Write-Host " * Runtime GenieX:    $(if ($rtOk) { "Allineato" } else { "Disallineato" }) (GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit), firma=$($rt.catalogSignature))" -ForegroundColor $(if ($rtOk) { "Green" } else { "Yellow" })
+        }
     }
     $KiloJsonPath = Join-Path $ScriptDir "kilo.json"
     if (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf) {

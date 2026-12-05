@@ -526,7 +526,7 @@ async function main(): Promise<void> {
     if (res.addedModels.length > 0) {
       console.log(`[hexagon-plugin] Nuovi modelli aggiunti: ${res.addedModels.join(", ")}`);
     } else {
-      console.log("[hexagon-plugin] Nessun nuovo modello rilevato in .cache/geniex/models");
+      console.log(`[hexagon-plugin] Nessun nuovo modello rilevato in ${modelsDir}`);
     }
 
     if (resolved.orchestrator === "llama-swap") {

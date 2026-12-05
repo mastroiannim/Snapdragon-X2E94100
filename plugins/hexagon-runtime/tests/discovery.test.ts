@@ -714,7 +714,7 @@ flash-attn = on
 [Ornith-1.5-9B-Q4_0]
 model = /virtual/models/Ornith-1.5-9B-Q4_0.gguf
 device = HTP0
-ctx-size = 65536
+ctx-size = 32768
 `;
     const storage = new Map<string, string>([["/virtual/models/hexagon-models.ini", existingIni]]);
     const readFile = vi.fn(async (p: string) => storage.get(p) ?? "");
@@ -757,7 +757,7 @@ flash-attn = on
 [Ornith-1.5-9B-Q4_0]
 model = /virtual/models/Ornith-1.5-9B-Q4_0.gguf
 device = HTP0
-ctx-size = 65536
+ctx-size = 32768
 `;
     const readFile = vi.fn(async () => existingIni);
     const { fn: writeFile, calls: writeCalls } = recordingWriteFile();

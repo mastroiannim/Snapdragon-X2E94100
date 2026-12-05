@@ -29,8 +29,6 @@ import { probeHealth, type HealthResult } from "./health.js";
 import {
   buildCandidatePool,
   buildHexagonProvider,
-  RECOMMENDED_MAIN_MODEL,
-  RECOMMENDED_SMALL_MODEL,
   resolveConfiguredModelRef,
   selectBestModels,
   type ModelCandidateInfo,
@@ -39,7 +37,6 @@ import { scanModels, type DiscoveredModel } from "./discovery.js";
 import {
   isLocalModel,
   LOCAL_PROVIDER_ID,
-  TESTED_CONTEXT_WINDOWS,
 } from "./models.js";
 import { nodeDeps } from "./os.js";
 import {
@@ -87,7 +84,7 @@ export interface ReasoningEffortPolicy {
   default?: ReasoningEffortValue;
   /** Override per agente (es. { plan: "medium", debug: "low" }). */
   agents?: Record<string, ReasoningEffortValue>;
-  /** Override per modelID (es. { "Qwen3.8-27B-Q4_0": "medium" }). */
+  /** Override per modelID (es. { "<id-modello>": "medium" }). */
   models?: Record<string, ReasoningEffortValue>;
 }
 
@@ -315,7 +312,13 @@ export async function bootstrapRuntime(
   options: RuntimeOptions,
 ): Promise<BootstrapResult> {
   const deps: OsDeps = { ...nodeDeps, ...options.deps };
-  const paths = defaultPaths(options.workspaceDir);
+  const paths = defaultPaths(
+    options.workspaceDir,
+    undefined,
+    undefined,
+    undefined,
+    options.env ?? process.env,
+  );
   const iniPath = options.iniPath ?? paths.iniPath;
   const modelsDir = options.modelsDir ?? paths.modelsDir;
   const resolved = await resolveBackendConfig({
@@ -494,8 +497,9 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     normalizeReasoningEffortPolicy(options.reasoningEffort, "opzione reasoningEffort");
   }
   const workspaceDir = options.workspaceDir || process.cwd();
+  const effectiveEnv = options.env ?? process.env;
   const deps: OsDeps = { ...nodeDeps, ...options.deps };
-  const paths = defaultPaths(workspaceDir);
+  const paths = defaultPaths(workspaceDir, undefined, undefined, undefined, effectiveEnv);
   const iniPath = options.iniPath ?? paths.iniPath;
   const modelsDir = options.modelsDir ?? paths.modelsDir;
   const bootstrap =
@@ -508,7 +512,6 @@ export function createHexagonHooks(options: HookOptions): Hooks {
   let modelWatcher: ModelWatcher | null = null;
   let bootstrapPromise: Promise<unknown> | null = null;
 
-  const effectiveEnv = options.env ?? process.env;
   const appClient = (
     options.client as
       | {
@@ -811,17 +814,13 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       ini,
       extraIds: [...(liveModels ?? []), ...Object.keys(existing?.models ?? {})],
       registry,
-      testedIds: TESTED_CONTEXT_WINDOWS,
     });
     const selectionPool: ModelCandidateInfo[] = hasRealDiscovery
       ? [...candidateMap.values()]
       : Object.keys(mergedModels).map((id) => ({
           id,
           device: registry?.[id]?.device,
-          status:
-            registry?.[id]?.status === "certified" || id in TESTED_CONTEXT_WINDOWS
-              ? "certified"
-              : "untested",
+          status: registry?.[id]?.status === "certified" ? "certified" : "untested",
         }));
 
     if (selectionPool.length > 0) {
@@ -829,14 +828,12 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       input.model = resolveConfiguredModelRef({
         existingValue: input.model,
         discoveredId: selected.mainModel,
-        legacyDefaultId: RECOMMENDED_MAIN_MODEL,
         hasRealDiscovery,
         candidateMap,
       });
       input.small_model = resolveConfiguredModelRef({
         existingValue: input.small_model,
         discoveredId: selected.smallModel,
-        legacyDefaultId: RECOMMENDED_SMALL_MODEL,
         hasRealDiscovery,
         candidateMap,
       });
@@ -844,7 +841,6 @@ export function createHexagonHooks(options: HookOptions): Hooks {
         resolveConfiguredModelRef({
           existingValue: current,
           discoveredId: selected.smallModel,
-          legacyDefaultId: RECOMMENDED_SMALL_MODEL,
           hasRealDiscovery,
           candidateMap,
         });

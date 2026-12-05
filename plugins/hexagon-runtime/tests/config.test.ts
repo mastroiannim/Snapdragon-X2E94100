@@ -5,10 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildHexagonProvider,
   calculateOutputLimit,
+  DEFAULT_MODEL_ID,
   installProviderConfig,
   isDefaultBinPath,
-  RECOMMENDED_MAIN_MODEL,
-  RECOMMENDED_SMALL_MODEL,
   resolveGlobalConfigPath,
   resolvePluginSpecifier,
   RESOLVED_PLUGIN_DIR,
@@ -134,8 +133,7 @@ describe("buildHexagonProvider", () => {
     expect(provider.name).toBe("Hexagon Local Runtime");
     expect(provider.npm).toBe("@ai-sdk/openai-compatible");
     expect(provider.options.baseURL).toBe("http://127.0.0.2:19999/v1");
-    expect(provider.models[RECOMMENDED_MAIN_MODEL]).toBeDefined();
-    expect(provider.models[RECOMMENDED_MAIN_MODEL].limit.context).toBe(65_536);
+    expect(provider.models).toEqual({});
 
     const hostOnly = buildHexagonProvider(undefined, { host: "127.0.0.3" });
     expect(hostOnly.options.baseURL).toBe("http://127.0.0.3:18803/v1");
@@ -178,14 +176,14 @@ describe("installProviderConfig", () => {
 
     expect(res.updated).toBe(true);
     expect(res.backupPath).toBeUndefined();
-    expect(res.modelCount).toBeGreaterThan(0);
+    expect(res.modelCount).toBe(0);
     expect(fs.mkdirCalls).toContain(join("/virtual-config/kilo"));
     const written = fs.files.get(res.targetPath);
     expect(written).toBeDefined();
     const parsed = JSON.parse(written!);
     expect(parsed.provider.hexagon).toBeDefined();
-    expect(parsed.model).toBe(`hexagon/${RECOMMENDED_MAIN_MODEL}`);
-    expect(parsed.small_model).toBe(`hexagon/${RECOMMENDED_SMALL_MODEL}`);
+    expect(parsed.model).toBe(`hexagon/${DEFAULT_MODEL_ID}`);
+    expect(parsed.small_model).toBe(`hexagon/${DEFAULT_MODEL_ID}`);
   });
 
   it("fa il merge di JSONC con URL e crea backup timestamped preservando il contenuto originale", async () => {

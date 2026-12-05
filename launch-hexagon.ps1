@@ -9,7 +9,7 @@
     basandosi sulla telemetria PMIC reale dello Snapdragon X2 Elite.
 
 .PARAMETER Model
-    Nome del file .gguf o percorso completo. Se omesso, avvia il top-performer.
+    Nome del file .gguf o percorso completo. Se omesso, seleziona automaticamente il miglior modello primario disponibile in -ModelsDir.
     Ignorato in modalita' "Router" (tutti i modelli vengono configurati automaticamente).
 
 .PARAMETER Port
@@ -53,8 +53,8 @@ param(
     [switch]$SkipSync,
     [switch]$Json,
     [int]$ModelsMax = 2,
-    [string]$BinPath = (Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64"),
-    [string]$ModelsDir = (Join-Path $env:USERPROFILE ".cache\geniex\models"),
+    [string]$BinPath = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) { $env:HEXAGON_BIN_PATH.Trim() } else { Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64" }),
+    [string]$ModelsDir = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_MODELS_DIR)) { $env:HEXAGON_MODELS_DIR.Trim() } else { Join-Path $env:USERPROFILE ".cache\geniex\models" }),
     [string]$GenieXDir = (Join-Path $env:LOCALAPPDATA "GenieX CLI")
 )
 
@@ -151,7 +151,7 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
             # GPUOpenCL puro carica senza crash e batte HTP0 su prefill, decode e loadTimeMs.
             $dev = "GPUOpenCL"
             $ts = $null
-            $strategy = "MoE lfm2moe (LFM2.5): 100% GPUOpenCL (nessun crash su GPU pura; 848 pp512 / 55.6 tg128, load ~2x piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)"
+            $strategy = "MoE lfm2moe: 100% GPUOpenCL (nessun crash su GPU pura; load piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)"
         } elseif ($meta.Architecture -eq "qwen4exp" -and (-not $isIQQuant -or $isIQ4NL) -and (-not $isSplitMultiShard) -and $sizeGB -gt 22.5 -and $sizeGB -le 31.0) {
             # qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB): 95,5 scarica ~406-523 MiB di coda/output su GPUOpenCL (3 splits) + poll=100 -> +23..34% tg128 e load piu' rapido
             $dev = "HTP0,GPUOpenCL"
@@ -184,7 +184,7 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
     } else {
         # Modelli Densi (Full Self-Attention)
         if ($sizeGB -le 6.0) {
-            # es. Qwen 0.8B (0.5 GB), Spark 4B (2.4 GB), Ornith 9B (5.1 GB)
+            # Modelli densi compatti (<= 6 GB)
             $dev = "HTP0"
             $ts = $null
             if ($isSubByteCompact) {
@@ -224,7 +224,7 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
             if ($ctx -eq 0) { $ctx = 65536 }
             $ctxReason = "Sliding Window ($($meta.SlidingWindow)) su ${quantLabel}: 64k conservativo"
         } else {
-            # Sliding Window Attention (es. Flint a 513 token): la cache attiva e' minuscola, 131k e' sicuro
+            # Sliding Window Attention: la cache attiva e' ridotta, 131k e' sicuro
             $ctx = [Math]::Min(131072, $meta.ContextLength)
             if ($ctx -eq 0) { $ctx = 131072 }
             $ctxReason = "Sliding Window attivo (window: $($meta.SlidingWindow)): 131k token sicuro e leggerissimo in RAM"
@@ -552,14 +552,40 @@ if ($Model -ne "") {
         }
     }
 } else {
-    # Default: Consiglia LFM2.5 24B se presente, altrimenti usa il primo modello.
-    $preferred = $allGguf | Where-Object { $_.Name -like "*LFM2.5-24B*" } | Select-Object -First 1
-    if ($preferred) {
-        $targetModelFile = $preferred
-        if (-not $Json) { Write-Host "Nessun modello specificato. Selezione automatica del modello top-performer: $($preferred.Name)" -ForegroundColor Green }
-    } else {
-        $targetModelFile = $allGguf[0]
+    # Selezione automatica agnostica del modello primario migliore disponibile in -ModelsDir
+    $bestFile = $null
+    $bestScore = [double]::NegativeInfinity
+    foreach ($candidate in $allGguf) {
+        $metaCandidate = Read-GgufMetaSafe $candidate.FullName
+        if ($metaCandidate -and ($metaCandidate.Architecture -eq "clip" -or $metaCandidate.SplitNo -gt 0)) {
+            continue
+        }
+        $gb = if ($metaCandidate -and $metaCandidate.FileSizeBytes -gt 0) {
+            [double]$metaCandidate.FileSizeBytes / 1GB
+        } else {
+            [double]$candidate.Length / 1GB
+        }
+        $score = 0.0
+        if ($gb -ge 4.0 -and $gb -le 24.0) {
+            $score += 80.0
+            if ($gb -ge 4.5 -and $gb -le 18.0) { $score += 25.0 }
+        } elseif ($gb -gt 24.0) {
+            $score += 55.0
+        } elseif ($gb -ge 2.0) {
+            $score -= 20.0
+        } else {
+            $score -= 120.0
+        }
+        if ($candidate.Name -match '(?i)coder|instruct') {
+            $score += 10.0
+        }
+        if ($null -eq $bestFile -or $score -gt $bestScore -or ($score -eq $bestScore -and [string]::CompareOrdinal($candidate.Name, $bestFile.Name) -lt 0)) {
+            $bestFile = $candidate
+            $bestScore = $score
+        }
     }
+    $targetModelFile = if ($bestFile) { $bestFile } else { $allGguf[0] }
+    if (-not $Json) { Write-Host "Nessun modello specificato. Selezione automatica: $($targetModelFile.Name)" -ForegroundColor Green }
 }
 
 $meta = Read-GgufMetaSafe $targetModelFile.FullName -FailOnError

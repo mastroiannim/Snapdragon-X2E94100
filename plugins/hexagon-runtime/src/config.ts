@@ -39,8 +39,12 @@ import type {
   WriteFileFn,
 } from "./types.js";
 
-export const RECOMMENDED_MAIN_MODEL = "Ornith-1.5-9B-Q4_0";
-export const RECOMMENDED_SMALL_MODEL = "MiniCPM5-2B-Q4_K_M";
+export const DEFAULT_MODEL_ID = "default";
+export const LEGACY_DEFAULT_MODEL_IDS: ReadonlySet<string> = new Set([
+  DEFAULT_MODEL_ID,
+  "Ornith-1.5-9B-Q4_0",
+  "MiniCPM5-2B-Q4_K_M",
+]);
 
 export interface ModelCandidateInfo {
   id: string;
@@ -95,7 +99,7 @@ function scoreMainCandidate(c: ModelCandidateInfo): number {
   if (c.isMoE && (c.device === "HTP0" || c.device?.includes("HTP0"))) {
     score += 15;
   }
-  if (/coder|instruct|ornith|lfm2\.5|qwen3/i.test(c.id)) {
+  if (/coder|instruct/i.test(c.id)) {
     score += 10;
   }
   return score;
@@ -119,44 +123,39 @@ function scoreSmallCandidate(c: ModelCandidateInfo, mainModel: string): number {
 
   if (c.device === "HTP0") score += 20;
   if (typeof c.genTokPerSec === "number" && c.genTokPerSec >= 20) score += 15;
-  if (/mini|spark|gemma.*e2b|0\.8b|1\.5b|2b|3b|4b/i.test(c.id)) score += 10;
+  if (/mini|tiny|lite|small|0\.5b|0\.8b|1\.5b|1\.7b|2b|3b|4b/i.test(c.id)) score += 10;
   return score;
 }
 
 /**
  * Seleziona dinamicamente la coppia (mainModel, smallModel) migliore disponibile
- * tra i modelli effettivamente presenti, evitando di hardcodare Ornith-1.5-9B-Q4_0
- * quando assente dalla cache.
+ * tra i modelli effettivamente presenti in locale, in modo completamente agnostico
+ * rispetto ai nomi di specifici modelli.
  */
 export function selectBestModels(
   candidates: ModelCandidateInfo[],
-  fallbackMain = "default",
+  fallbackMain = DEFAULT_MODEL_ID,
 ): SelectedModels {
   const valid = candidates.filter((c) => c.id && c.status !== "incompatible");
   if (valid.length === 0) {
     return { mainModel: fallbackMain, smallModel: fallbackMain };
   }
 
-  const byId = new Map(valid.map((c) => [c.id, c]));
-  const mainModel = byId.has(RECOMMENDED_MAIN_MODEL)
-    ? RECOMMENDED_MAIN_MODEL
-    : [...valid].sort((a, b) => {
-        const diff = scoreMainCandidate(b) - scoreMainCandidate(a);
-        if (diff !== 0) return diff;
-        const sizeDiff = effectiveSizeGb(b) - effectiveSizeGb(a);
-        if (Math.abs(sizeDiff) > 0.25) return sizeDiff;
-        return a.id.localeCompare(b.id);
-      })[0].id;
+  const mainModel = [...valid].sort((a, b) => {
+    const diff = scoreMainCandidate(b) - scoreMainCandidate(a);
+    if (diff !== 0) return diff;
+    const sizeDiff = effectiveSizeGb(b) - effectiveSizeGb(a);
+    if (Math.abs(sizeDiff) > 0.25) return sizeDiff;
+    return a.id.localeCompare(b.id);
+  })[0].id;
 
-  const smallModel = byId.has(RECOMMENDED_SMALL_MODEL)
-    ? RECOMMENDED_SMALL_MODEL
-    : [...valid].sort((a, b) => {
-        const diff = scoreSmallCandidate(b, mainModel) - scoreSmallCandidate(a, mainModel);
-        if (diff !== 0) return diff;
-        const sizeDiff = effectiveSizeGb(a) - effectiveSizeGb(b);
-        if (Math.abs(sizeDiff) > 0.25) return sizeDiff;
-        return a.id.localeCompare(b.id);
-      })[0].id;
+  const smallModel = [...valid].sort((a, b) => {
+    const diff = scoreSmallCandidate(b, mainModel) - scoreSmallCandidate(a, mainModel);
+    if (diff !== 0) return diff;
+    const sizeDiff = effectiveSizeGb(a) - effectiveSizeGb(b);
+    if (Math.abs(sizeDiff) > 0.25) return sizeDiff;
+    return a.id.localeCompare(b.id);
+  })[0].id;
 
   return { mainModel, smallModel };
 }
@@ -256,18 +255,20 @@ export function resolveConfiguredModelRef(options: {
   existingValue: string | undefined;
   explicitOverride?: string;
   discoveredId: string;
-  legacyDefaultId: string;
+  legacyDefaultId?: string;
   hasRealDiscovery: boolean;
   candidateMap: Map<string, ModelCandidateInfo>;
 }): string {
   if (options.explicitOverride) return `hexagon/${options.explicitOverride}`;
   if (!options.existingValue) return `hexagon/${options.discoveredId}`;
-  if (
-    options.hasRealDiscovery &&
-    options.existingValue === `hexagon/${options.legacyDefaultId}` &&
-    !options.candidateMap.has(options.legacyDefaultId)
-  ) {
-    return `hexagon/${options.discoveredId}`;
+  if (options.hasRealDiscovery && options.existingValue.startsWith("hexagon/")) {
+    const existingId = options.existingValue.slice("hexagon/".length);
+    const isLegacyOrDefault =
+      LEGACY_DEFAULT_MODEL_IDS.has(existingId) ||
+      (options.legacyDefaultId !== undefined && existingId === options.legacyDefaultId);
+    if (isLegacyOrDefault && !options.candidateMap.has(existingId)) {
+      return `hexagon/${options.discoveredId}`;
+    }
   }
   return options.existingValue;
 }
@@ -706,8 +707,7 @@ export async function installProviderConfig(
   }
   const modelKeys = Object.keys(provider.models);
 
-  // Costruisce il pool dei modelli realmente presenti (cache / INI / router live / registry certified),
-  // evitando che TESTED_CONTEXT_WINDOWS forzi Ornith-1.5-9B-Q4_0 quando assente in cache.
+  // Costruisce il pool dei modelli realmente presenti (cache / INI / router live / registry certified).
   const { candidateMap, hasRealDiscovery } = buildCandidatePool({
     discoveredModels: options.discoveredModels,
     ini,
@@ -751,13 +751,11 @@ export async function installProviderConfig(
     existingValue: string | undefined,
     explicitOverride: string | undefined,
     discoveredId: string,
-    legacyDefaultId: string,
   ): string =>
     resolveConfiguredModelRef({
       existingValue,
       explicitOverride,
       discoveredId,
-      legacyDefaultId,
       hasRealDiscovery,
       candidateMap,
     });
@@ -766,13 +764,11 @@ export async function installProviderConfig(
     existing.model,
     options.mainModel,
     mainModel,
-    RECOMMENDED_MAIN_MODEL,
   );
   const resolvedSmallRef = resolveModelField(
     existing.small_model,
     options.smallModel,
     smallModel,
-    RECOMMENDED_SMALL_MODEL,
   );
 
   const existingAgents = existing.agent ?? {};
@@ -784,7 +780,6 @@ export async function installProviderConfig(
         existingAgents.explore?.model,
         options.smallModel,
         smallModel,
-        RECOMMENDED_SMALL_MODEL,
       ),
     },
     ask: {
@@ -793,7 +788,6 @@ export async function installProviderConfig(
         existingAgents.ask?.model,
         options.smallModel,
         smallModel,
-        RECOMMENDED_SMALL_MODEL,
       ),
     },
   };

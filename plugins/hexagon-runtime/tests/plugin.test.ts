@@ -1206,7 +1206,7 @@ describe("hook config: provider hexagon dinamico", () => {
     };
   }
 
-  it("inietta provider, modelli INI e contesti testati senza toccare kilo.json", async () => {
+  it("inietta provider e modelli INI senza modelli phantom e senza toccare kilo.json", async () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       iniPath: "/virtual/repo/hexagon-models.ini",
@@ -1217,9 +1217,13 @@ describe("hook config: provider hexagon dinamico", () => {
     const provider = input.provider?.hexagon;
     expect(provider?.npm).toBe("@ai-sdk/openai-compatible");
     expect(provider?.options?.baseURL).toBe("http://127.0.0.1:18803/v1");
+    expect(Object.keys(provider?.models ?? {})).toEqual([
+      "Ornith-1.5-9B-Q4_0",
+      "extra-model",
+    ]);
     expect(provider?.models?.["Ornith-1.5-9B-Q4_0"].limit).toEqual({
-      context: 65536,
-      output: 16384,
+      context: 4096,
+      output: 2048,
     });
     expect(provider?.models?.["extra-model"].limit).toEqual({
       context: 32768,
@@ -1228,14 +1232,13 @@ describe("hook config: provider hexagon dinamico", () => {
     expect(provider?.models?.["extra-model"].name).toBe(
       "extra-model (HTP0,GPUOpenCL)",
     );
-    expect(provider?.models?.["flint-UD-Q4_K_XL"]?.limit?.context).toBe(131072);
-    expect(input.model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
-    expect(input.small_model).toBe("hexagon/extra-model");
-    expect(input.agent?.explore?.model).toBe("hexagon/extra-model");
-    expect(input.agent?.ask?.model).toBe("hexagon/extra-model");
+    expect(input.model).toBe("hexagon/extra-model");
+    expect(input.small_model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
+    expect(input.agent?.explore?.model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
+    expect(input.agent?.ask?.model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
   });
 
-  it("INI assente: catalogo testato comunque disponibile", async () => {
+  it("INI assente: nessun modello phantom iniettato", async () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       iniPath: "/virtual/repo/hexagon-models.ini",
@@ -1243,7 +1246,7 @@ describe("hook config: provider hexagon dinamico", () => {
     });
     const input = {} as ConfigInput;
     await hooks.config!(input);
-    expect(Object.keys(input.provider?.hexagon?.models ?? {})).toHaveLength(4);
+    expect(Object.keys(input.provider?.hexagon?.models ?? {})).toHaveLength(0);
   });
 
   it("opzioni utente e modelli ignoti preservati; scelta modello utente rispettata", async () => {
@@ -1275,7 +1278,7 @@ describe("hook config: provider hexagon dinamico", () => {
     expect(input.model).toBe("hexagon/flint-UD-Q4_K_XL");
   });
 
-  it("readFile fallito: nessun crash, catalogo testato", async () => {
+  it("readFile fallito: nessun crash, models vuoto", async () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       iniPath: "/virtual/repo/hexagon-models.ini",
@@ -1288,7 +1291,7 @@ describe("hook config: provider hexagon dinamico", () => {
     });
     const input = {} as ConfigInput;
     await hooks.config!(input);
-    expect(Object.keys(input.provider?.hexagon?.models ?? {})).toHaveLength(4);
+    expect(Object.keys(input.provider?.hexagon?.models ?? {})).toHaveLength(0);
   });
 
   it("hook config propaga CERTIFIED e rimuove INCOMPATIBLE da models-registry.json", async () => {

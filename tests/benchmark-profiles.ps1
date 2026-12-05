@@ -177,20 +177,40 @@ try {
     Assert-Rejected { . $source -BinPath $testRoot -ModelsDir $testRoot -Models @() -Device 'HTP0;rm -rf' -SkipReportWrite } 'Invalid Device characters were accepted'
     Assert-Rejected { . $source -BinPath $testRoot -ModelsDir $testRoot -Models @() -Depth -1 -SkipReportWrite } 'Negative Depth was accepted'
 
-    # Verifica default $Models (Qwen3.5-0.8B-WSP-Q4_0.gguf) e pre-check singolo su modelli assenti
+    # Verifica discovery dinamica $Models senza lista hardcodata, esclusioni mmproj/shard, dir vuota e pre-check singolo su modelli assenti
     $script:hostMessages = @()
     function Write-Host {
         param([object]$Object, [ConsoleColor]$ForegroundColor, [switch]$NoNewline)
         $script:hostMessages += [string]$Object
     }
     try {
+        $discoverDir = Join-Path $testRoot 'discover-models'
+        $nestedDir = Join-Path $discoverDir 'nested'
+        New-Item -ItemType Directory -Path $nestedDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $discoverDir 'alpha-primary.gguf') -Value ''
+        Set-Content -LiteralPath (Join-Path $nestedDir 'beta-subdir.gguf') -Value ''
+        Set-Content -LiteralPath (Join-Path $discoverDir 'split-00001-of-00002.gguf') -Value ''
+        Set-Content -LiteralPath (Join-Path $discoverDir 'split-00002-of-00002.gguf') -Value ''
+        Set-Content -LiteralPath (Join-Path $discoverDir 'mmproj-vision.gguf') -Value ''
+        Set-Content -LiteralPath (Join-Path $discoverDir 'vision-mmproj.gguf') -Value ''
+
         $script:benchCalls = @()
-        . $source -BinPath $testRoot -ModelsDir $testRoot -SkipReportWrite
-        Assert-True ($Models -contains 'Qwen3.5-0.8B-WSP-Q4_0.gguf') 'Default $Models missing Qwen3.5-0.8B-WSP-Q4_0.gguf'
-        Assert-True (-not ($Models -contains 'Qwen3.5-0.8B-Q4_0.gguf')) 'Default $Models still references legacy Qwen3.5-0.8B-Q4_0.gguf'
-        Assert-True ($script:benchCalls.Count -eq 0) 'Missing default models should not invoke llama-bench'
-        $skipWarnings = @($script:hostMessages | Where-Object { $_ -like '*salto tutti i profili*' })
-        Assert-True ($skipWarnings.Count -eq $Models.Count) "Expected 1 pre-check warning per missing model ($($Models.Count)), got $($skipWarnings.Count)"
+        . $source -BinPath $testRoot -ModelsDir $discoverDir -Device 'HTP0' -Repetitions 1 -SkipReportWrite
+        Assert-True ($Models.Count -eq 3) "Expected 3 discovered primary GGUFs, got $($Models.Count): $($Models -join ', ')"
+        Assert-True ($Models -contains 'alpha-primary.gguf' -and $Models -contains 'split-00001-of-00002.gguf' -and $Models -contains (Join-Path 'nested' 'beta-subdir.gguf')) 'Discovered $Models missing expected primary/split/nested GGUF'
+        Assert-True (-not ($Models -contains 'mmproj-vision.gguf') -and -not ($Models -contains 'vision-mmproj.gguf') -and -not ($Models -contains 'split-00002-of-00002.gguf')) 'Discovered $Models should exclude mmproj and secondary split shards'
+        Assert-True (-not ($Models -contains 'Qwen3.5-0.8B-WSP-Q4_0.gguf') -and -not ($Models -contains 'Qwen3.5-0.8B-Q4_0.gguf')) '$Models must not contain hardcoded local model defaults'
+        Assert-True ($script:benchCalls.Count -eq 6) "Expected 6 bench calls for 3 discovered models (pp512+tg128 on HTP0), got $($script:benchCalls.Count)"
+        Assert-True ($null -eq (Resolve-ModelPath 'mmproj-vision.gguf') -and $null -eq (Resolve-ModelPath 'vision-mmproj.gguf') -and $null -eq (Resolve-ModelPath 'split-00002-of-00002.gguf')) 'Resolve-ModelPath must reject mmproj and secondary split shards'
+        Assert-True ($null -ne (Resolve-ModelPath 'split-00001-of-00002.gguf') -and $null -ne (Resolve-ModelPath 'beta-subdir.gguf')) 'Resolve-ModelPath must accept split shard 00001 and nested primary GGUF'
+
+        $emptyDiscoverDir = Join-Path $testRoot 'empty-discover-models'
+        New-Item -ItemType Directory -Path $emptyDiscoverDir -Force | Out-Null
+        $emptyReport = Join-Path $testRoot 'empty-discover-report.md'
+        $script:benchCalls = @()
+        . $source -BinPath $testRoot -ModelsDir $emptyDiscoverDir -ReportPath $emptyReport -LogDir $logDir
+        Assert-True ($Models.Count -eq 0 -and $script:benchCalls.Count -eq 0) 'Empty ModelsDir without -Models should discover 0 models and run 0 bench calls'
+        Assert-True (-not (Test-Path -LiteralPath $emptyReport)) 'Empty ModelsDir run should not emit an empty report'
 
         $script:hostMessages = @()
         $script:benchCalls = @()
@@ -329,7 +349,7 @@ try {
     . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'fixture.gguf' -Device 'HTP0,GPUOpenCL' -TensorSplit '95,5' -OverrideKv 'tokenizer.ggml.pre=str:qwen35' -LoadMode 'mmap' -Poll 100 -Repetitions 1 -ReportPath $explicitOverrideReport -LogDir $logDir
     Assert-True ($script:execTrace.Count -eq 2 -and ($script:execTrace | Where-Object { $_.StartsWith('llama-bench.exe') }).Count -eq 0) 'Explicit -OverrideKv must bypass llama-bench.exe directly'
 
-    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles, default WSP model, single missing pre-check, Depth 16384, cpuSpillMiB detection, batched-bench override-kv fallback, report and rejection path)'
+    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles, dynamic GGUF discovery, single missing pre-check, Depth 16384, cpuSpillMiB detection, batched-bench override-kv fallback, report and rejection path)'
 } finally {
     $env:ADSP_LIBRARY_PATH = $savedAdsp
     $resolved = [IO.Path]::GetFullPath($testRoot)

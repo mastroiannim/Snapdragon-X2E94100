@@ -445,6 +445,7 @@ async function runCandidateQualification(
     readFile,
     workspaceDir,
     binPath: options.binPath,
+    modelsDir: options.modelsDir,
     model: modelArg,
     device: candidate.device,
     tensorSplit: candidate.tensorSplit,

@@ -1,9 +1,10 @@
 /**
- * models.ts — Context window reali testati sul Snapdragon X2 Elite.
+ * models.ts — Risoluzione dinamica del catalogo modelli e context window.
  *
- * I contesti estesi (65.536-131.072 token) sono quelli validati sul runtime
- * Hexagon, non i limiti dichiarati da GenieX. Per i modelli fuori catalogo
- * si usa il ctx-size della sezione INI, con fallback prudente a 65.536.
+ * Agnostico rispetto ai modelli presenti in locale: usa esclusivamente
+ * `models-registry.json` (modelli qualificati empiricamente), le sezioni di
+ * `hexagon-models.ini` e i modelli scoperti sul disco o esposti su `/v1/models`,
+ * con fallback prudente a 65.536 token.
  */
 import { ROUTER_PORT, type ModelsIni } from "./process.js";
 import type { ModelsRegistry } from "./qualify.js";
@@ -11,12 +12,8 @@ import type { OrchestratorKind, RuntimeBackendKind } from "./types.js";
 
 export const LOCAL_PROVIDER_ID = "hexagon";
 
-export const TESTED_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
-  "Ornith-1.5-9B-Q4_0": 65_536,
-  "MiniCPM5-2B-Q4_K_M": 65_536,
-  "flint-UD-Q4_K_XL": 131_072,
-  "gpt-oss-20b-Q4_0": 131_072,
-};
+/** Mappa vuota mantenuta per compatibilita' API: nessuna lista statica di modelli locali e' pre-registrata. */
+export const TESTED_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {};
 
 export const DEFAULT_CONTEXT_WINDOW = 65_536;
 
@@ -50,7 +47,7 @@ export interface ModelDescriptor {
 }
 
 /**
- * Catalogo: modelli testati + sezioni INI + registro models-registry.json, senza duplicati.
+ * Catalogo dinamico: sezioni INI + registro models-registry.json, senza duplicati.
  * Propaga lo stato CERTIFIED/INCOMPATIBLE empirico dal registro locale.
  */
 export function listKnownModels(
@@ -175,8 +172,8 @@ export interface HexagonProviderConfig {
 }
 
 /**
- * Configurazione dinamica del provider hexagon: catalogo testato + sezioni
- * INI + models-registry.json (esclude modelli INCOMPATIBLE, promuove CERTIFIED).
+ * Configurazione dinamica del provider hexagon: sezioni INI + models-registry.json
+ * (esclude modelli INCOMPATIBLE, promuove CERTIFIED), senza modelli statici pre-iniettati.
  * Usata dall'hook `config` per arricchire la configurazione Kilo a runtime.
  */
 export function buildHexagonProvider(

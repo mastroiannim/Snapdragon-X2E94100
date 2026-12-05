@@ -421,8 +421,8 @@ describe("watcher.ts — startModelWatcher", () => {
     }
   });
 
-  it("riconosce TESTED_CONTEXT_WINDOWS come certificati e deduplica avvisi su tick ripetuti", async () => {
-    let models = ["Ornith-1.5-9B-Q4_0.gguf", "nuovo-modello.gguf"];
+  it("riconosce modelli certificati da registry e deduplica avvisi su tick ripetuti", async () => {
+    let models = ["modello-certificato.gguf", "nuovo-modello.gguf"];
     const listDir = vi.fn(async () => models);
     const exists = vi.fn(async () => true);
     const onUntestedIgnored = vi.fn();
@@ -434,7 +434,18 @@ describe("watcher.ts — startModelWatcher", () => {
       listDir,
       exists,
       exec: vi.fn(async () => okExec("")),
-      readFile: async () => "{}",
+      readFile: async (p: string) =>
+        p.endsWith("registry.json")
+          ? JSON.stringify({
+              "modello-certificato": {
+                modelId: "modello-certificato",
+                status: "certified",
+                device: "HTP0",
+                contextWindow: 65536,
+                timestamp: "2026-12-05T00:00:00Z",
+              },
+            })
+          : "",
       registryPath: "/virtual/registry.json",
       intervalMs: 100_000,
       onUntestedIgnored,
@@ -442,7 +453,7 @@ describe("watcher.ts — startModelWatcher", () => {
 
     try {
       const tick1 = await watcher.checkNow();
-      expect(tick1.find((m) => m.id === "Ornith-1.5-9B-Q4_0")?.status).toBe("certified");
+      expect(tick1.find((m) => m.id === "modello-certificato")?.status).toBe("certified");
       expect(tick1.find((m) => m.id === "nuovo-modello")?.status).toBe("untested");
       expect(onUntestedIgnored).toHaveBeenCalledTimes(1);
       expect(onUntestedIgnored).toHaveBeenCalledWith(
@@ -456,9 +467,9 @@ describe("watcher.ts — startModelWatcher", () => {
       expect(onUntestedIgnored).toHaveBeenCalledTimes(1);
 
       // Azzeramento e successiva ricomparsa di un modello non testato: ri-notifica
-      models = ["Ornith-1.5-9B-Q4_0.gguf"];
+      models = ["modello-certificato.gguf"];
       await watcher.checkNow();
-      models = ["Ornith-1.5-9B-Q4_0.gguf", "altro-nuovo.gguf"];
+      models = ["modello-certificato.gguf", "altro-nuovo.gguf"];
       await watcher.checkNow();
       expect(onUntestedIgnored).toHaveBeenCalledTimes(2);
     } finally {

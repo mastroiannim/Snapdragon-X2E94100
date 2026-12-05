@@ -1242,17 +1242,19 @@ export function defaultPaths(
   home: string = homedir(),
   localAppData: string = process.env.LOCALAPPDATA || join(home, "AppData", "Local"),
   exists?: (path: string) => boolean,
+  env: NodeJS.ProcessEnv = process.env,
 ): HexagonPaths {
   const ws = workspaceDir && workspaceDir.length > 0 ? workspaceDir : process.cwd();
   const binPath = join(home, "llama-cpp", "llama-bin-win-cpu-arm64");
   const geniexDir = join(localAppData, "GenieX CLI");
+  const envModelsDir = env?.HEXAGON_MODELS_DIR?.trim();
   return {
     workspaceDir: ws,
     binPath,
     geniexDir,
     geniexExe: join(geniexDir, "geniex.exe"),
     serverExe: join(binPath, "llama-server.exe"),
-    modelsDir: join(home, ".cache", "geniex", "models"),
+    modelsDir: envModelsDir || join(home, ".cache", "geniex", "models"),
     iniPath: resolveIniPath({ workspaceDir: ws, localAppData, exists }),
     llamaSwapConfigPath: resolveLlamaSwapConfigPath({ workspaceDir: ws, localAppData, exists }),
   };

@@ -100,6 +100,7 @@ export interface BenchmarkOptions {
   readFile: ReadFileFn;
   workspaceDir: string;
   binPath?: string;
+  modelsDir?: string;
   model?: string;
   device?: string;
   tensorSplit?: string;
@@ -173,6 +174,9 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
     ];
     if (options.binPath) {
       args.push("-BinPath", options.binPath);
+    }
+    if (options.modelsDir) {
+      args.push("-ModelsDir", options.modelsDir);
     }
     if (options.model) {
       args.push("-Models", options.model.endsWith(".gguf") ? options.model : `${options.model}.gguf`);

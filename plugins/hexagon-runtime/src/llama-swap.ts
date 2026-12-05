@@ -797,7 +797,7 @@ export async function generateLlamaSwapConfig(
   if (validModels.length === 0) {
     throw new Error(
       `Nessun modello GGUF valido trovato in ${options.modelsDir}: ` +
-        "scaricare un modello con GenieX (geniex pull) prima di generare llama-swap.yaml.",
+        "copiare o scaricare un modello .gguf (es. via geniex pull oppure indicando --models-dir) prima di generare llama-swap.yaml.",
     );
   }
   return {

@@ -341,7 +341,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
         model: tool.schema
           .string()
           .optional()
-          .describe("Alias del modello (es. Ornith-1.5-9B-Q4_0) o file .gguf; default: suite predefinita"),
+          .describe("Alias del modello (es. <id-modello>) o file .gguf; default: tutti i modelli nella directory configurata"),
         device: tool.schema
           .string()
           .optional()
@@ -368,6 +368,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
           readFile: deps.readFile,
           workspaceDir: deps.workspaceDir,
           binPath: configuredBinPath,
+          modelsDir: deps.modelsDir,
           model: args.model,
           device: args.device,
           tensorSplit: args.tensorSplit,
@@ -473,7 +474,7 @@ export function createHexagonTools(deps: HexagonToolDeps) {
       args: {
         model: tool.schema
           .string()
-          .describe("Alias del modello da qualificare (es. Ornith-1.5-9B-Q4_0 o nome file .gguf)"),
+          .describe("Alias del modello da qualificare (es. <id-modello> o nome file .gguf)"),
         autoTune: tool.schema
           .boolean()
           .optional()
