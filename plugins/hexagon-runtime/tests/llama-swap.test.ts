@@ -64,9 +64,9 @@ afterEach(() => {
 function makeModelsFixture(): DiscoveredModel[] {
   return [
     {
-      id: "flint-UD-Q4_K_XL",
-      fileName: "flint-UD-Q4_K_XL.gguf",
-      filePath: "C:\\Users\\Mario Rossi\\My Models\\Flint\\flint-UD-Q4_K_XL.gguf",
+      id: "Model-MoE-24B-Q4_K_M",
+      fileName: "Model-MoE-24B-Q4_K_M.gguf",
+      filePath: "C:\\Users\\Mario Rossi\\My Models\\MoE24\\Model-MoE-24B-Q4_K_M.gguf",
       sizeGb: 23.33,
       status: "certified",
       device: "HTP0,GPUOpenCL",
@@ -75,21 +75,21 @@ function makeModelsFixture(): DiscoveredModel[] {
       strategy: "MoE Gigante K-Quants",
     },
     {
-      id: "Qwen_Qwen3.6-35B-A3B-Q4_0",
-      fileName: "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
-      filePath: "C:\\Users\\Mario Rossi\\My Models\\Qwen\\Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      id: "Model-MoE-35B-Q4_0",
+      fileName: "Model-MoE-35B-Q4_0.gguf",
+      filePath: "C:\\Users\\Mario Rossi\\My Models\\MoE35\\Model-MoE-35B-Q4_0.gguf",
       sizeGb: 19.41,
       status: "untested",
       device: "HTP0,GPUOpenCL",
       tensorSplit: "50,50",
       contextWindow: 65_536,
       strategy: "MoE Gigante Q4_0",
-      mmprojPath: "C:\\Users\\Mario Rossi\\My Models\\Qwen\\mmproj \"vision\"\\mmproj-qwen36-f16.gguf",
+      mmprojPath: "C:\\Users\\Mario Rossi\\My Models\\MoE35\\mmproj \"vision\"\\mmproj-moe35-f16.gguf",
     },
     {
-      id: "Ornith-1.5-9B-Q4_0",
-      fileName: "Ornith-1.5-9B-Q4_0.gguf",
-      filePath: "C:\\Users\\Mario Rossi\\My Models\\Ornith-1.5-9B-Q4_0.gguf",
+      id: "Model-Dense-9B-Q4_0",
+      fileName: "Model-Dense-9B-Q4_0.gguf",
+      filePath: "C:\\Users\\Mario Rossi\\My Models\\Model-Dense-9B-Q4_0.gguf",
       sizeGb: 5.11,
       status: "certified",
       device: "HTP0",
@@ -97,9 +97,9 @@ function makeModelsFixture(): DiscoveredModel[] {
       strategy: "Dense Compatto",
     },
     {
-      id: "MiniCPM5-2B-Q4_K_M",
-      fileName: "MiniCPM5-2B-Q4_K_M.gguf",
-      filePath: "C:\\Users\\Mario Rossi\\My Models\\MiniCPM5-2B-Q4_K_M.gguf",
+      id: "Model-Small-2B-Q4_K_M",
+      fileName: "Model-Small-2B-Q4_K_M.gguf",
+      filePath: "C:\\Users\\Mario Rossi\\My Models\\Model-Small-2B-Q4_K_M.gguf",
       sizeGb: 1.45,
       status: "certified",
       device: "HTP0",
@@ -119,7 +119,7 @@ function makeModelsFixture(): DiscoveredModel[] {
   ];
 }
 
-function swapHealthResponse(url: string, models: string[] = ["Ornith-1.5-9B-Q4_0"]) {
+function swapHealthResponse(url: string, models: string[] = ["Model-Dense-9B-Q4_0"]) {
   if (url.endsWith("/health")) {
     return {
       status: 200,
@@ -155,7 +155,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
     const opts = {
       runtimeDir: "C:\\Program Files\\Hexagon Runtime\\bin",
       serverExe: "C:\\Program Files\\Hexagon Runtime\\bin\\llama-server.exe",
-      smallModel: "hexagon/MiniCPM5-2B-Q4_K_M",
+      smallModel: "hexagon/Model-Small-2B-Q4_K_M",
       tuning: {
         loadMode: "mmap" as const,
         cacheTypeK: "q8_0" as const,
@@ -164,7 +164,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
         htpVtcmSize: "16M",
       },
       aliases: {
-        "Ornith-1.5-9B-Q4_0": ["ornith-default", "flint-UD-Q4_K_XL"],
+        "Model-Dense-9B-Q4_0": ["sample-default", "Model-MoE-24B-Q4_K_M"],
       },
       env: {},
     };
@@ -188,9 +188,9 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
     expect(yaml1).toContain("-dev HTP0,GPUOpenCL");
     expect(yaml1).toContain("-ts 85,15");
     expect(yaml1).toContain("-ts 50,50");
-    expect(yaml1).toContain('--mmproj \\"C:\\\\\\\\Users\\\\\\\\Mario Rossi\\\\\\\\My Models\\\\\\\\Qwen\\\\\\\\mmproj \\\\\\"vision\\\\\\"\\\\\\\\mmproj-qwen36-f16.gguf\\"');
+    expect(yaml1).toContain('--mmproj \\"C:\\\\\\\\Users\\\\\\\\Mario Rossi\\\\\\\\My Models\\\\\\\\MoE35\\\\\\\\mmproj \\\\\\"vision\\\\\\"\\\\\\\\mmproj-moe35-f16.gguf\\"');
     expect(yaml1).toContain('\\"C:\\\\\\\\Program Files\\\\\\\\Hexagon Runtime\\\\\\\\bin\\\\\\\\llama-server.exe\\"');
-    expect(yaml1).toContain('\\"C:\\\\\\\\Users\\\\\\\\Mario Rossi\\\\\\\\My Models\\\\\\\\Flint\\\\\\\\flint-UD-Q4_K_XL.gguf\\"');
+    expect(yaml1).toContain('\\"C:\\\\\\\\Users\\\\\\\\Mario Rossi\\\\\\\\My Models\\\\\\\\MoE24\\\\\\\\Model-MoE-24B-Q4_K_M.gguf\\"');
 
     // Env per-modello
     expect(yaml1).toContain('"ADSP_LIBRARY_PATH=C:\\\\Program Files\\\\Hexagon Runtime\\\\bin"');
@@ -199,23 +199,23 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
 
     // TTL e aliases (senza collisione con ID esistenti)
     expect(yaml1).toContain("ttl: 300");
-    expect(yaml1).toContain('- "ornith-default"');
-    expect(yaml1).toContain('- "Ornith-1.5-9B-Q4_0.gguf"');
-    expect(yaml1).toContain('- "hexagon/Ornith-1.5-9B-Q4_0"');
-    expect(yaml1).not.toContain('      - "flint-UD-Q4_K_XL"\n    aliases');
+    expect(yaml1).toContain('- "sample-default"');
+    expect(yaml1).toContain('- "Model-Dense-9B-Q4_0.gguf"');
+    expect(yaml1).toContain('- "hexagon/Model-Dense-9B-Q4_0"');
+    expect(yaml1).not.toContain('      - "Model-MoE-24B-Q4_K_M"\n    aliases');
 
     // Gruppi di esclusione mutua (>13.5 GB) e small_model persistente separato
     expect(yaml1).toContain("groups:\n");
     expect(yaml1).toContain("  heavy:\n    swap: true\n    exclusive: true\n    members:");
-    expect(yaml1).toContain("  standard:\n    swap: true\n    exclusive: true\n    members:\n      - \"Ornith-1.5-9B-Q4_0\"");
-    expect(yaml1).toContain("  small:\n    persistent: true\n    swap: false\n    exclusive: false\n    members:\n      - \"MiniCPM5-2B-Q4_K_M\"");
+    expect(yaml1).toContain("  standard:\n    swap: true\n    exclusive: true\n    members:\n      - \"Model-Dense-9B-Q4_0\"");
+    expect(yaml1).toContain("  small:\n    persistent: true\n    swap: false\n    exclusive: false\n    members:\n      - \"Model-Small-2B-Q4_K_M\"");
 
     // Estrazione model ID coerente
     expect(extractModelIdsFromLlamaSwapYaml(yaml1)).toEqual([
-      "flint-UD-Q4_K_XL",
-      "Qwen_Qwen3.6-35B-A3B-Q4_0",
-      "Ornith-1.5-9B-Q4_0",
-      "MiniCPM5-2B-Q4_K_M",
+      "Model-MoE-24B-Q4_K_M",
+      "Model-MoE-35B-Q4_0",
+      "Model-Dense-9B-Q4_0",
+      "Model-Small-2B-Q4_K_M",
     ]);
   });
 
@@ -262,11 +262,11 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
     expect(extractModelIdsFromLlamaSwapYaml(noGroups)).toEqual(["true", "model:colon"]);
 
     const customGroups = renderLlamaSwapConfig(makeModelsFixture(), {
-      smallModel: "MiniCPM5-2B-Q4_K_M",
+      smallModel: "Model-Small-2B-Q4_K_M",
       smallModelTtl: 0,
       ttl: 180,
       groups: {
-        custom: { swap: true, exclusive: false, members: ["Ornith-1.5-9B-Q4_0"] },
+        custom: { swap: true, exclusive: false, members: ["Model-Dense-9B-Q4_0"] },
       },
       env: {},
     });
@@ -423,7 +423,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
       "model = /models/custom-large.gguf",
       "device = HTP0,GPUOpenCL",
       "",
-      "[Qwen3.8-27B-Q4_0]",
+      "[Model-Dense-27B-Q4_0]",
       "model = /models/missing-27b.gguf",
       "device = HTP0,GPUOpenCL",
       "",
@@ -431,7 +431,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
       "model = /models/zero-size.gguf",
       "device = HTP0",
       "",
-      "[Ornith-1.5-9B-Q4_0]",
+      "[Model-Dense-9B-Q4_0]",
       "model = /models/err-9b.gguf",
       "device = HTP0",
       "",
@@ -457,12 +457,12 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
     });
 
     expect(statRes.updated).toBe(true);
-    // custom-large (16 GB via stat) e Qwen3.8-27B-Q4_0 (15.12 GB stimati da ID) entrano in heavy; gli altri in standard
+    // custom-large (16 GB via stat) e Model-Dense-27B-Q4_0 (15.12 GB stimati da ID) entrano in heavy; gli altri in standard
     expect(statRes.yamlContent).toContain(
-      '  heavy:\n    swap: true\n    exclusive: true\n    members:\n      - "custom-large"\n      - "Qwen3.8-27B-Q4_0"',
+      '  heavy:\n    swap: true\n    exclusive: true\n    members:\n      - "custom-large"\n      - "Model-Dense-27B-Q4_0"',
     );
     expect(statRes.yamlContent).toContain(
-      '  standard:\n    swap: true\n    exclusive: true\n    members:\n      - "zero-size-2b-model"\n      - "Ornith-1.5-9B-Q4_0"',
+      '  standard:\n    swap: true\n    exclusive: true\n    members:\n      - "zero-size-2b-model"\n      - "Model-Dense-9B-Q4_0"',
     );
 
     // Verifica fallback automatico su node:fs/promises stat quando deps.stat e' omesso e il file esiste su disco
@@ -473,7 +473,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
       const swapOut = join(tempDir, "llama-swap.yaml");
       const diskFiles = new Map<string, string>();
       const diskRes = await syncLlamaSwapConfigFromIni({
-        iniText: `[real-small]\nmodel = ${realModelPath}\ndevice = HTP0\n[Qwen3.8-27B-Q4_0]\nmodel = ${join(tempDir, "absent-27b.gguf")}\ndevice = HTP0\n`,
+        iniText: `[real-small]\nmodel = ${realModelPath}\ndevice = HTP0\n[Model-Dense-27B-Q4_0]\nmodel = ${join(tempDir, "absent-27b.gguf")}\ndevice = HTP0\n`,
         configPath: swapOut,
         runtimeDir: "C:\\bin",
         env: {},
@@ -486,7 +486,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
         },
       });
       expect(diskRes.yamlContent).toContain(
-        '  heavy:\n    swap: true\n    exclusive: true\n    members:\n      - "Qwen3.8-27B-Q4_0"',
+        '  heavy:\n    swap: true\n    exclusive: true\n    members:\n      - "Model-Dense-27B-Q4_0"',
       );
       expect(diskRes.yamlContent).toContain(
         '  standard:\n    swap: true\n    exclusive: true\n    members:\n      - "real-small"',
@@ -1097,7 +1097,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
       }).fn,
       fetch: async (url) => {
         if (!running) throw new Error("ECONNREFUSED");
-        return swapHealthResponse(url, ["Ornith-1.5-9B-Q4_0"]);
+        return swapHealthResponse(url, ["Model-Dense-9B-Q4_0"]);
       },
       spawn,
       sleep: async () => {},
@@ -1107,7 +1107,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     expect(res.stopped).toBe(true);
     expect(res.pid).toBe(802);
     expect(res.health.ready).toBe(true);
-    expect(res.loadedModels).toEqual(["Ornith-1.5-9B-Q4_0"]);
+    expect(res.loadedModels).toEqual(["Model-Dense-9B-Q4_0"]);
   });
 
   it("bootstrapRuntime, runBootstrapCycle, watcher, tools e hooks funzionano end-to-end con orchestrator llama-swap e validateKiloConfig resta valido", async () => {
@@ -1135,8 +1135,8 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
               },
             },
           },
-          model: "hexagon/flint-UD-Q4_K_XL",
-          small_model: "hexagon/MiniCPM5-2B-Q4_K_M",
+          model: "hexagon/Model-MoE-24B-Q4_K_M",
+          small_model: "hexagon/Model-Small-2B-Q4_K_M",
           permission: { edit: "ask", write: "ask", bash: "ask" },
         }),
       ],
@@ -1171,14 +1171,14 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     });
     const { fn: fetch } = recordingFetch((call) => {
       if (!swapRunning) throw new Error("ECONNREFUSED");
-      return swapHealthResponse(call.url, ["flint-UD-Q4_K_XL", "MiniCPM5-2B-Q4_K_M"]);
+      return swapHealthResponse(call.url, ["Model-MoE-24B-Q4_K_M", "Model-Small-2B-Q4_K_M"]);
     });
 
     const parseGguf = vi.fn(async (filePath: string) => {
-      if (filePath.includes("flint")) {
+      if (filePath.includes("MoE-24B")) {
         return {
-          architecture: "flint",
-          model_name: "Flint",
+          architecture: "moe-swa",
+          model_name: "Sample MoE",
           context_length: 131_072,
           embedding_length: 4096,
           block_count: 40,
@@ -1196,7 +1196,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
       }
       return {
         architecture: "llama",
-        model_name: "MiniCPM5",
+        model_name: "Model Small",
         context_length: 65_536,
         embedding_length: 2048,
         block_count: 24,
@@ -1226,7 +1226,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
       storage.set(p.replace(/\\/g, "/"), c);
     };
     const listDir = async (d: string) =>
-      d.includes("models") ? ["flint-UD-Q4_K_XL.gguf", "MiniCPM5-2B-Q4_K_M.gguf"] : [];
+      d.includes("models") ? ["Model-MoE-24B-Q4_K_M.gguf", "Model-Small-2B-Q4_K_M.gguf"] : [];
 
     // 1. Bootstrap completo con orchestrator llama-swap
     const bootRes = await bootstrapRuntime({
@@ -1262,8 +1262,8 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     expect(spawnCalls[0].command).toBe(swapExe);
 
     const writtenYaml = storage.get(swapConfigPath)!;
-    expect(writtenYaml).toContain("flint-UD-Q4_K_XL:");
-    expect(writtenYaml).toContain("MiniCPM5-2B-Q4_K_M:");
+    expect(writtenYaml).toContain("Model-MoE-24B-Q4_K_M:");
+    expect(writtenYaml).toContain("Model-Small-2B-Q4_K_M:");
     expect(writtenYaml).toContain("heavy:");
     expect(writtenYaml).toContain("small:\n    persistent: true");
 
@@ -1324,7 +1324,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
       orchestrator: "llama-swap",
       llamaSwapExe: swapExe,
       llamaSwapConfigPath: swapConfigPath,
-      smallModel: "MiniCPM5-2B-Q4_K_M",
+      smallModel: "Model-Small-2B-Q4_K_M",
       listDir,
       exists,
       exec,
@@ -1345,7 +1345,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     const iniOnlyStorage = new Map<string, string>([
       [
         iniPath,
-        "[*]\nthreads = 12\n\n[Ornith-1.5-9B-Q4_0]\nmodel = C:\\m\\Ornith.gguf\ndevice = HTP0\nctx-size = 65536\n",
+        "[*]\nthreads = 12\n\n[Model-Dense-9B-Q4_0]\nmodel = C:\\m\\Model-Dense.gguf\ndevice = HTP0\nctx-size = 65536\n",
       ],
     ]);
     await expect(
@@ -1384,7 +1384,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
         },
       }),
     ).rejects.toThrow(/Binario llama-swap non trovato/);
-    expect(iniOnlyStorage.get("/virtual/repo/fallback-swap.yaml")).toContain("Ornith-1.5-9B-Q4_0:");
+    expect(iniOnlyStorage.get("/virtual/repo/fallback-swap.yaml")).toContain("Model-Dense-9B-Q4_0:");
 
     // 4b. ignoreCatalogErrors: true su fallimento syncLlamaSwapConfig
     const safeCycle = await runBootstrapCycle({

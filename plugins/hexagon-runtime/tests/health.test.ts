@@ -197,7 +197,7 @@ describe("collectStatus — offload reale e warm-up HTP da log", () => {
   it("legge llama-server.log e fallback *_stderr.txt senza chiamare probe extra", async () => {
     const serverLog = [
       "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
-      "srv loading model 'Qwen3.8-27B-Q4_0'",
+      "srv loading model 'Model-Dense-27B-Q4_0'",
       "load_tensors: offloaded 64/64 layers to GPU",
       "load_tensors: HTP0 model buffer size = 14000.00 MiB",
       "load_tensors: CPU model buffer size = 200.00 MiB",
@@ -213,7 +213,7 @@ describe("collectStatus — offload reale e warm-up HTP da log", () => {
 
     const { fn: fetch, calls } = recordingFetch((call) =>
       call.url.endsWith("/v1/models")
-        ? fakeResponse(200, { data: [{ id: "Qwen3.8-27B-Q4_0" }] })
+        ? fakeResponse(200, { data: [{ id: "Model-Dense-27B-Q4_0" }] })
         : fakeResponse(200),
     );
     const status = await collectStatus({
@@ -230,7 +230,7 @@ describe("collectStatus — offload reale e warm-up HTP da log", () => {
       },
     });
     expect(calls).toHaveLength(2);
-    expect(status.offload?.[0].modelId).toBe("Qwen3.8-27B-Q4_0");
+    expect(status.offload?.[0].modelId).toBe("Model-Dense-27B-Q4_0");
     expect(status.warmUp?.htpWarmUpMs).toBe(2100);
     expect(status.throughput).toEqual({
       promptEvalTokPerSec: 1024,

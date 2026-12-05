@@ -24,9 +24,9 @@ const BENCH_MARKDOWN = `# Benchmark & PMIC Energy Report (Auto-Generated)
 
 | Modello | Profilo | Test | Velocita' (t/s) | NPU (W) | GPU (W) | CPU (W) | RAM (W) | INFRA (W) | SoC Tot (W) | Sistema (W) |
 | :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| \`\`Ornith-1.5-9B-Q4_0.gguf\`\` | **HTP0 (100% NPU)** | \`\`pp512\`\` | **750,5** ± 3 | 14,2 | 1,1 | 3,4 | 2,2 | 1,0 | **21,9** | **28,4** |
-| \`\`Ornith-1.5-9B-Q4_0.gguf\`\` | **HTP0 (100% NPU)** | \`\`tg128\`\` | **46.2** ± 1 | 14 | N/D | 3 | 2 | 1 | **20** | **27** |
-| \`flint.gguf\` | **GPUOpenCL (100% GPU)** | \`tg128\` | **12** ± 0 | N/D | N/D | N/D | N/D | N/D | **N/D** | **N/D** |
+| \`\`Model-Dense-9B-Q4_0.gguf\`\` | **HTP0 (100% NPU)** | \`\`pp512\`\` | **750,5** ± 3 | 14,2 | 1,1 | 3,4 | 2,2 | 1,0 | **21,9** | **28,4** |
+| \`\`Model-Dense-9B-Q4_0.gguf\`\` | **HTP0 (100% NPU)** | \`\`tg128\`\` | **46.2** ± 1 | 14 | N/D | 3 | 2 | 1 | **20** | **27** |
+| \`sample-bench.gguf\` | **GPUOpenCL (100% GPU)** | \`tg128\` | **12** ± 0 | N/D | N/D | N/D | N/D | N/D | **N/D** | **N/D** |
 `;
 
 const LEGACY_MARKDOWN = `| Modello | Profilo | Test | Velocita' (t/s) |
@@ -43,7 +43,7 @@ describe("collectStatus", () => {
         return fakeResponse(200);
       }
       return fakeResponse(200, {
-        data: [{ id: "Ornith-1.5-9B-Q4_0" }, { id: "" }, {}],
+        data: [{ id: "Model-Dense-9B-Q4_0" }, { id: "" }, {}],
       });
     });
     const report = await collectStatus({ fetch, now: () => current });
@@ -54,7 +54,7 @@ describe("collectStatus", () => {
       ready: true,
     });
     expect(report.latencyMs).toBe(42);
-    expect(report.loadedModels).toEqual(["Ornith-1.5-9B-Q4_0"]);
+    expect(report.loadedModels).toEqual(["Model-Dense-9B-Q4_0"]);
     // 2 sonde HTTP: /health + /v1/models (telemetria warm-up/offload letta dai log)
     expect(calls.map((call) => call.url)).toEqual([
       "http://127.0.0.1:18803/health",
@@ -131,7 +131,7 @@ describe("collectStatus", () => {
         return JSON.stringify({
           results: [
             {
-              model: "Ornith-1.5-9B-Q4_0.gguf",
+              model: "Model-Dense-9B-Q4_0.gguf",
               profile: "HTP0 (100% NPU)",
               test: "pp512",
               loadTimeMs: 1120,
@@ -192,7 +192,7 @@ describe("parseBenchReport", () => {
     const rows = parseBenchReport(BENCH_MARKDOWN);
     expect(rows).toHaveLength(3);
     expect(rows[0]).toEqual({
-      model: "Ornith-1.5-9B-Q4_0.gguf",
+      model: "Model-Dense-9B-Q4_0.gguf",
       profile: "HTP0 (100% NPU)",
       test: "pp512",
       tokPerSec: 750.5,
@@ -206,7 +206,7 @@ describe("parseBenchReport", () => {
       sysW: 28.4,
     });
     expect(rows[1].tokPerSec).toBe(46.2);
-    expect(rows[2]).toMatchObject({ model: "flint.gguf", tokPerSec: 12 });
+    expect(rows[2]).toMatchObject({ model: "sample-bench.gguf", tokPerSec: 12 });
   });
 
   it("telemetria PMIC: N/D esplicito come null, mai zero", () => {
@@ -271,18 +271,18 @@ describe("runBenchmark", () => {
       exec,
       readFile,
       workspaceDir: workspace,
-      model: "Ornith-1.5-9B-Q4_0",
+      model: "Model-Dense-9B-Q4_0",
       reportPath: "/virtual/tmp/bench.md",
       exists: () => false,
     });
-    expect(report.model).toBe("Ornith-1.5-9B-Q4_0");
+    expect(report.model).toBe("Model-Dense-9B-Q4_0");
     expect(report.results).toHaveLength(3);
     expect(report.reportPath).toBe("/virtual/tmp/bench.md");
     const call = calls[0];
     expect(call.command).toBe("powershell");
     expect(call.args[call.args.indexOf("-File") + 1]).toBe(BUNDLED_BENCH_SCRIPT);
     expect(call.args[call.args.indexOf("-Models") + 1]).toBe(
-      "Ornith-1.5-9B-Q4_0.gguf",
+      "Model-Dense-9B-Q4_0.gguf",
     );
     expect(call.args[call.args.indexOf("-Repetitions") + 1]).toBe("1");
     expect(readFile).toHaveBeenCalledWith("/virtual/tmp/bench.md");
@@ -390,7 +390,7 @@ describe("runBenchmark", () => {
       exec,
       readFile,
       workspaceDir: workspace,
-      model: "Qwen4-35B-A3B-Q3_K_S",
+      model: "Model-MoE-35B-Q3_K_S",
       device: "HTP0,GPUOpenCL",
       tensorSplit: "95,5",
       overrideKv: "tokenizer.ggml.pre=str:qwen35",
@@ -413,7 +413,7 @@ describe("runBenchmark", () => {
       JSON.stringify({
         results: [
           {
-            model: "Ornith-1.5-9B-Q4_0.gguf",
+            model: "Model-Dense-9B-Q4_0.gguf",
             profile: "HTP0",
             test: "tg128",
             warmUpMs: 1234.5,
@@ -427,7 +427,7 @@ describe("runBenchmark", () => {
       exec,
       readFile,
       workspaceDir: workspace,
-      model: "Ornith-1.5-9B-Q4_0",
+      model: "Model-Dense-9B-Q4_0",
       reportPath,
       exists: () => false,
     });
@@ -455,7 +455,7 @@ describe("createHexagonTools", () => {
     const { fn: fetch } = recordingFetch((call) =>
       call.url.endsWith("/health")
         ? fakeResponse(200)
-        : fakeResponse(200, { data: [{ id: "Ornith-1.5-9B-Q4_0" }] }),
+        : fakeResponse(200, { data: [{ id: "Model-Dense-9B-Q4_0" }] }),
     );
     const { fn: exec } = recordingExec(() => okExec());
     const readFile = vi.fn(async (p: string) => {
@@ -463,14 +463,14 @@ describe("createHexagonTools", () => {
       const found = written.get(p);
       if (found !== undefined) return found;
       if (p.endsWith("hexagon-models.ini")) {
-        return "[Ornith-1.5-9B-Q4_0]\nmodel = /virtual/models/Ornith-1.5-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n";
+        return "[Model-Dense-9B-Q4_0]\nmodel = /virtual/models/Model-Dense-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n";
       }
       throw new Error(`ENOENT: ${p}`);
     });
     const writeFile = vi.fn(async (p: string, content: string) => {
       written.set(p, content);
     });
-    const listDir = vi.fn(async () => ["Ornith-1.5-9B-Q4_0.gguf"]);
+    const listDir = vi.fn(async () => ["Model-Dense-9B-Q4_0.gguf"]);
     const exists = vi.fn(async (p: string) => {
       if (written.has(p)) return true;
       if (p.endsWith("kilo.json") || p.endsWith("kilo.jsonc")) return false;
@@ -528,7 +528,7 @@ describe("createHexagonTools", () => {
     const parsed = JSON.parse(raw);
     expect(parsed.router.port).toBe(18803);
     expect(parsed.router.ready).toBe(true);
-    expect(parsed.loadedModels).toEqual(["Ornith-1.5-9B-Q4_0"]);
+    expect(parsed.loadedModels).toEqual(["Model-Dense-9B-Q4_0"]);
     expect(raw).toContain("\n");
   });
 
@@ -845,7 +845,7 @@ describe("createHexagonTools", () => {
     const parsed = JSON.parse(
       await tools.hexagon_bench.execute(
         {
-          model: "Ornith-1.5-9B-Q4_0",
+          model: "Model-Dense-9B-Q4_0",
           device: "HTP0,GPUOpenCL",
           tensorSplit: "75,25",
         },
@@ -855,7 +855,7 @@ describe("createHexagonTools", () => {
     expect(parsed.results[0].tokPerSec).toBe(750.5);
     expect(parsed.results[0].npuW).toBe(14.2);
     expect(parsed.results[0].socW).toBe(21.9);
-    expect(parsed.model).toBe("Ornith-1.5-9B-Q4_0");
+    expect(parsed.model).toBe("Model-Dense-9B-Q4_0");
     expect(calls[0].args).toContain("-Device");
     expect(calls[0].args[calls[0].args.indexOf("-Device") + 1]).toBe("HTP0,GPUOpenCL");
     expect(calls[0].args).toContain("-TensorSplit");
@@ -877,9 +877,9 @@ describe("createHexagonTools", () => {
       ...deps,
       iniPath: undefined,
     });
-    const raw = await tools.hexagon_qualify.execute({ model: "Ornith-1.5-9B-Q4_0.gguf" }, undefined as never);
+    const raw = await tools.hexagon_qualify.execute({ model: "Model-Dense-9B-Q4_0.gguf" }, undefined as never);
     const parsed = JSON.parse(raw);
-    expect(parsed.modelId).toBe("Ornith-1.5-9B-Q4_0");
+    expect(parsed.modelId).toBe("Model-Dense-9B-Q4_0");
     expect(parsed.status).toBe("certified");
 
     const setupDefaultIni = createHexagonTools({
@@ -896,7 +896,7 @@ describe("createHexagonTools", () => {
     const { deps } = makeDeps();
     const serverLog = [
       "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
-      "srv loading model 'Ornith-1.5-9B-Q4_0'",
+      "srv loading model 'Model-Dense-9B-Q4_0'",
       "load_tensors: offloaded 36/36 layers to GPU",
       "load_tensors: HTP0 model buffer size = 5100.00 MiB",
       "llama_perf_context_print: load time = 1350.00 ms",
@@ -949,7 +949,7 @@ describe("createHexagonTools", () => {
     const { fn: fetch } = recordingFetch((call) => {
       if (killed && !spawned) throw new Error("ECONNREFUSED");
       return call.url.endsWith("/v1/models")
-        ? fakeResponse(200, { data: [{ id: "Ornith-1.5-9B-Q4_0" }] })
+        ? fakeResponse(200, { data: [{ id: "Model-Dense-9B-Q4_0" }] })
         : fakeResponse(200, { status: "ok" });
     });
     const { fn: exec } = recordingExec(() => {
@@ -971,7 +971,7 @@ describe("createHexagonTools", () => {
     const parsed = JSON.parse(await tools.hexagon_restart.execute({}, undefined as never));
     expect(parsed.restarted).toBe(true);
     expect(parsed.health.ready).toBe(true);
-    expect(parsed.loadedModels).toEqual(["Ornith-1.5-9B-Q4_0"]);
+    expect(parsed.loadedModels).toEqual(["Model-Dense-9B-Q4_0"]);
 
     // Default iniPath e modelsDir in hexagon_restart (usati solo come argomenti spawn mockati)
     const toolsDefaults = createHexagonTools({

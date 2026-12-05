@@ -18,7 +18,7 @@ describe("telemetry.ts — parseLlamaLogs", () => {
   it("estrae offload reale, architettura HTP/DMA64, warm-up separato e throughput da log llama-bench", () => {
     const sample = [
       "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
-      "llama_model_loader: loaded meta data with 40 key-value pairs from C:\\models\\Qwen3.5-0.8B-WSP-Q4_0.gguf",
+      "llama_model_loader: loaded meta data with 40 key-value pairs from C:\\models\\Model-Tiny-0.8B-Q4_0.gguf",
       "load_tensors: layer   0 assigned to device HTP0, is_swa = 0",
       "load_tensors: layer   0 assigned to device HTP0, is_swa = 0",
       "load_tensors: layer   1 assigned to device HTP0, is_swa = 0",
@@ -50,7 +50,7 @@ describe("telemetry.ts — parseLlamaLogs", () => {
       htpArch: "v81",
       dma64: true,
       source: "bench_stderr.txt",
-      modelId: "Qwen3.5-0.8B-WSP-Q4_0",
+      modelId: "Model-Tiny-0.8B-Q4_0",
     });
     expect(parsed.warmUp).toEqual({
       htpWarmUpMs: 1425.75,
@@ -61,7 +61,7 @@ describe("telemetry.ts — parseLlamaLogs", () => {
       promptEvalTokPerSec: 1280.4,
       evalTokPerSec: 50,
     });
-    expect(parsed.perModel["Qwen3.5-0.8B-WSP-Q4_0"]).toBeDefined();
+    expect(parsed.perModel["Model-Tiny-0.8B-Q4_0"]).toBeDefined();
   });
 
   it("rileva fallback CPU dai layer e buffer CPU anche senza summary offloaded", () => {
@@ -129,7 +129,7 @@ describe("telemetry.ts — parseLlamaLogs", () => {
   it("rileva spill per-tensore CPU con HTP0-HOST attivo (cpuFallback=true, cpuSpillMiB) ma evita falsi positivi su GPUOpenCL puro", () => {
     const htpSpillLog = [
       "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
-      "llama_model_loader: loaded meta data with 45 key-value pairs from C:\\models\\Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "llama_model_loader: loaded meta data with 45 key-value pairs from C:\\models\\Model-MoE-35B-Q4_0.gguf",
       "load_tensors: offloaded 42/42 layers to GPU",
       "load_tensors:        CPU model buffer size =    41.25 MiB",
       "load_tensors:       HTP0 model buffer size = 18720.11 MiB",
@@ -149,7 +149,7 @@ describe("telemetry.ts — parseLlamaLogs", () => {
 
     const gpuPureLog = [
       "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
-      "llama_model_loader: loaded meta data with 45 key-value pairs from C:\\models\\Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+      "llama_model_loader: loaded meta data with 45 key-value pairs from C:\\models\\Model-MoE-35B-Q4_0.gguf",
       "load_tensors: layer 0 assigned to device GPUOpenCL",
       "load_tensors: offloaded 42/42 layers to GPU",
       "load_tensors:        CPU model buffer size =   272.81 MiB",

@@ -142,7 +142,7 @@ describe("buildHexagonProvider", () => {
     expect(portOnly.options.baseURL).toBe("http://127.0.0.1:20000/v1");
 
     const withLive = buildHexagonProvider(undefined, {
-      liveModels: ["Ornith-1.5-9B-Q4_0", "live-extra-model", "incompat-live", ""],
+      liveModels: ["Model-Dense-9B-Q4_0", "live-extra-model", "incompat-live", ""],
       registry: {
         "incompat-live": {
           modelId: "incompat-live",
@@ -337,8 +337,8 @@ describe("installProviderConfig", () => {
       iniPath: "/virtual-custom/missing.ini",
       host: "192.168.1.50",
       port: 18888,
-      mainModel: "flint-UD-Q4_K_XL",
-      smallModel: "MiniCPM5-2B-Q4_K_M",
+      mainModel: "Model-Custom-24B-Q4_K_M",
+      smallModel: "Model-Small-2B-Q4_K_M",
       readFile: fs.readFile,
       writeFile: fs.writeFile,
       exists: fs.exists,
@@ -348,8 +348,8 @@ describe("installProviderConfig", () => {
     expect(res.updated).toBe(true);
     const parsed = JSON.parse(fs.files.get(res.targetPath)!);
     expect(parsed.provider.hexagon.options.baseURL).toBe("http://192.168.1.50:18888/v1");
-    expect(parsed.model).toBe("hexagon/flint-UD-Q4_K_XL");
-    expect(parsed.small_model).toBe("hexagon/MiniCPM5-2B-Q4_K_M");
+    expect(parsed.model).toBe("hexagon/Model-Custom-24B-Q4_K_M");
+    expect(parsed.small_model).toBe("hexagon/Model-Small-2B-Q4_K_M");
 
     const hostOnly = await installProviderConfig({
       workspaceDir: "/virtual-host-only",
@@ -469,7 +469,7 @@ describe("installProviderConfig", () => {
     const iniPath = join(tempRoot, "hexagon-models.ini");
     writeFileSync(
       iniPath,
-      "[Ornith-1.5-9B-Q4_0]\nmodel = m.gguf\ndevice = HTP0\nctx-size = 65536\n",
+      "[Model-Dense-9B-Q4_0]\nmodel = m.gguf\ndevice = HTP0\nctx-size = 65536\n",
       "utf-8",
     );
 
@@ -512,7 +512,7 @@ describe("installProviderConfig", () => {
     const iniPath = "/virtual-reg/hexagon-models.ini";
     const fs = createMemoryFs({
       [iniPath]:
-        "[Ornith-1.5-9B-Q4_0]\nmodel = m1.gguf\ndevice = HTP0\nctx-size = 65536\n[bad-model]\nmodel = bad.gguf\ndevice = HTP0\nctx-size = 32768\n",
+        "[Model-Dense-9B-Q4_0]\nmodel = m1.gguf\ndevice = HTP0\nctx-size = 65536\n[bad-model]\nmodel = bad.gguf\ndevice = HTP0\nctx-size = 32768\n",
       [regPath]: JSON.stringify({
         "bad-model": {
           modelId: "bad-model",
@@ -550,7 +550,7 @@ describe("installProviderConfig", () => {
     });
   });
 
-  it("selectBestModels e installProviderConfig auto-scoprono dalla cache quando Ornith-1.5 è assente", async () => {
+  it("selectBestModels e installProviderConfig auto-scoprono dalla cache senza default statici", async () => {
     const { selectBestModels } = await import("../src/config.js");
 
     expect(selectBestModels([])).toEqual({
@@ -559,26 +559,26 @@ describe("installProviderConfig", () => {
     });
 
     const ranked = selectBestModels([
-      { id: "Qwen3.5-0.8B-WSP-Q4_0", sizeGb: 0.56, device: "HTP0", status: "certified", genTokPerSec: 90 },
-      { id: "Spark-X2.5-4B-Q4_K_M", sizeGb: 2.5, device: "HTP0", status: "untested" },
-      { id: "Qwen3.8-27B-Q4_0", sizeGb: 15.8, device: "HTP0,GPUOpenCL", status: "certified", genTokPerSec: 22 },
+      { id: "Model-Tiny-0.8B-Q4_0", sizeGb: 0.56, device: "HTP0", status: "certified", genTokPerSec: 90 },
+      { id: "Model-Compact-4B-Q4_K_M", sizeGb: 2.5, device: "HTP0", status: "untested" },
+      { id: "Model-Dense-27B-Q4_0", sizeGb: 15.8, device: "HTP0,GPUOpenCL", status: "certified", genTokPerSec: 22 },
     ]);
-    expect(ranked.mainModel).toBe("Qwen3.8-27B-Q4_0");
-    expect(ranked.smallModel).toBe("Qwen3.5-0.8B-WSP-Q4_0");
+    expect(ranked.mainModel).toBe("Model-Dense-27B-Q4_0");
+    expect(ranked.smallModel).toBe("Model-Tiny-0.8B-Q4_0");
 
     const rankedWith2B = selectBestModels([
-      { id: "Qwen3.5-0.8B-WSP-Q4_0", sizeGb: 0.56, device: "HTP0", status: "untested" },
-      { id: "Spark-X2.5-4B-Q4_K_M", sizeGb: 2.5, device: "HTP0", status: "certified", genTokPerSec: 35 },
-      { id: "Qwen3.8-27B-Q4_0", sizeGb: 15.8, device: "HTP0,GPUOpenCL", status: "certified", genTokPerSec: 22 },
+      { id: "Model-Tiny-0.8B-Q4_0", sizeGb: 0.56, device: "HTP0", status: "untested" },
+      { id: "Model-Compact-4B-Q4_K_M", sizeGb: 2.5, device: "HTP0", status: "certified", genTokPerSec: 35 },
+      { id: "Model-Dense-27B-Q4_0", sizeGb: 15.8, device: "HTP0,GPUOpenCL", status: "certified", genTokPerSec: 22 },
     ]);
-    expect(rankedWith2B.smallModel).toBe("Spark-X2.5-4B-Q4_K_M");
+    expect(rankedWith2B.smallModel).toBe("Model-Compact-4B-Q4_K_M");
 
     const target = join("/virtual-autodisc", "kilo.json");
     const fs = createMemoryFs({
       [target]: JSON.stringify({
-        model: "hexagon/Ornith-1.5-9B-Q4_0",
-        small_model: "hexagon/MiniCPM5-2B-Q4_K_M",
-        agent: { explore: { model: "hexagon/MiniCPM5-2B-Q4_K_M" } },
+        model: "hexagon/default",
+        small_model: "hexagon/default",
+        agent: { explore: { model: "hexagon/default" } },
       }),
     });
 
@@ -587,9 +587,9 @@ describe("installProviderConfig", () => {
       iniPath: "/virtual-autodisc/missing.ini",
       discoveredModels: [
         {
-          id: "granite-4.2-8b-Q4_0",
-          fileName: "granite-4.2-8b-Q4_0.gguf",
-          filePath: "/cache/granite-4.2-8b-Q4_0.gguf",
+          id: "sample-dense-8b-Q4_0",
+          fileName: "sample-dense-8b-Q4_0.gguf",
+          filePath: "/cache/sample-dense-8b-Q4_0.gguf",
           sizeGb: 5.0,
           status: "untested",
           device: "HTP0",
@@ -597,9 +597,9 @@ describe("installProviderConfig", () => {
           strategy: "Dense",
         },
         {
-          id: "Qwen3.5-0.8B-WSP-Q4_0",
-          fileName: "Qwen3.5-0.8B-WSP-Q4_0.gguf",
-          filePath: "/cache/Qwen3.5-0.8B-WSP-Q4_0.gguf",
+          id: "Model-Tiny-0.8B-Q4_0",
+          fileName: "Model-Tiny-0.8B-Q4_0.gguf",
+          filePath: "/cache/Model-Tiny-0.8B-Q4_0.gguf",
           sizeGb: 0.6,
           status: "certified",
           device: "HTP0",
@@ -613,13 +613,13 @@ describe("installProviderConfig", () => {
       mkdir: fs.mkdir,
     });
 
-    expect(res.mainModel).toBe("granite-4.2-8b-Q4_0");
-    expect(res.smallModel).toBe("Qwen3.5-0.8B-WSP-Q4_0");
+    expect(res.mainModel).toBe("sample-dense-8b-Q4_0");
+    expect(res.smallModel).toBe("Model-Tiny-0.8B-Q4_0");
     const parsed = JSON.parse(fs.files.get(target)!);
-    expect(parsed.model).toBe("hexagon/granite-4.2-8b-Q4_0");
-    expect(parsed.small_model).toBe("hexagon/Qwen3.5-0.8B-WSP-Q4_0");
-    expect(parsed.agent.explore.model).toBe("hexagon/Qwen3.5-0.8B-WSP-Q4_0");
-    expect(parsed.agent.ask.model).toBe("hexagon/Qwen3.5-0.8B-WSP-Q4_0");
+    expect(parsed.model).toBe("hexagon/sample-dense-8b-Q4_0");
+    expect(parsed.small_model).toBe("hexagon/Model-Tiny-0.8B-Q4_0");
+    expect(parsed.agent.explore.model).toBe("hexagon/Model-Tiny-0.8B-Q4_0");
+    expect(parsed.agent.ask.model).toBe("hexagon/Model-Tiny-0.8B-Q4_0");
 
     // Copre edge case ranking selectBestModels (MoE HTP0, >24GB, 2-4GB, tag 0b/assente, tie-break, liveModels)
     const complexRanked = selectBestModels([
@@ -689,10 +689,10 @@ describe("installProviderConfig", () => {
     const fs = createMemoryFs({
       "/virtual-tc/.config/kilo/kilo.jsonc": `{
         // commento
-        "model": "hexagon/Ornith-1.5-9B-Q4_0",
-        "small_model": "hexagon/MiniCPM5-2B-Q4_K_M",
+        "model": "hexagon/Model-Dense-9B-Q4_0",
+        "small_model": "hexagon/Model-Small-2B-Q4_K_M",
       }`,
-      "/virtual-tc/hexagon-models.ini": "[Ornith-1.5-9B-Q4_0]\nmodel = m.gguf\ndevice = HTP0\nctx-size = 65536\n",
+      "/virtual-tc/hexagon-models.ini": "[Model-Dense-9B-Q4_0]\nmodel = m.gguf\ndevice = HTP0\nctx-size = 65536\n",
     });
     const res = await installProviderConfig({
       configDir: "/virtual-tc/.config/kilo",
@@ -787,7 +787,7 @@ describe("installProviderConfig", () => {
     const second = await installProviderConfig({
       workspaceDir: wsDir,
       iniPath: "/virtual-orch/missing.ini",
-      mainModel: "Ornith-1.5-9B-Q4_0",
+      mainModel: "Model-Dense-9B-Q4_0",
       readFile: fs.readFile,
       writeFile: fs.writeFile,
       exists: fs.exists,
@@ -821,25 +821,25 @@ describe("installProviderConfig", () => {
     const regPath = "/virtual-prune/models-registry.json";
     const fs = createMemoryFs({
       [target]: JSON.stringify({
-        model: "hexagon/flint-UD-Q4_K_XL",
-        small_model: "hexagon/flint-UD-Q4_K_XL",
+        model: "hexagon/Model-Retired-24B-Q4_K_M",
+        small_model: "hexagon/Model-Retired-24B-Q4_K_M",
         agent: {
-          explore: { model: "hexagon/flint-UD-Q4_K_XL" },
+          explore: { model: "hexagon/Model-Retired-24B-Q4_K_M" },
           ask: { model: "anthropic/keep-external" },
         },
         provider: {
           hexagon: {
             models: {
-              "flint-UD-Q4_K_XL": { name: "flint-UD-Q4_K_XL (HTP0)", limit: { context: 131_072, output: 16_384 } },
+              "Model-Retired-24B-Q4_K_M": { name: "Model-Retired-24B-Q4_K_M (HTP0)", limit: { context: 131_072, output: 16_384 } },
             },
           },
         },
       }),
       [iniPath]:
-        "[flint-UD-Q4_K_XL]\nmodel = flint.gguf\ndevice = HTP0\nctx-size = 131072\n[Active-8B-Q4_0]\nmodel = active.gguf\ndevice = HTP0\nctx-size = 65536\n",
+        "[Model-Retired-24B-Q4_K_M]\nmodel = retired.gguf\ndevice = HTP0\nctx-size = 131072\n[Active-8B-Q4_0]\nmodel = active.gguf\ndevice = HTP0\nctx-size = 65536\n",
       [regPath]: JSON.stringify({
-        "flint-UD-Q4_K_XL": {
-          modelId: "flint-UD-Q4_K_XL",
+        "Model-Retired-24B-Q4_K_M": {
+          modelId: "Model-Retired-24B-Q4_K_M",
           status: "certified",
           device: "HTP0",
           contextWindow: 131_072,
@@ -872,7 +872,7 @@ describe("installProviderConfig", () => {
 
     const parsed = JSON.parse(fs.files.get(target)!);
     expect(res.modelCount).toBe(1);
-    expect(parsed.provider.hexagon.models["flint-UD-Q4_K_XL"]).toBeUndefined();
+    expect(parsed.provider.hexagon.models["Model-Retired-24B-Q4_K_M"]).toBeUndefined();
     expect(parsed.provider.hexagon.models["Active-8B-Q4_0"]).toBeDefined();
     expect(parsed.model).toBe("hexagon/Active-8B-Q4_0");
     expect(parsed.small_model).toBe("hexagon/Active-8B-Q4_0");

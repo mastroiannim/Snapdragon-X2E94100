@@ -46,17 +46,17 @@ threads = 12
 batch-size = 4096
 
 ; altro commento
-[Ornith-1.5-9B-Q4_0]
-model = C:/models/Ornith-1.5-9B-Q4_0.gguf
+[Model-Dense-9B-Q4_0]
+model = C:/models/Model-Dense-9B-Q4_0.gguf
 device = HTP0
 ctx-size = 65536
 
-[gpt-oss-20b-Q4_0]
-model = C:/models/gpt-oss-20b-Q4_0.gguf
+[Model-MoE-20B-Q4_0]
+model = C:/models/Model-MoE-20B-Q4_0.gguf
 device = HTP0,GPUOpenCL
 tensor-split = 80,20
 ctx-size = 131072
-mmproj = C:/models/mmproj-gpt-oss.gguf
+mmproj = C:/models/mmproj-sample-moe-20b.gguf
 custom-flag = valore
 `;
 
@@ -65,15 +65,15 @@ describe("parseModelsIni", () => {
     const ini = parseModelsIni(INI_SAMPLE);
     expect(ini.globals["flash-attn"]).toBe("on");
     expect(ini.globals["n-gpu-layers"]).toBe("999");
-    expect(ini.models["Ornith-1.5-9B-Q4_0"]).toMatchObject({
-      name: "Ornith-1.5-9B-Q4_0",
-      model: "C:/models/Ornith-1.5-9B-Q4_0.gguf",
+    expect(ini.models["Model-Dense-9B-Q4_0"]).toMatchObject({
+      name: "Model-Dense-9B-Q4_0",
+      model: "C:/models/Model-Dense-9B-Q4_0.gguf",
       device: "HTP0",
       ctxSize: 65536,
     });
-    expect(ini.models["gpt-oss-20b-Q4_0"].tensorSplit).toBe("80,20");
-    expect(ini.models["gpt-oss-20b-Q4_0"].ctxSize).toBe(131072);
-    expect(ini.models["gpt-oss-20b-Q4_0"].mmproj).toBe("C:/models/mmproj-gpt-oss.gguf");
+    expect(ini.models["Model-MoE-20B-Q4_0"].tensorSplit).toBe("80,20");
+    expect(ini.models["Model-MoE-20B-Q4_0"].ctxSize).toBe(131072);
+    expect(ini.models["Model-MoE-20B-Q4_0"].mmproj).toBe("C:/models/mmproj-sample-moe-20b.gguf");
   });
 
   it("preserva i flag non interpretati e ignora righe invalide", () => {
@@ -123,13 +123,13 @@ version = 1
 [*]
 parallel = 1
 
-[Qwen4-35B-A3B]
-model = C:/models/Qwen4-35B-A3B-Q4_0.gguf
+[Model-MoE-35B]
+model = C:/models/Model-MoE-35B-Q4_0.gguf
 ctx-size = 65536
 override-kv = tokenizer.ggml.pre=str:qwen35
 poll = 100
 `);
-    const args = buildDirectArgs(parsed.models["Qwen4-35B-A3B"], parsed.globals);
+    const args = buildDirectArgs(parsed.models["Model-MoE-35B"], parsed.globals);
     const idx = args.indexOf("--override-kv");
     expect(idx).toBeGreaterThan(-1);
     expect(args[idx + 1]).toBe("tokenizer.ggml.pre=str:qwen35");
@@ -139,12 +139,12 @@ poll = 100
   });
 
   it("modello NPU: context 65536 e device HTP0", () => {
-    const args = buildDirectArgs(ini.models["Ornith-1.5-9B-Q4_0"], ini.globals);
+    const args = buildDirectArgs(ini.models["Model-Dense-9B-Q4_0"], ini.globals);
     expect(args[args.indexOf("-c") + 1]).toBe("65536");
     expect(args[args.indexOf("-dev") + 1]).toBe("HTP0");
     expect(args).not.toContain("-ts");
-    expect(args[args.indexOf("-m") + 1]).toBe("C:/models/Ornith-1.5-9B-Q4_0.gguf");
-    expect(args[args.indexOf("--alias") + 1]).toBe("Ornith-1.5-9B-Q4_0");
+    expect(args[args.indexOf("-m") + 1]).toBe("C:/models/Model-Dense-9B-Q4_0.gguf");
+    expect(args[args.indexOf("--alias") + 1]).toBe("Model-Dense-9B-Q4_0");
     expect(args[args.indexOf("-ngl") + 1]).toBe("999");
     expect(args[args.indexOf("-fa") + 1]).toBe("on");
     expect(args[args.indexOf("-b") + 1]).toBe("4096");
@@ -152,9 +152,9 @@ poll = 100
   });
 
   it("modello ibrido: tensor-split 80,20, mmproj e context 131072", () => {
-    const args = buildDirectArgs(ini.models["gpt-oss-20b-Q4_0"], ini.globals);
+    const args = buildDirectArgs(ini.models["Model-MoE-20B-Q4_0"], ini.globals);
     expect(args[args.indexOf("-ts") + 1]).toBe("80,20");
-    expect(args[args.indexOf("--mmproj") + 1]).toBe("C:/models/mmproj-gpt-oss.gguf");
+    expect(args[args.indexOf("--mmproj") + 1]).toBe("C:/models/mmproj-sample-moe-20b.gguf");
     expect(args[args.indexOf("-dev") + 1]).toBe("HTP0,GPUOpenCL");
     expect(args[args.indexOf("-c") + 1]).toBe("131072");
   });
@@ -569,7 +569,7 @@ describe("ensureModelsIni: zero-setup INI in TypeScript", () => {
     const { fn: exec, calls } = recordingExec(() => okExec(""));
     const parseGguf = vi.fn(async () => ({
       architecture: "qwen35",
-      model_name: "Ornith 1.5 9B",
+      model_name: "Model Dense 9B",
       context_length: 32768,
       embedding_length: 4096,
       block_count: 32,
@@ -591,7 +591,7 @@ describe("ensureModelsIni: zero-setup INI in TypeScript", () => {
       exec,
       parseGguf,
       exists: async (p) => p === base.modelsDir,
-      listDir: async () => ["Ornith-1.5-9B-Q4_0.gguf", "mmproj-Ornith-1.5-9B-f16.gguf"],
+      listDir: async () => ["Model-Dense-9B-Q4_0.gguf", "mmproj-Model-Dense-9B-f16.gguf"],
       writeFile,
       mkdir,
     });
@@ -599,7 +599,7 @@ describe("ensureModelsIni: zero-setup INI in TypeScript", () => {
     expect(mkdir).toHaveBeenCalledWith(dirname(base.iniPath));
     expect(writes).toHaveLength(1);
     expect(writes[0].path).toBe(base.iniPath);
-    expect(writes[0].content).toContain("[Ornith-1.5-9B-Q4_0]");
+    expect(writes[0].content).toContain("[Model-Dense-9B-Q4_0]");
     expect(writes[0].content).toContain("ctx-size = 32768");
     expect(writes[0].content).toContain("mmproj = ");
     expect(calls).toHaveLength(0);
@@ -828,8 +828,8 @@ device = HTP0
 model = C:/models/model-a.gguf
 device = HTP0
 
-[Inkling-2-Mini-UD-Q4_K_M]
-model = C:/models/Inkling-2-Mini-UD-Q4_K_M.gguf
+[Model-Compact-2B-Mini-Q4_K_M]
+model = C:/models/Model-Compact-2B-Mini-Q4_K_M.gguf
 device = HTP0,GPUOpenCL
 `;
     const routerProc = [
@@ -871,7 +871,7 @@ device = HTP0,GPUOpenCL
     });
 
     expect(result.reloaded).toBe(true);
-    expect(result.missingModels).toEqual(["Inkling-2-Mini-UD-Q4_K_M"]);
+    expect(result.missingModels).toEqual(["Model-Compact-2B-Mini-Q4_K_M"]);
     expect(execCalls).toHaveLength(2);
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0].command).toContain("llama-server.exe");

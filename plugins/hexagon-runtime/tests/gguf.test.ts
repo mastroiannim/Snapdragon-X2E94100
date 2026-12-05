@@ -198,7 +198,7 @@ describe("gguf.ts — parseGgufMetadata", () => {
     const b = new GgufBuilder()
       .header(18, 3, 0)
       .kvString("general.architecture", "qwen35")
-      .kvString("general.name", "Qwen35 Vision MoE")
+      .kvString("general.name", "Sample Vision MoE")
       .kvInt32("general.file_type", 15)
       // Array annidato vuoto
       .kvArrayHeader("test.nested_empty", GGUF_TYPE.ARRAY, 0)
@@ -230,7 +230,7 @@ describe("gguf.ts — parseGgufMetadata", () => {
 
     expect(meta).toMatchObject({
       architecture: "qwen35",
-      model_name: "Qwen35 Vision MoE",
+      model_name: "Sample Vision MoE",
       file_type: 15,
       quant_name: "K-Quants",
       context_length: 131072,

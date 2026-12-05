@@ -206,16 +206,16 @@ describe("qualifyModel", () => {
     const multiReport = `# Benchmark Report
 | Modello | Profilo | Test | Velocita' (t/s) | NPU (W) | GPU (W) | CPU (W) | RAM (W) | INFRA (W) | SoC Tot (W) | Sistema (W) |
 | :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| \`flint.gguf\` | **HTP0 (100% NPU)** | \`pp512\` | **111.0** ± 1 | 10.0 | 0.1 | 2.0 | 1.0 | 1.0 | **14.1** | **18.0** |
-| \`flint.gguf\` | **HTP0 (100% NPU)** | \`tg128\` | **12.0** ± 1 | 9.5 | 0.1 | 2.0 | 1.0 | 1.0 | **13.7** | **17.5** |
-| \`flint.gguf\` | **HTP0/GPUOpenCL (75/25)** | \`pp512\` | **222.0** ± 1 | 11.0 | 4.0 | 2.0 | 1.0 | 1.0 | **19.0** | **23.0** |
-| \`flint.gguf\` | **HTP0/GPUOpenCL (85/15)** | \`pp512\` | **540.5** ± 2 | 15.2 | 3.1 | 2.5 | 2.0 | 1.0 | **23.8** | **29.0** |
-| \`flint.gguf\` | **HTP0/GPUOpenCL (85/15)** | \`tg128\` | **38.4** ± 1 | 14.8 | 3.0 | 2.5 | 2.0 | 1.0 | **23.3** | **28.5** |
+| \`sample-moe-hybrid.gguf\` | **HTP0 (100% NPU)** | \`pp512\` | **111.0** ± 1 | 10.0 | 0.1 | 2.0 | 1.0 | 1.0 | **14.1** | **18.0** |
+| \`sample-moe-hybrid.gguf\` | **HTP0 (100% NPU)** | \`tg128\` | **12.0** ± 1 | 9.5 | 0.1 | 2.0 | 1.0 | 1.0 | **13.7** | **17.5** |
+| \`sample-moe-hybrid.gguf\` | **HTP0/GPUOpenCL (75/25)** | \`pp512\` | **222.0** ± 1 | 11.0 | 4.0 | 2.0 | 1.0 | 1.0 | **19.0** | **23.0** |
+| \`sample-moe-hybrid.gguf\` | **HTP0/GPUOpenCL (85/15)** | \`pp512\` | **540.5** ± 2 | 15.2 | 3.1 | 2.5 | 2.0 | 1.0 | **23.8** | **29.0** |
+| \`sample-moe-hybrid.gguf\` | **HTP0/GPUOpenCL (85/15)** | \`tg128\` | **38.4** ± 1 | 14.8 | 3.0 | 2.5 | 2.0 | 1.0 | **23.3** | **28.5** |
 `;
     const hybridModel: DiscoveredModel = {
-      id: "flint",
-      fileName: "flint.gguf",
-      filePath: "/virtual/models/flint.gguf",
+      id: "sample-moe-hybrid",
+      fileName: "sample-moe-hybrid.gguf",
+      filePath: "/virtual/models/sample-moe-hybrid.gguf",
       sizeGb: 23.3,
       status: "untested",
       device: "HTP0,GPUOpenCL",
@@ -256,8 +256,8 @@ describe("qualifyModel", () => {
     // Report contenente solo altro profilo -> incompatible, mai metriche sbagliate
     const wrongOnlyReport = `| Modello | Profilo | Test | Velocita' (t/s) |
 | :--- | :--- | :---: | ---: |
-| \`flint.gguf\` | **HTP0 (100% NPU)** | \`pp512\` | **111.0** |
-| \`flint.gguf\` | **HTP0 (100% NPU)** | \`tg128\` | **12.0** |
+| \`sample-moe-hybrid.gguf\` | **HTP0 (100% NPU)** | \`pp512\` | **111.0** |
+| \`sample-moe-hybrid.gguf\` | **HTP0 (100% NPU)** | \`tg128\` | **12.0** |
 `;
     const mismatchRes = await qualifyModel({
       model: hybridModel,
@@ -483,7 +483,7 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
 
   it("rispetta invariante lfm2moe: [GPUOpenCL, HTP0] senza split ibridi (sia <=13.5GB che >13.5GB)", () => {
     const light = buildCandidateProfiles(
-      makeDiscovered("LFM2.5-24B", {
+      makeDiscovered("Sample-MoE-24B", {
         architecture: "lfm2moe",
         is_moe: true,
         expert_count: 64,
@@ -498,7 +498,7 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
     expect(light.every((c) => !c.device.includes(","))).toBe(true);
 
     const heavy = buildCandidateProfiles(
-      makeDiscovered("LFM2.5-40B", {
+      makeDiscovered("Sample-MoE-40B", {
         architecture: "lfm2moe",
         is_moe: true,
         expert_count: 64,
@@ -540,7 +540,7 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
 
   it("rispetta invariante Dense K-Quants > 13.5 GB: solo HTP0", () => {
     const kqGiant = buildCandidateProfiles(
-      makeDiscovered("Qwen-27B-Q4_K_M", {
+      makeDiscovered("Model-Dense-27B-Q4_K_M", {
         file_type: 15,
         quant_name: "K-Quants",
         size_gb: 15.4,
@@ -557,13 +557,13 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
       "GPUOpenCL",
     ]);
 
-    const denseMed = buildCandidateProfiles(makeDiscovered("Qwen-14B", { size_gb: 8.5 }));
+    const denseMed = buildCandidateProfiles(makeDiscovered("Model-Dense-14B", { size_gb: 8.5 }));
     expect(denseMed.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
       "HTP0",
       "GPUOpenCL",
     ]);
 
-    const denseGiantQ4 = buildCandidateProfiles(makeDiscovered("Qwen-27B-Q4_0", { size_gb: 15.2 }));
+    const denseGiantQ4 = buildCandidateProfiles(makeDiscovered("Model-Dense-27B-Q4_0", { size_gb: 15.2 }));
     expect(denseGiantQ4.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
       "HTP0",
       "GPUOpenCL",
@@ -571,7 +571,7 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
     ]);
 
     const moeMed = buildCandidateProfiles(
-      makeDiscovered("Qwen-MoE-14B", {
+      makeDiscovered("Model-MoE-14B", {
         architecture: "qwen2moe",
         is_moe: true,
         expert_count: 8,
@@ -584,8 +584,8 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
       "HTP0",
     ]);
 
-    const moeQwen36 = buildCandidateProfiles(
-      makeDiscovered("Qwen_Qwen3.6-35B-A3B-Q4_0", {
+    const moeLargeQ4 = buildCandidateProfiles(
+      makeDiscovered("Model-MoE-35B-Q4_0", {
         architecture: "qwen3moe",
         is_moe: true,
         expert_count: 128,
@@ -593,14 +593,14 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
         size_gb: 19.4,
       }),
     );
-    expect(moeQwen36.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
+    expect(moeLargeQ4.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
       "GPUOpenCL",
       "HTP0",
     ]);
 
     const moeGiant = buildCandidateProfiles(
-      makeDiscovered("Flint-K", {
-        architecture: "flint",
+      makeDiscovered("Sample-MoE-K", {
+        architecture: "moe-swa",
         is_moe: true,
         expert_count: 64,
         expert_used_count: 6,
@@ -649,7 +649,7 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
 describe("qualifyModel — autoTune empirico sequenziale", () => {
   const denseGiantMeta: GgufMetadata = {
     architecture: "qwen35",
-    model_name: "Qwen 27B",
+    model_name: "Sample Dense 27B",
     context_length: 65536,
     embedding_length: 5120,
     block_count: 64,
@@ -666,9 +666,9 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
   };
 
   const denseGiantModel: DiscoveredModel = {
-    id: "qwen-27b",
-    fileName: "qwen-27b.gguf",
-    filePath: "/virtual/models/qwen-27b.gguf",
+    id: "sample-27b",
+    fileName: "sample-27b.gguf",
+    filePath: "/virtual/models/sample-27b.gguf",
     sizeGb: 15.23,
     status: "untested",
     device: "HTP0",
@@ -682,7 +682,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     tensorSplit: string | undefined,
     pp: number,
     tg: number,
-    modelFile = "qwen-27b.gguf",
+    modelFile = "sample-27b.gguf",
   ): string {
     const label =
       device === "HTP0"
@@ -755,8 +755,8 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     expect(bal.candidates?.every((c) => c.status === "passed")).toBe(true);
 
     const savedReg = JSON.parse(runBal.storage.get("/virtual/registry.json")!);
-    expect(savedReg["qwen-27b"].tensorSplit).toBe("50,50");
-    expect(savedReg["qwen-27b"].candidates).toHaveLength(3);
+    expect(savedReg["sample-27b"].tensorSplit).toBe("50,50");
+    expect(savedReg["sample-27b"].candidates).toHaveLength(3);
 
     // decode: 50,50 (48 t/s) vince
     const runDec = makeRunner();
@@ -805,7 +805,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
         lastTelemetry = JSON.stringify({
           results: [
             {
-              model: "qwen-27b.gguf",
+              model: "sample-27b.gguf",
               profile: "HTP0 (100% NPU)",
               test: "tg128",
               offload: {
@@ -826,7 +826,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
         lastTelemetry = JSON.stringify({
           results: [
             {
-              model: "qwen-27b.gguf",
+              model: "sample-27b.gguf",
               profile: dev === "GPUOpenCL" ? "GPUOpenCL (100% GPU)" : "HTP0/GPUOpenCL (50/50)",
               test: "tg128",
               offload: {
@@ -910,9 +910,9 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
   });
 
   it("seleziona GPUOpenCL su HTP0 quando HTP0 riporta cpuFallback=true da spill CPU con HTP0-HOST (propaga cpuSpillMiB)", async () => {
-    const qwen36Meta: GgufMetadata = {
+    const moe35Meta: GgufMetadata = {
       architecture: "qwen3moe",
-      model_name: "Qwen3.6 35B A3B",
+      model_name: "Sample MoE 35B",
       context_length: 65536,
       embedding_length: 4096,
       block_count: 42,
@@ -927,23 +927,23 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       quant_name: "Q4_0",
       is_moe: true,
     };
-    const qwen36Model: DiscoveredModel = {
-      id: "Qwen_Qwen3.6-35B-A3B-Q4_0",
-      fileName: "Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
-      filePath: "/virtual/models/Qwen_Qwen3.6-35B-A3B-Q4_0.gguf",
+    const moe35Model: DiscoveredModel = {
+      id: "Model-MoE-35B-Q4_0",
+      fileName: "Model-MoE-35B-Q4_0.gguf",
+      filePath: "/virtual/models/Model-MoE-35B-Q4_0.gguf",
       sizeGb: 19.4,
       status: "untested",
       device: "GPUOpenCL",
       contextWindow: 65536,
       strategy: "MoE GPUOpenCL",
-      metadata: qwen36Meta,
+      metadata: moe35Meta,
     };
 
     let lastReport = "";
     const exec = vi.fn(async (_cmd: string, args: string[]) => {
       const dev = args[args.indexOf("-Device") + 1] ?? "";
       if (dev === "GPUOpenCL") {
-        lastReport = buildReportForCandidate("GPUOpenCL", undefined, 526.57, 32.07, qwen36Model.fileName);
+        lastReport = buildReportForCandidate("GPUOpenCL", undefined, 526.57, 32.07, moe35Model.fileName);
         return {
           code: 0,
           stdout: "",
@@ -958,7 +958,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
         };
       }
       // Anche se HTP0 simulasse un throughput piu' alto, lo spill CPU 41.25 MiB con HTP0-HOST deve penalizzarlo
-      lastReport = buildReportForCandidate("HTP0", undefined, 900.0, 45.0, qwen36Model.fileName);
+      lastReport = buildReportForCandidate("HTP0", undefined, 900.0, 45.0, moe35Model.fileName);
       return {
         code: 0,
         stdout: "",
@@ -973,7 +973,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     });
 
     const res = await qualifyModel({
-      model: qwen36Model,
+      model: moe35Model,
       workspaceDir: "/virtual/ws",
       exec,
       readFile: async (p) => (p.endsWith(".md") ? lastReport : "{}"),
@@ -1058,7 +1058,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
   it("qualifyModel autoTune propaga -OverrideKv e -Poll per modelli qwen4exp (Q3_K_S / Q4_0)", async () => {
     const qwen4Meta: GgufMetadata = {
       architecture: "qwen4exp",
-      model_name: "Qwen4 35B A3B",
+      model_name: "Sample MoE 35B",
       context_length: 1_048_576,
       embedding_length: 2048,
       block_count: 41,
@@ -1075,9 +1075,9 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       tokenizer_pre: "qwen4",
     };
     const qwen4Model: DiscoveredModel = {
-      id: "Qwen4-35B-A3B-Q3_K_S",
-      fileName: "Qwen4-35B-A3B-Q3_K_S.gguf",
-      filePath: "/virtual/models/bartowski/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q3_K_S.gguf",
+      id: "Model-MoE-35B-Q3_K_S",
+      fileName: "Model-MoE-35B-Q3_K_S.gguf",
+      filePath: "/virtual/models/vendor/Model-MoE-35B-GGUF/Model-MoE-35B-Q3_K_S.gguf",
       sizeGb: 26.65,
       status: "untested",
       device: "HTP0,GPUOpenCL",
@@ -1108,7 +1108,7 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
         "HTP0": [110.0, 14.6],
       };
       const [pp, tg] = speeds[`${dev}${ts ? `:${ts}` : ""}`] ?? [100, 10];
-      lastReport = buildReportForCandidate(dev, ts, pp, tg, "Qwen4-35B-A3B-Q3_K_S.gguf");
+      lastReport = buildReportForCandidate(dev, ts, pp, tg, "Model-MoE-35B-Q3_K_S.gguf");
       return okExec("");
     });
 

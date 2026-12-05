@@ -302,7 +302,7 @@ describe("GeniexGraftBackend", () => {
     const { fn: fetch } = recordingFetch((call) => {
       if (!serverUp && !spawned) throw new Error("ECONNREFUSED");
       if (call.url.endsWith("/v1/models")) {
-        return fakeResponse(200, { object: "list", data: [{ id: "Ornith-1.5-9B-Q4_0" }] });
+        return fakeResponse(200, { object: "list", data: [{ id: "Model-Dense-9B-Q4_0" }] });
       }
       return routerResponse(call.url);
     });
@@ -322,7 +322,7 @@ describe("GeniexGraftBackend", () => {
         fetch,
         spawn,
         exists: async () => true,
-        readFile: async () => "[Ornith-1.5-9B-Q4_0]\nmodel = m.gguf\ndevice = HTP0\n",
+        readFile: async () => "[Model-Dense-9B-Q4_0]\nmodel = m.gguf\ndevice = HTP0\n",
         listDir: async () => ALL_RUNTIME_FILES,
         sleep: async () => {},
         now: () => 0,
@@ -353,7 +353,7 @@ describe("GeniexGraftBackend", () => {
     expect(restarted.restarted).toBe(true);
     expect(restarted.stopped).toBe(true);
     expect(restarted.health.ready).toBe(true);
-    expect(restarted.loadedModels).toEqual(["Ornith-1.5-9B-Q4_0"]);
+    expect(restarted.loadedModels).toEqual(["Model-Dense-9B-Q4_0"]);
 
     // Senza spawn configurato: restart segnala errore esplicito
     const noSpawnBackend = createRuntimeBackend({
@@ -645,7 +645,7 @@ describe("GeniexNativeBackend", () => {
       if (call.url === "http://localhost:19090/v1/models") {
         return fakeResponse(200, {
           object: "list",
-          data: [{ id: "geniex-qwen3-8b" }, { id: "geniex-mini-2b" }],
+          data: [{ id: "geniex-model-8b" }, { id: "geniex-mini-2b" }],
         });
       }
       if (call.url === "http://localhost:19090/health") {
@@ -682,7 +682,7 @@ describe("GeniexNativeBackend", () => {
     expect(chk.geniexHash).toBe("19cce6919");
     expect(chk.endpointIdentified).toBe(true);
     expect(chk.endpointReady).toBe(true);
-    expect(chk.exposedModels).toEqual(["geniex-qwen3-8b", "geniex-mini-2b"]);
+    expect(chk.exposedModels).toEqual(["geniex-model-8b", "geniex-mini-2b"]);
     expect(chk.needsSync).toBe(false);
     expect(chk.scriptError).toBeUndefined();
 
@@ -700,7 +700,7 @@ describe("GeniexNativeBackend", () => {
     expect(restartRes.stopped).toBe(false);
     expect(restartRes.started).toBe(false);
     expect(restartRes.health.ready).toBe(true);
-    expect(restartRes.loadedModels).toEqual(["geniex-qwen3-8b", "geniex-mini-2b"]);
+    expect(restartRes.loadedModels).toEqual(["geniex-model-8b", "geniex-mini-2b"]);
 
     const details = await backend.inspectRuntime!();
     expect(details.llamaServerInstalled).toBe(false);
@@ -977,7 +977,7 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
       if (call.url === "http://127.0.0.1:19500/v1/models") {
         return fakeResponse(200, {
           object: "list",
-          data: [{ id: "GenieX-Qwen3-8B" }, { id: "GenieX-Mini-2B" }],
+          data: [{ id: "GenieX-Model-8B" }, { id: "GenieX-Mini-2B" }],
         });
       }
       if (call.url === "http://127.0.0.1:19500/health") {
@@ -1019,7 +1019,7 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     expect(cycle.backend).toBe("geniex-native");
     expect(cycle.ini.generated).toBe(false);
     expect(cycle.catalog.iniUpdated).toBe(false);
-    expect(cycle.catalog.addedModels).toEqual(["GenieX-Qwen3-8B", "GenieX-Mini-2B"]);
+    expect(cycle.catalog.addedModels).toEqual(["GenieX-Model-8B", "GenieX-Mini-2B"]);
     expect(cycle.server.started).toBe(false);
     expect(cycle.health?.ready).toBe(true);
     expect(spawnCalls).toHaveLength(0);
@@ -1029,9 +1029,9 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     const parsedKilo = JSON.parse(writtenKilo!);
     expect(parsedKilo.provider.hexagon.options.backend).toBe("geniex-native");
     expect(parsedKilo.provider.hexagon.options.baseURL).toBe("http://127.0.0.1:19500/v1");
-    expect(parsedKilo.provider.hexagon.models["GenieX-Qwen3-8B"]).toBeDefined();
-    expect(parsedKilo.provider.hexagon.models["Ornith-1.5-9B-Q4_0"]).toBeUndefined();
-    expect(parsedKilo.model).toBe("hexagon/GenieX-Qwen3-8B");
+    expect(parsedKilo.provider.hexagon.models["GenieX-Model-8B"]).toBeDefined();
+    expect(parsedKilo.provider.hexagon.models["Model-Dense-9B-Q4_0"]).toBeUndefined();
+    expect(parsedKilo.model).toBe("hexagon/GenieX-Model-8B");
   });
 
   it("createHexagonTools espone backend in hexagon_status e gestisce sync/restart/bench/qualify/setup", async () => {
@@ -1576,8 +1576,8 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
             models: {},
           },
         },
-        model: "hexagon/Ornith-1.5-9B-Q4_0",
-        small_model: "hexagon/MiniCPM5-2B-Q4_K_M",
+        model: "hexagon/Model-Dense-9B-Q4_0",
+        small_model: "hexagon/Model-Small-2B-Q4_K_M",
       }),
       "/virtual/cfg/kilo.jsonc": JSON.stringify({
         provider: {
@@ -1593,8 +1593,8 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
         },
       }),
       "/virtual/repo/hexagon-models.ini":
-        "[Ornith-1.5-9B-Q4_0]\nmodel = /virtual/models/Ornith-1.5-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
-      "/virtual/models/Ornith-1.5-9B-Q4_0.gguf": "GGUF",
+        "[Model-Dense-9B-Q4_0]\nmodel = /virtual/models/Model-Dense-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
+      "/virtual/models/Model-Dense-9B-Q4_0.gguf": "GGUF",
       "/virtual/models/NewModel-2B.gguf": "GGUF",
     });
 
@@ -1622,7 +1622,7 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
         readFile: files.readFile,
         writeFile: files.writeFile,
         listDir: async (d) =>
-          d.includes("models") ? ["Ornith-1.5-9B-Q4_0.gguf", "NewModel-2B.gguf"] : ALL_RUNTIME_FILES,
+          d.includes("models") ? ["Model-Dense-9B-Q4_0.gguf", "NewModel-2B.gguf"] : ALL_RUNTIME_FILES,
         sleep: async () => {},
         now: () => 0,
       },

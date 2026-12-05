@@ -38,15 +38,15 @@ function validConfigObject() {
           apiKey: "local",
         },
         models: {
-          "Ornith-1.5-9B-Q4_0": {
-            name: "Ornith-1.5-9B-Q4_0 (HTP0)",
+          "Model-Dense-9B-Q4_0": {
+            name: "Model-Dense-9B-Q4_0 (HTP0)",
             limit: { context: 65536, output: 16384 },
           },
         },
       },
     },
-    model: "hexagon/Ornith-1.5-9B-Q4_0",
-    small_model: "hexagon/MiniCPM5-2B-Q4_K_M",
+    model: "hexagon/Model-Dense-9B-Q4_0",
+    small_model: "hexagon/Model-Small-2B-Q4_K_M",
     permission: {
       read: { "*": "allow" },
       edit: { "*": "ask" },
@@ -94,7 +94,7 @@ describe("validateAgentConfig e parseAgentFrontmatter", () => {
       'name: "code"',
       "description: 'Agent: coding'",
       "mode: primary # inline comment",
-      "model: hexagon/Ornith-1.5-9B-Q4_0",
+      "model: hexagon/Model-Dense-9B-Q4_0",
       "steps: 10",
       "tools:",
       "  hexagon_status: true",
@@ -205,7 +205,7 @@ describe("validateKiloConfig e validateKiloAgents", () => {
     };
     (bad.provider.hexagon as Record<string, unknown>).npm = "@ai-sdk/openai";
     (bad.provider.hexagon.options as Record<string, unknown>).baseURL = "https://api.openai.com/v1";
-    (bad.provider.hexagon.models["Ornith-1.5-9B-Q4_0"].limit as Record<string, unknown>).context = -1;
+    (bad.provider.hexagon.models["Model-Dense-9B-Q4_0"].limit as Record<string, unknown>).context = -1;
     writeFileSync(cfgPath, JSON.stringify(bad), "utf-8");
 
     const res = await validateKiloConfig(cfgPath);

@@ -50,7 +50,7 @@ function chatIO(providerID: string, overrides?: { agent?: string; modelID?: stri
     model: {
       providerID,
       ...(overrides?.id ? { id: overrides.id } : {}),
-      modelID: overrides?.modelID ?? "Ornith-1.5-9B-Q4_0",
+      modelID: overrides?.modelID ?? "Model-Dense-9B-Q4_0",
     },
     provider: { source: "config", info: {}, options: {} },
     message: {},
@@ -144,7 +144,7 @@ describe("hook chat.params", () => {
       reasoningEffort: {
         default: "none",
         agents: { plan: "high", debug: "low" },
-        models: { "Qwen3.8-27B-Q4_0": "medium" },
+        models: { "Model-Dense-27B-Q4_0": "medium" },
       },
     });
 
@@ -156,11 +156,11 @@ describe("hook chat.params", () => {
     await hooksPolicy["chat.params"]!(debugIo.input, debugIo.output);
     expect(debugIo.output.options.reasoning_effort).toBe("low");
 
-    const modelIo = chatIO("hexagon", { agent: "code", id: "Qwen3.8-27B-Q4_0" });
+    const modelIo = chatIO("hexagon", { agent: "code", id: "Model-Dense-27B-Q4_0" });
     await hooksPolicy["chat.params"]!(modelIo.input, modelIo.output);
     expect(modelIo.output.options.reasoning_effort).toBe("medium");
 
-    const defaultIo = chatIO("hexagon", { agent: "code", modelID: "Ornith-1.5-9B-Q4_0" });
+    const defaultIo = chatIO("hexagon", { agent: "code", modelID: "Model-Dense-9B-Q4_0" });
     await hooksPolicy["chat.params"]!(defaultIo.input, defaultIo.output);
     expect(defaultIo.output.options.reasoning_effort).toBe("none");
   });
@@ -177,12 +177,12 @@ describe("hook chat.params", () => {
       expect(io.output.options.reasoning_effort).toBe("low");
 
       process.env.HEXAGON_REASONING_EFFORT = '{"default":"none","agents":{"plan":"medium"}}';
-      process.env.HEXAGON_REASONING_EFFORT_MODELS = "Qwen3.8-27B-Q4_0=high";
+      process.env.HEXAGON_REASONING_EFFORT_MODELS = "Model-Dense-27B-Q4_0=high";
       const ioPlan = chatIO("hexagon", { agent: "plan" });
       await hooks["chat.params"]!(ioPlan.input, ioPlan.output);
       expect(ioPlan.output.options.reasoning_effort).toBe("medium");
 
-      const ioModel = chatIO("hexagon", { agent: "code", id: "Qwen3.8-27B-Q4_0" });
+      const ioModel = chatIO("hexagon", { agent: "code", id: "Model-Dense-27B-Q4_0" });
       await hooks["chat.params"]!(ioModel.input, ioModel.output);
       expect(ioModel.output.options.reasoning_effort).toBe("high");
     } finally {
@@ -205,7 +205,7 @@ describe("hook chat.params", () => {
       resolveReasoningEffort({
         env: {
           HEXAGON_REASONING_EFFORT_AGENTS: "plan=medium;debug=low",
-          HEXAGON_REASONING_EFFORT_MODELS: '{"Ornith":"none"}',
+          HEXAGON_REASONING_EFFORT_MODELS: '{"ModelDense":"none"}',
         },
         agent: "debug",
       }),
@@ -227,8 +227,8 @@ describe("hook chat.params", () => {
     ).toThrow(/atteso oggetto/);
     expect(
       resolveReasoningEffort({
-        policy: { models: { "Ornith-1.5-9B-Q4_0": "medium" } },
-        modelId: "hexagon/Ornith-1.5-9B-Q4_0",
+        policy: { models: { "Model-Dense-9B-Q4_0": "medium" } },
+        modelId: "hexagon/Model-Dense-9B-Q4_0",
       }),
     ).toBe("medium");
     expect(
@@ -248,7 +248,7 @@ describe("hook chat.params", () => {
     process.env.HEXAGON_ENABLE_AUTO_BENCHMARK = "1";
     process.env.HEXAGON_REASONING_EFFORT = "high";
     process.env.HEXAGON_REASONING_EFFORT_AGENTS = "build=high";
-    process.env.HEXAGON_REASONING_EFFORT_MODELS = "Ornith-1.5-9B-Q4_0=high";
+    process.env.HEXAGON_REASONING_EFFORT_MODELS = "Model-Dense-9B-Q4_0=high";
 
     try {
       let capturedOpts: ModelWatcherOptions | undefined;
@@ -823,7 +823,7 @@ describe("bootstrapRuntime", () => {
     const storage = new Map<string, string>([
       [
         iniPath,
-        "[*]\nthreads = 12\n\n[Ornith-1.5-9B-Q4_0]\nmodel = /virtual/models/Ornith-1.5-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
+        "[*]\nthreads = 12\n\n[Model-Dense-9B-Q4_0]\nmodel = /virtual/models/Model-Dense-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
       ],
     ]);
     let synced = false;
@@ -871,8 +871,8 @@ describe("bootstrapRuntime", () => {
       if (call.url.endsWith("/v1/models")) {
         const ini = storage.get(iniPath) ?? "";
         const ids = ini.includes("[nuovo-modello]")
-          ? ["Ornith-1.5-9B-Q4_0", "nuovo-modello"]
-          : ["Ornith-1.5-9B-Q4_0"];
+          ? ["Model-Dense-9B-Q4_0", "nuovo-modello"]
+          : ["Model-Dense-9B-Q4_0"];
         return {
           status: 200,
           ok: true,
@@ -904,7 +904,7 @@ describe("bootstrapRuntime", () => {
         exists: async (p) => !p.endsWith("kilo.json"),
         listDir: async (d) =>
           d.includes("models")
-            ? ["Ornith-1.5-9B-Q4_0.gguf", "nuovo-modello.gguf"]
+            ? ["Model-Dense-9B-Q4_0.gguf", "nuovo-modello.gguf"]
             : ALL_RUNTIME_FILES,
         readFile: async (p) => storage.get(p) ?? "",
         writeFile: async (p, c) => {
@@ -934,7 +934,7 @@ describe("bootstrapRuntime", () => {
     const storage = new Map<string, string>([
       [
         iniPath,
-        "[*]\nthreads = 12\n\n[Ornith-1.5-9B-Q4_0]\nmodel = /virtual/models/Ornith-1.5-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
+        "[*]\nthreads = 12\n\n[Model-Dense-9B-Q4_0]\nmodel = /virtual/models/Model-Dense-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
       ],
     ]);
     const directProc = [
@@ -942,7 +942,7 @@ describe("bootstrapRuntime", () => {
         ProcessId: 9111,
         ParentProcessId: 1,
         ExecutablePath: paths.serverExe,
-        CommandLine: `"${paths.serverExe}" --port 18803 -m /virtual/models/Ornith-1.5-9B-Q4_0.gguf`,
+        CommandLine: `"${paths.serverExe}" --port 18803 -m /virtual/models/Model-Dense-9B-Q4_0.gguf`,
       },
     ];
     const { fn: exec, calls } = recordingExec((call) => {
@@ -950,14 +950,14 @@ describe("bootstrapRuntime", () => {
         return okExec(JSON.stringify(directProc));
       }
       if (call.command === "ps") {
-        return okExec(`9111 1 "${paths.serverExe}" --port 18803 -m /virtual/models/Ornith-1.5-9B-Q4_0.gguf`);
+        return okExec(`9111 1 "${paths.serverExe}" --port 18803 -m /virtual/models/Model-Dense-9B-Q4_0.gguf`);
       }
       if (call.command.endsWith("geniex.exe")) return okExec(GENIEX_VERSION_OUTPUT);
       return okExec(LLAMA_VERSION_OUTPUT);
     });
     const { fn: fetch } = recordingFetch((call) =>
       call.url.endsWith("/v1/models")
-        ? fakeResponse(200, { object: "list", data: [{ id: "Ornith-1.5-9B-Q4_0" }] })
+        ? fakeResponse(200, { object: "list", data: [{ id: "Model-Dense-9B-Q4_0" }] })
         : routerResponse(call.url),
     );
     const { fn: spawn, calls: spawnCalls } = recordingSpawn();
@@ -975,7 +975,7 @@ describe("bootstrapRuntime", () => {
         spawn,
         exists: async (p) => !p.endsWith("kilo.json"),
         listDir: async (d) =>
-          d.includes("models") ? ["Ornith-1.5-9B-Q4_0.gguf", "extra.gguf"] : ALL_RUNTIME_FILES,
+          d.includes("models") ? ["Model-Dense-9B-Q4_0.gguf", "extra.gguf"] : ALL_RUNTIME_FILES,
         readFile: async (p) => storage.get(p) ?? "",
         writeFile: async (p, c) => {
           storage.set(p, c);
@@ -999,7 +999,7 @@ describe("bootstrapRuntime", () => {
     const storage = new Map<string, string>([
       [
         iniPath,
-        "[*]\nthreads = 12\n\n[Ornith-1.5-9B-Q4_0]\nmodel = /virtual/models/Ornith-1.5-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
+        "[*]\nthreads = 12\n\n[Model-Dense-9B-Q4_0]\nmodel = /virtual/models/Model-Dense-9B-Q4_0.gguf\ndevice = HTP0\nctx-size = 65536\n",
       ],
     ]);
     let serverRunning = true;
@@ -1034,8 +1034,8 @@ describe("bootstrapRuntime", () => {
         return fakeResponse(200, {
           object: "list",
           data: reloadedOnce
-            ? [{ id: "Ornith-1.5-9B-Q4_0" }, { id: "extra" }]
-            : [{ id: "Ornith-1.5-9B-Q4_0" }],
+            ? [{ id: "Model-Dense-9B-Q4_0" }, { id: "extra" }]
+            : [{ id: "Model-Dense-9B-Q4_0" }],
         });
       }
       return routerResponse(call.url);
@@ -1060,7 +1060,7 @@ describe("bootstrapRuntime", () => {
         spawn,
         exists: async (p) => !p.endsWith("kilo.json"),
         listDir: async (d) =>
-          d.includes("models") ? ["Ornith-1.5-9B-Q4_0.gguf", "extra.gguf"] : ALL_RUNTIME_FILES,
+          d.includes("models") ? ["Model-Dense-9B-Q4_0.gguf", "extra.gguf"] : ALL_RUNTIME_FILES,
         readFile: async (p) => storage.get(p) ?? "",
         writeFile: async (p, c) => {
           storage.set(p, c);
@@ -1197,7 +1197,7 @@ describe("bootstrapRuntime", () => {
 
 describe("hook config: provider hexagon dinamico", () => {
   const INI_TEXT =
-    "[*]\nthreads = 12\n[Ornith-1.5-9B-Q4_0]\nmodel = /virtual/m/Ornith.gguf\ndevice = HTP0\nctx-size = 4096\n[extra-model]\nmodel = /virtual/m/extra.gguf\ndevice = HTP0,GPUOpenCL\nctx-size = 32768\n";
+    "[*]\nthreads = 12\n[Model-Dense-9B-Q4_0]\nmodel = /virtual/m/Model-Dense.gguf\ndevice = HTP0\nctx-size = 4096\n[extra-model]\nmodel = /virtual/m/extra.gguf\ndevice = HTP0,GPUOpenCL\nctx-size = 32768\n";
 
   function configDeps(iniExists: boolean) {
     return {
@@ -1218,10 +1218,10 @@ describe("hook config: provider hexagon dinamico", () => {
     expect(provider?.npm).toBe("@ai-sdk/openai-compatible");
     expect(provider?.options?.baseURL).toBe("http://127.0.0.1:18803/v1");
     expect(Object.keys(provider?.models ?? {})).toEqual([
-      "Ornith-1.5-9B-Q4_0",
+      "Model-Dense-9B-Q4_0",
       "extra-model",
     ]);
-    expect(provider?.models?.["Ornith-1.5-9B-Q4_0"].limit).toEqual({
+    expect(provider?.models?.["Model-Dense-9B-Q4_0"].limit).toEqual({
       context: 4096,
       output: 2048,
     });
@@ -1233,9 +1233,9 @@ describe("hook config: provider hexagon dinamico", () => {
       "extra-model (HTP0,GPUOpenCL)",
     );
     expect(input.model).toBe("hexagon/extra-model");
-    expect(input.small_model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
-    expect(input.agent?.explore?.model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
-    expect(input.agent?.ask?.model).toBe("hexagon/Ornith-1.5-9B-Q4_0");
+    expect(input.small_model).toBe("hexagon/Model-Dense-9B-Q4_0");
+    expect(input.agent?.explore?.model).toBe("hexagon/Model-Dense-9B-Q4_0");
+    expect(input.agent?.ask?.model).toBe("hexagon/Model-Dense-9B-Q4_0");
   });
 
   it("INI assente: nessun modello phantom iniettato", async () => {
@@ -1256,8 +1256,8 @@ describe("hook config: provider hexagon dinamico", () => {
       deps: configDeps(true),
     });
     const input = {
-      model: "hexagon/flint-UD-Q4_K_XL",
-      small_model: "hexagon/MiniCPM5-2B-Q4_K_M",
+      model: "hexagon/Model-Custom-24B-Q4_K_M",
+      small_model: "hexagon/Model-Small-2B-Q4_K_M",
       provider: {
         hexagon: {
           name: "Mio Hexagon",
@@ -1273,9 +1273,9 @@ describe("hook config: provider hexagon dinamico", () => {
     expect(provider?.options?.baseURL).toBe("http://127.0.0.1:19999/v1");
     expect(provider?.options?.apiKey).toBe("custom");
     expect(provider?.models?.["modello-utente"]).toEqual({ name: "Utente" });
-    expect(provider?.models?.["Ornith-1.5-9B-Q4_0"]).toBeDefined();
+    expect(provider?.models?.["Model-Dense-9B-Q4_0"]).toBeDefined();
     expect(input.provider?.altro).toBeDefined();
-    expect(input.model).toBe("hexagon/flint-UD-Q4_K_XL");
+    expect(input.model).toBe("hexagon/Model-Custom-24B-Q4_K_M");
   });
 
   it("readFile fallito: nessun crash, models vuoto", async () => {
@@ -1305,8 +1305,8 @@ describe("hook config: provider hexagon dinamico", () => {
         readFile: async (p) =>
           p === regPath
             ? JSON.stringify({
-                "Ornith-1.5-9B-Q4_0": {
-                  modelId: "Ornith-1.5-9B-Q4_0",
+                "Model-Dense-9B-Q4_0": {
+                  modelId: "Model-Dense-9B-Q4_0",
                   status: "incompatible",
                   device: "HTP0",
                   contextWindow: 65536,
@@ -1328,14 +1328,14 @@ describe("hook config: provider hexagon dinamico", () => {
       provider: {
         hexagon: {
           models: {
-            "Ornith-1.5-9B-Q4_0": { name: "stale" },
+            "Model-Dense-9B-Q4_0": { name: "stale" },
           },
         },
       },
     } as unknown as ConfigInput;
     await hooks.config!(input);
     const models = input.provider?.hexagon?.models;
-    expect(models?.["Ornith-1.5-9B-Q4_0"]).toBeUndefined();
+    expect(models?.["Model-Dense-9B-Q4_0"]).toBeUndefined();
     expect(models?.["extra-model"]).toEqual({
       name: "extra-model (HTP0,GPUOpenCL)",
       limit: { context: 131_072, output: 16_384 },
@@ -1343,7 +1343,7 @@ describe("hook config: provider hexagon dinamico", () => {
     expect(input.model).toBe("hexagon/extra-model");
   });
 
-  it("auto-discovery da cache differenzia model, small_model e agenti explore/ask quando Ornith è assente", async () => {
+  it("auto-discovery da cache differenzia model, small_model e agenti explore/ask quando il modello configurato è assente", async () => {
     const hooks = createHexagonHooks({
       workspaceDir: "/virtual/repo",
       modelsDir: "/virtual/cache/models",
@@ -1351,27 +1351,27 @@ describe("hook config: provider hexagon dinamico", () => {
       deps: {
         exists: async (p) => p === "/virtual/cache/models",
         listDir: async () => [
-          "Qwen3.8-27B-Q4_0.gguf",
-          "Spark-X2.5-4B-Q4_K_M.gguf",
+          "Model-Dense-27B-Q4_0.gguf",
+          "Model-Lite-4B-Q4_K_M.gguf",
           "custom-ask.gguf",
         ],
         readFile: async () => "",
       },
     });
     const input = {
-      model: "hexagon/Ornith-1.5-9B-Q4_0",
-      small_model: "hexagon/MiniCPM5-2B-Q4_K_M",
+      model: "hexagon/Model-Dense-9B-Q4_0",
+      small_model: "hexagon/Model-Small-2B-Q4_K_M",
       agent: {
-        explore: { model: "hexagon/MiniCPM5-2B-Q4_K_M" },
+        explore: { model: "hexagon/Model-Small-2B-Q4_K_M" },
         ask: { model: "hexagon/custom-ask" },
       },
     } as unknown as ConfigInput;
     await hooks.config!(input);
-    expect(input.model).toBe("hexagon/Qwen3.8-27B-Q4_0");
-    expect(input.small_model).toBe("hexagon/Spark-X2.5-4B-Q4_K_M");
-    expect(input.agent?.explore?.model).toBe("hexagon/Spark-X2.5-4B-Q4_K_M");
+    expect(input.model).toBe("hexagon/Model-Dense-27B-Q4_0");
+    expect(input.small_model).toBe("hexagon/Model-Lite-4B-Q4_K_M");
+    expect(input.agent?.explore?.model).toBe("hexagon/Model-Lite-4B-Q4_K_M");
     expect(input.agent?.ask?.model).toBe("hexagon/custom-ask");
-    expect(input.provider?.hexagon?.models?.["Qwen3.8-27B-Q4_0"]).toBeDefined();
+    expect(input.provider?.hexagon?.models?.["Model-Dense-27B-Q4_0"]).toBeDefined();
   });
 
   it("rimuove modelli eliminati da disco (kilo.jsonc/INI/registry) e aggiorna riferimenti hexagon/* stantii", async () => {
@@ -1386,50 +1386,50 @@ describe("hook config: provider hexagon dinamico", () => {
         exists: async (p) =>
           p === "/virtual/cache/models" || p === iniPath || p === regPath,
         listDir: async () => [
-          "Qwen3.8-27B-Q4_0.gguf",
-          "Spark-X2.5-4B-Q4_K_M.gguf",
+          "Model-Dense-27B-Q4_0.gguf",
+          "Model-Lite-4B-Q4_K_M.gguf",
         ],
         readFile: async (p) =>
           p === regPath
             ? JSON.stringify({
-                "flint-UD-Q4_K_XL": {
-                  modelId: "flint-UD-Q4_K_XL",
+                "Model-Retired-24B-Q4_K_M": {
+                  modelId: "Model-Retired-24B-Q4_K_M",
                   status: "certified",
                   device: "HTP0",
                   contextWindow: 131_072,
                   timestamp: "2026-12-05T00:00:00Z",
                 },
               })
-            : "[flint-UD-Q4_K_XL]\nmodel = flint.gguf\ndevice = HTP0\nctx-size = 131072\n[Qwen3.8-27B-Q4_0]\nmodel = qwen38.gguf\ndevice = HTP0\nctx-size = 65536\n",
+            : "[Model-Retired-24B-Q4_K_M]\nmodel = retired.gguf\ndevice = HTP0\nctx-size = 131072\n[Model-Dense-27B-Q4_0]\nmodel = dense-27b.gguf\ndevice = HTP0\nctx-size = 65536\n",
       },
     });
     const input = {
-      model: "hexagon/flint-UD-Q4_K_XL",
-      small_model: "hexagon/flint-UD-Q4_K_XL",
+      model: "hexagon/Model-Retired-24B-Q4_K_M",
+      small_model: "hexagon/Model-Retired-24B-Q4_K_M",
       provider: {
         hexagon: {
           models: {
-            "flint-UD-Q4_K_XL": {
-              name: "flint-UD-Q4_K_XL (HTP0)",
+            "Model-Retired-24B-Q4_K_M": {
+              name: "Model-Retired-24B-Q4_K_M (HTP0)",
               limit: { context: 131_072, output: 16_384 },
             },
           },
         },
       },
       agent: {
-        explore: { model: "hexagon/flint-UD-Q4_K_XL" },
+        explore: { model: "hexagon/Model-Retired-24B-Q4_K_M" },
         ask: { model: "alibaba/external-keep" },
       },
     } as unknown as ConfigInput;
     await hooks.config!(input);
-    expect(input.provider?.hexagon?.models?.["flint-UD-Q4_K_XL"]).toBeUndefined();
+    expect(input.provider?.hexagon?.models?.["Model-Retired-24B-Q4_K_M"]).toBeUndefined();
     expect(Object.keys(input.provider?.hexagon?.models ?? {})).toEqual([
-      "Qwen3.8-27B-Q4_0",
-      "Spark-X2.5-4B-Q4_K_M",
+      "Model-Dense-27B-Q4_0",
+      "Model-Lite-4B-Q4_K_M",
     ]);
-    expect(input.model).toBe("hexagon/Qwen3.8-27B-Q4_0");
-    expect(input.small_model).toBe("hexagon/Spark-X2.5-4B-Q4_K_M");
-    expect(input.agent?.explore?.model).toBe("hexagon/Spark-X2.5-4B-Q4_K_M");
+    expect(input.model).toBe("hexagon/Model-Dense-27B-Q4_0");
+    expect(input.small_model).toBe("hexagon/Model-Lite-4B-Q4_K_M");
+    expect(input.agent?.explore?.model).toBe("hexagon/Model-Lite-4B-Q4_K_M");
     expect(input.agent?.ask?.model).toBe("alibaba/external-keep");
 
     // Se la cache viene svuotata, elimina anche gli ultimi residui e resetta a hexagon/default
@@ -1444,13 +1444,13 @@ describe("hook config: provider hexagon dinamico", () => {
       },
     });
     const emptyInput = {
-      model: "hexagon/flint-UD-Q4_K_XL",
-      small_model: "hexagon/flint-UD-Q4_K_XL",
+      model: "hexagon/Model-Retired-24B-Q4_K_M",
+      small_model: "hexagon/Model-Retired-24B-Q4_K_M",
       provider: {
         hexagon: {
           models: {
-            "flint-UD-Q4_K_XL": {
-              name: "flint-UD-Q4_K_XL (HTP0)",
+            "Model-Retired-24B-Q4_K_M": {
+              name: "Model-Retired-24B-Q4_K_M (HTP0)",
               limit: { context: 131_072, output: 16_384 },
             },
           },

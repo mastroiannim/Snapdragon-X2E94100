@@ -120,7 +120,7 @@ public class HexagonCliFixture {
     }
     # Stub solo del check PE 0xAA64 su fixture.exe compilato con csc/Add-Type (identico a entrypoints.ps1; PE ARM64 e' testato in runtime-update.ps1)
     Add-Content -LiteralPath (Join-Path $ws 'plugins\hexagon-runtime\assets\scripts\runtime-update.psm1') -Value "`nfunction Assert-Arm64Executable([string]`$Path) { }`n"
-    [IO.File]::WriteAllText((Join-Path $modelsDir 'Ornith-1.5-9B-Q4_0.gguf'), 'GGUF')
+    [IO.File]::WriteAllText((Join-Path $modelsDir 'Model-Dense-9B-Q4_0.gguf'), 'GGUF')
 
     # 3. Costruisci PATH assolutamente PRIVO di Python
     $cleanPath = (@($binStub, $nodeDir, $psDir, $sysDir) | Select-Object -Unique) -join ';'
@@ -154,7 +154,7 @@ public class HexagonCliFixture {
                 $json = if ($path -eq '/health') {
                     '{"status":"ok"}'
                 } elseif ($path -eq '/v1/models') {
-                    '{"object":"list","data":[{"id":"Ornith-1.5-9B-Q4_0"}]}'
+                    '{"object":"list","data":[{"id":"Model-Dense-9B-Q4_0"}]}'
                 } else {
                     '{}'
                 }
@@ -213,13 +213,13 @@ public class HexagonCliFixture {
     Assert-True ($badChk.Code -eq 1 -and $badChk.Out -match 'loopback') 'launch-kilo.ps1 -CheckOnly non ha bloccato baseURL esterna'
     Write-Host 'PASS cli.js validate blocca configurazioni non loopback'
 
-    # 10. Auto-discovery cache senza Ornith-1.5 e differenziazione explore/ask in cli.js setup
+    # 10. Auto-discovery cache senza default statici e differenziazione explore/ask in cli.js setup
     $altWs = Join-Path $root 'alt-ws'
     $altCache = Join-Path $root 'alt-cache'
     [void][IO.Directory]::CreateDirectory((Join-Path $altWs 'plugins\hexagon-runtime'))
     [void][IO.Directory]::CreateDirectory($altCache)
-    [IO.File]::WriteAllText((Join-Path $altCache 'Qwen3.8-27B-Q4_0.gguf'), 'GGUF')
-    [IO.File]::WriteAllText((Join-Path $altCache 'Spark-X2.5-4B-Q4_K_M.gguf'), 'GGUF')
+    [IO.File]::WriteAllText((Join-Path $altCache 'Model-Dense-27B-Q4_0.gguf'), 'GGUF')
+    [IO.File]::WriteAllText((Join-Path $altCache 'Model-Compact-4B-Q4_K_M.gguf'), 'GGUF')
     $savedEnvPath = $env:PATH
     $savedProf = $env:USERPROFILE
     $savedLad = $env:LOCALAPPDATA
@@ -235,10 +235,10 @@ public class HexagonCliFixture {
         $env:LOCALAPPDATA = $savedLad
     }
     $altCfg = Get-Content -LiteralPath (Join-Path $altWs 'kilo.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    Assert-True ($altCfg.model -eq 'hexagon/Qwen3.8-27B-Q4_0') "Atteso model auto-scoperto Qwen3.8-27B-Q4_0, ottenuto $($altCfg.model)"
-    Assert-True ($altCfg.small_model -eq 'hexagon/Spark-X2.5-4B-Q4_K_M') "Atteso small_model differenziato Spark-X2.5-4B-Q4_K_M, ottenuto $($altCfg.small_model)"
-    Assert-True ($altCfg.agent.explore.model -eq 'hexagon/Spark-X2.5-4B-Q4_K_M') "agent.explore.model non differenziato: $($altCfg.agent.explore.model)"
-    Assert-True ($altCfg.agent.ask.model -eq 'hexagon/Spark-X2.5-4B-Q4_K_M') "agent.ask.model non differenziato: $($altCfg.agent.ask.model)"
+    Assert-True ($altCfg.model -eq 'hexagon/Model-Dense-27B-Q4_0') "Atteso model auto-scoperto Model-Dense-27B-Q4_0, ottenuto $($altCfg.model)"
+    Assert-True ($altCfg.small_model -eq 'hexagon/Model-Compact-4B-Q4_K_M') "Atteso small_model differenziato Model-Compact-4B-Q4_K_M, ottenuto $($altCfg.small_model)"
+    Assert-True ($altCfg.agent.explore.model -eq 'hexagon/Model-Compact-4B-Q4_K_M') "agent.explore.model non differenziato: $($altCfg.agent.explore.model)"
+    Assert-True ($altCfg.agent.ask.model -eq 'hexagon/Model-Compact-4B-Q4_K_M') "agent.ask.model non differenziato: $($altCfg.agent.ask.model)"
     Write-Host 'PASS auto-discovery cache e differenziazione explore/ask'
 
     # 11. launch-kilo.ps1 non sovrascrive agent.<name>.model con -m quando -Model e' omesso

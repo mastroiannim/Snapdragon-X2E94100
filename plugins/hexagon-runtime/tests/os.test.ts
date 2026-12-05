@@ -109,10 +109,10 @@ describe("nodeExec", () => {
       return {} as never;
     });
     const poisoned = [
-      "C:\\Users\\ioxdu\\Documents\\PowerShell\\Modules",
+      "C:\\Users\\user\\Documents\\PowerShell\\Modules",
       "C:\\Program Files\\PowerShell\\7\\Modules",
       "c:\\program files\\windowsapps\\microsoft.powershell_7.7.0.0_arm64__8wekyb3d8bbwe\\Modules",
-      "C:\\Users\\ioxdu\\Documents\\WindowsPowerShell\\Modules",
+      "C:\\Users\\user\\Documents\\WindowsPowerShell\\Modules",
       "C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules",
     ].join(";");
     await nodeExec("powershell", ["-NoProfile"], {
@@ -120,7 +120,7 @@ describe("nodeExec", () => {
     });
     const options = execFileMock.mock.calls[0][2] as { env?: Record<string, string> };
     expect(options.env?.PSModulePath).toBe(
-      "C:\\Users\\ioxdu\\Documents\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules",
+      "C:\\Users\\user\\Documents\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules",
     );
     expect(options.env?.PATH).toBe("C:\\Windows\\System32");
   });

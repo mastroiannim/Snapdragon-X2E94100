@@ -19,11 +19,11 @@ import { okExec, recordingExec, recordingWriteFile } from "./helpers.js";
 
 describe("discovery.ts — isMmprojFile", () => {
   it("riconosce file di proiezione multimodale", () => {
-    expect(isMmprojFile("mmproj-Ornith-1.5-9B-f16.gguf")).toBe(true);
-    expect(isMmprojFile("gemma-4-E2B-it-mmproj.gguf")).toBe(true);
+    expect(isMmprojFile("mmproj-Model-Dense-9B-f16.gguf")).toBe(true);
+    expect(isMmprojFile("sample-vision-2b-it-mmproj.gguf")).toBe(true);
     expect(isMmprojFile("MMPROJ-F32.gguf")).toBe(true);
-    expect(isMmprojFile("Ornith-1.5-9B-Q4_0.gguf")).toBe(false);
-    expect(isMmprojFile("flint-UD-Q4_K_XL.gguf")).toBe(false);
+    expect(isMmprojFile("Model-Dense-9B-Q4_0.gguf")).toBe(false);
+    expect(isMmprojFile("Model-MoE-24B-Q4_K_M.gguf")).toBe(false);
   });
 });
 
@@ -38,7 +38,7 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
   it("Dense <= 6GB: 100% NPU HTP0", () => {
     const meta: GgufMetadata = {
       architecture: "qwen2",
-      model_name: "Qwen 7B",
+      model_name: "Sample Dense 7B",
       context_length: 32768,
       embedding_length: 4096,
       block_count: 28,
@@ -62,7 +62,7 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
   it("Dense Medio (6-13.5GB): promosso a 100% NPU HTP0", () => {
     const meta: GgufMetadata = {
       architecture: "qwen2",
-      model_name: "Qwen 14B",
+      model_name: "Sample Dense 14B",
       context_length: 131072,
       embedding_length: 5120,
       block_count: 48,
@@ -86,7 +86,7 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
   it("Dense Enorme non-KQuant (>13.5GB): 100% NPU HTP0 a d=0 con nota -d 16384 e fallback qualify", () => {
     const meta: GgufMetadata = {
       architecture: "qwen35",
-      model_name: "Qwen 27B",
+      model_name: "Sample Dense 27B",
       context_length: 65536,
       embedding_length: 5120,
       block_count: 64,
@@ -112,7 +112,7 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
   it("Dense Enorme K-Quants (>13.5GB): 100% NPU HTP0 per evitare overflow OpenCL 2GB", () => {
     const meta: GgufMetadata = {
       architecture: "qwen35",
-      model_name: "Qwen 27B K-Quant",
+      model_name: "Sample Dense 27B K-Quant",
       context_length: 65536,
       embedding_length: 5120,
       block_count: 64,
@@ -134,10 +134,10 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfg.strategy).toContain("OpenCL 2GB");
   });
 
-  it("LFM2.5 MoE (lfm2moe): default prestazionale 100% GPUOpenCL e mai ibrido", () => {
+  it("MoE lfm2moe: default prestazionale 100% GPUOpenCL e mai ibrido", () => {
     const meta: GgufMetadata = {
       architecture: "lfm2moe",
-      model_name: "LFM2.5 24B",
+      model_name: "Sample MoE 24B",
       context_length: 65536,
       embedding_length: 2048,
       block_count: 32,
@@ -161,7 +161,7 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
   it("MoE Leggero (<=13.5GB): 100% GPUOpenCL e clamp context_length", () => {
     const meta: GgufMetadata = {
       architecture: "qwen2moe",
-      model_name: "Qwen MoE 14B",
+      model_name: "Sample MoE 14B",
       context_length: 32768,
       embedding_length: 2048,
       block_count: 28,
@@ -182,10 +182,10 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfg.contextSize).toBe(32768);
   });
 
-  it("MoE qwen4exp non-split 22.5-31GB (Q4_0 29.96GB, Q3_K_S 26.65GB): HTP0,GPUOpenCL 95,5 e poll=100; split UD-Q4_K_XL resta HTP0", () => {
+  it("MoE qwen4exp non-split 22.5-31GB (Q4_0 29.96GB, Q3_K_S 26.65GB): HTP0,GPUOpenCL 95,5 e poll=100; split K-Quant resta HTP0", () => {
     const q40Meta: GgufMetadata = {
       architecture: "qwen4exp",
-      model_name: "Qwen4 35B A3B",
+      model_name: "Sample MoE 35B",
       tokenizer_pre: "qwen4",
       context_length: 1048576,
       embedding_length: 2048,
@@ -231,10 +231,10 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfgSplit.poll).toBeUndefined();
   });
 
-  it("MoE Gigante Q4_0 (>13.5GB, es. Qwen3.6-35B-A3B): 100% GPUOpenCL e clamp context_length", () => {
+  it("MoE Gigante Q4_0 (>13.5GB, es. MoE 35B): 100% GPUOpenCL e clamp context_length", () => {
     const meta: GgufMetadata = {
       architecture: "qwen3moe",
-      model_name: "Qwen3.6 35B A3B",
+      model_name: "Sample MoE 35B",
       context_length: 32768,
       embedding_length: 4096,
       block_count: 42,
@@ -255,10 +255,10 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfg.contextSize).toBe(32768);
   });
 
-  it("MoE qwen4exp non-split 22.5-31GB (Q4_0 29.96GB, Q3_K_S 26.65GB): HTP0,GPUOpenCL 95,5 e poll=100; split UD-Q4_K_XL resta HTP0", () => {
+  it("MoE qwen4exp non-split 22.5-31GB (Q4_0 29.96GB, Q3_K_S 26.65GB): HTP0,GPUOpenCL 95,5 e poll=100; split K-Quant resta HTP0", () => {
     const q40Meta: GgufMetadata = {
       architecture: "qwen4exp",
-      model_name: "Qwen4 35B A3B",
+      model_name: "Sample MoE 35B",
       tokenizer_pre: "qwen4",
       context_length: 1048576,
       embedding_length: 2048,
@@ -304,10 +304,10 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfgSplit.poll).toBeUndefined();
   });
 
-  it("MoE K-Quants >13.5GB con Sliding Window (Flint): guardia OpenCL 2GB su HTP0 e contesto 131k", () => {
+  it("MoE K-Quants >13.5GB con Sliding Window: guardia OpenCL 2GB su HTP0 e contesto 131k", () => {
     const meta: GgufMetadata = {
-      architecture: "flint",
-      model_name: "Flint Preview",
+      architecture: "moe-swa",
+      model_name: "Sample MoE SWA",
       context_length: 262144,
       embedding_length: 2048,
       block_count: 49,
@@ -389,13 +389,13 @@ describe("inspectGguf", () => {
   it("usa di default il parser nativo TypeScript senza invocare powershell", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "hexagon-inspect-"));
     try {
-      const ggufPath = join(tempDir, "Ornith.gguf");
-      writeFileSync(ggufPath, buildMinimalGguf("qwen35", "Ornith", 131072, 2));
+      const ggufPath = join(tempDir, "SampleDense.gguf");
+      writeFileSync(ggufPath, buildMinimalGguf("qwen35", "SampleDense", 131072, 2));
       const { fn: exec, calls } = recordingExec(() => okExec(""));
 
       const meta = await inspectGguf(ggufPath, { exec });
       expect(meta.architecture).toBe("qwen35");
-      expect(meta.model_name).toBe("Ornith");
+      expect(meta.model_name).toBe("SampleDense");
       expect(meta.context_length).toBe(131072);
       expect(meta.quant_name).toBe("Q4_0");
       expect(calls).toHaveLength(0);
@@ -433,7 +433,7 @@ describe("inspectGguf", () => {
   it("esegue scriptPath PowerShell solo se esplicitamente richiesto ed estrae i metadati", async () => {
     const payload: GgufMetadata = {
       architecture: "qwen35",
-      model_name: "Ornith",
+      model_name: "SampleDense",
       context_length: 262144,
       embedding_length: 4096,
       block_count: 32,
@@ -450,12 +450,12 @@ describe("inspectGguf", () => {
     };
     const { fn: exec, calls } = recordingExec(() => okExec(JSON.stringify(payload)));
     const scriptPath = "C:/scripts/inspect-gguf.ps1";
-    const meta = await inspectGguf("C:/models/Ornith.gguf", { exec, scriptPath });
+    const meta = await inspectGguf("C:/models/SampleDense.gguf", { exec, scriptPath });
     expect(meta.architecture).toBe("qwen35");
     expect(calls[0].command).toBe("powershell");
     expect(calls[0].args).toContain("-Json");
 
-    await expect(inspectGguf("C:/models/Ornith.gguf", { scriptPath })).rejects.toThrow(
+    await expect(inspectGguf("C:/models/SampleDense.gguf", { scriptPath })).rejects.toThrow(
       /richiede options\.exec/,
     );
   });
@@ -529,8 +529,8 @@ describe("scanModels", () => {
 
   it("separa mmproj, associa al modello madre e classifica certified vs untested", async () => {
     const files = [
-      "Ornith-1.5-9B-Q4_0.gguf",
-      "mmproj-Ornith-1.5-9B-f16.gguf",
+      "Model-Dense-9B-Q4_0.gguf",
+      "mmproj-Model-Dense-9B-f16.gguf",
       "nuovo-modello-Q4_0.gguf",
       "readme.txt",
     ];
@@ -559,14 +559,14 @@ describe("scanModels", () => {
     const models = await scanModels({
       modelsDir: "C:/models",
       deps: { listDir, exists, exec, parseGguf },
-      certifiedIds: new Set(["Ornith-1.5-9B-Q4_0"]),
+      certifiedIds: new Set(["Model-Dense-9B-Q4_0"]),
     });
 
     expect(exec).not.toHaveBeenCalled();
     expect(models).toHaveLength(2); // mmproj e readme esclusi dai modelli
-    const ornith = models.find((m) => m.id === "Ornith-1.5-9B-Q4_0")!;
-    expect(ornith.status).toBe("certified");
-    expect(ornith.mmprojPath).toContain("mmproj-Ornith-1.5-9B-f16.gguf");
+    const dense9b = models.find((m) => m.id === "Model-Dense-9B-Q4_0")!;
+    expect(dense9b.status).toBe("certified");
+    expect(dense9b.mmprojPath).toContain("mmproj-Model-Dense-9B-f16.gguf");
 
     const nuovo = models.find((m) => m.id === "nuovo-modello-Q4_0")!;
     expect(nuovo.status).toBe("untested");
@@ -668,10 +668,10 @@ describe("scanModels", () => {
     expect(models[0].strategy).toContain("Incompatibile");
   });
 
-  it("associa mmproj con quant interno (gemma-4-E2B_q4_0-it) e scansiona sottodirectory con deduplica", async () => {
+  it("associa mmproj con quant interno (sample-vision-2b_q4_0-it) e scansiona sottodirectory con deduplica", async () => {
     const tree: Record<string, string[]> = {
-      "/models": ["gemma-4-E2B_q4_0-it.gguf", "gemma-4-E2B-it-mmproj.gguf", "unsloth", ".cache"],
-      "/models/unsloth": ["Inkling-2-Mini-UD-Q4_K_M.gguf", "mmproj-F16.gguf", "gemma-4-E2B_q4_0-it.gguf"],
+      "/models": ["sample-vision-2b_q4_0-it.gguf", "sample-vision-2b-it-mmproj.gguf", "vendor-sub", ".cache"],
+      "/models/vendor-sub": ["Model-Compact-2B-Mini-Q4_K_M.gguf", "mmproj-F16.gguf", "sample-vision-2b_q4_0-it.gguf"],
     };
     const listDir = vi.fn(async (dir: string) => {
       const key = dir.replace(/\\/g, "/");
@@ -693,26 +693,26 @@ describe("scanModels", () => {
       skipInspection: true,
     });
     expect(models).toHaveLength(2);
-    const gemma = models.find((m) => m.id === "gemma-4-E2B_q4_0-it")!;
-    expect(gemma.filePath.replace(/\\/g, "/")).toBe("/models/gemma-4-E2B_q4_0-it.gguf");
-    expect(gemma.mmprojPath?.replace(/\\/g, "/")).toBe("/models/gemma-4-E2B-it-mmproj.gguf");
-    const inkling = models.find((m) => m.id === "Inkling-2-Mini-UD-Q4_K_M")!;
-    expect(inkling.mmprojPath?.replace(/\\/g, "/")).toBe("/models/unsloth/mmproj-F16.gguf");
+    const vision = models.find((m) => m.id === "sample-vision-2b_q4_0-it")!;
+    expect(vision.filePath.replace(/\\/g, "/")).toBe("/models/sample-vision-2b_q4_0-it.gguf");
+    expect(vision.mmprojPath?.replace(/\\/g, "/")).toBe("/models/sample-vision-2b-it-mmproj.gguf");
+    const compact2b = models.find((m) => m.id === "Model-Compact-2B-Mini-Q4_K_M")!;
+    expect(compact2b.mmprojPath?.replace(/\\/g, "/")).toBe("/models/vendor-sub/mmproj-F16.gguf");
   });
 });
 
 describe("discovery.ts — syncDiscoveredModelsToIni", () => {
   it("scopre nuovi modelli da geniex pull e li aggiunge all'INI senza benchmark", async () => {
     const listDir = vi.fn(async () => [
-      "Ornith-1.5-9B-Q4_0.gguf",
-      "Inkling-2-Mini-UD-Q4_K_M.gguf",
+      "Model-Dense-9B-Q4_0.gguf",
+      "Model-Compact-2B-Mini-Q4_K_M.gguf",
     ]);
     const exists = vi.fn(async (p: string) => !p.endsWith("kilo.json"));
     const existingIni = `[*]
 flash-attn = on
 
-[Ornith-1.5-9B-Q4_0]
-model = /virtual/models/Ornith-1.5-9B-Q4_0.gguf
+[Model-Dense-9B-Q4_0]
+model = /virtual/models/Model-Dense-9B-Q4_0.gguf
 device = HTP0
 ctx-size = 32768
 `;
@@ -738,24 +738,24 @@ ctx-size = 32768
     });
 
     expect(res.iniUpdated).toBe(true);
-    expect(res.addedModels).toEqual(["Inkling-2-Mini-UD-Q4_K_M"]);
+    expect(res.addedModels).toEqual(["Model-Compact-2B-Mini-Q4_K_M"]);
     expect(res.totalModels).toBe(2);
 
     const updatedIni = writeCalls.find((c) => c.path === "/virtual/models/hexagon-models.ini")?.content;
     expect(updatedIni).toBeDefined();
-    expect(updatedIni).toContain("[Inkling-2-Mini-UD-Q4_K_M]");
-    expect(updatedIni).toContain("Inkling-2-Mini-UD-Q4_K_M.gguf");
-    expect(updatedIni).toContain("[Ornith-1.5-9B-Q4_0]");
+    expect(updatedIni).toContain("[Model-Compact-2B-Mini-Q4_K_M]");
+    expect(updatedIni).toContain("Model-Compact-2B-Mini-Q4_K_M.gguf");
+    expect(updatedIni).toContain("[Model-Dense-9B-Q4_0]");
   });
 
   it("se tutti i modelli sono già presenti nell'INI, non scrive nulla", async () => {
-    const listDir = vi.fn(async () => ["Ornith-1.5-9B-Q4_0.gguf"]);
+    const listDir = vi.fn(async () => ["Model-Dense-9B-Q4_0.gguf"]);
     const exists = vi.fn(async () => true);
     const existingIni = `[*]
 flash-attn = on
 
-[Ornith-1.5-9B-Q4_0]
-model = /virtual/models/Ornith-1.5-9B-Q4_0.gguf
+[Model-Dense-9B-Q4_0]
+model = /virtual/models/Model-Dense-9B-Q4_0.gguf
 device = HTP0
 ctx-size = 32768
 `;
@@ -783,14 +783,14 @@ ctx-size = 32768
   });
 
   it("rimuove dall'INI i modelli eliminati da disco", async () => {
-    const listDir = vi.fn(async () => ["Ornith-1.5-9B-Q4_0.gguf"]);
+    const listDir = vi.fn(async () => ["Model-Dense-9B-Q4_0.gguf"]);
     const exists = vi.fn(async (p: string) => !p.includes("Deleted-Model") && !p.endsWith("kilo.json"));
     const existingIni = `[*]
 flash-attn = on
 
-# --- Ornith-1.5-9B-Q4_0 ---
-[Ornith-1.5-9B-Q4_0]
-model = /virtual/models/Ornith-1.5-9B-Q4_0.gguf
+# --- Model-Dense-9B-Q4_0 ---
+[Model-Dense-9B-Q4_0]
+model = /virtual/models/Model-Dense-9B-Q4_0.gguf
 device = HTP0
 ctx-size = 65536
 
@@ -815,7 +815,7 @@ ctx-size = 32768
     expect(res.removedModels).toEqual(["Deleted-Model"]);
     expect(res.totalModels).toBe(1);
     const updatedIni = writeCalls.find((c) => c.path === "/virtual/models/hexagon-models.ini")?.content;
-    expect(updatedIni).toContain("[Ornith-1.5-9B-Q4_0]");
+    expect(updatedIni).toContain("[Model-Dense-9B-Q4_0]");
     expect(updatedIni).not.toContain("[Deleted-Model]");
   });
 
@@ -889,8 +889,8 @@ ctx-size = 32768
 
   it("generateModelsIni: genera INI completo con mmproj, clamp e filtra clip", async () => {
     const listDir = vi.fn(async () => [
-      "Ornith-1.5-9B-Q4_0.gguf",
-      "mmproj-Ornith-1.5-9B-f16.gguf",
+      "Model-Dense-9B-Q4_0.gguf",
+      "mmproj-Model-Dense-9B-f16.gguf",
       "clip-only.gguf",
     ]);
     const exec = vi.fn(async () => okExec(""));
@@ -916,7 +916,7 @@ ctx-size = 32768
       }
       return {
         architecture: "qwen35",
-        model_name: "Ornith 1.5 9B",
+        model_name: "Model Dense 9B",
         context_length: 32768,
         embedding_length: 4096,
         block_count: 32,
@@ -940,10 +940,10 @@ ctx-size = 32768
     expect(exec).not.toHaveBeenCalled();
     expect(res.modelCount).toBe(1);
     expect(res.iniContent).toContain("version = 1");
-    expect(res.iniContent).toContain("[Ornith-1.5-9B-Q4_0]");
+    expect(res.iniContent).toContain("[Model-Dense-9B-Q4_0]");
     expect(res.iniContent).toContain("ctx-size = 32768");
     expect(res.iniContent).toContain("mmproj = ");
-    expect(res.iniContent).toContain("mmproj-Ornith-1.5-9B-f16.gguf");
+    expect(res.iniContent).toContain("mmproj-Model-Dense-9B-f16.gguf");
     expect(res.iniContent).not.toContain("[clip-only]");
 
     await expect(
@@ -1525,8 +1525,8 @@ ctx-size = 32768
 
   it("esclude shard GGUF split secondari (per nome e per split_no > 0) da scanModels e generateModelsIni", async () => {
     const listDir = vi.fn(async () => [
-      "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-      "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+      "Model-MoE-35B-Q4_K_M-00001-of-00002.gguf",
+      "Model-MoE-35B-Q4_K_M-00002-of-00002.gguf",
       "renamed-secondary-shard.gguf",
     ]);
     const parseGguf = vi.fn(async (filePath: string): Promise<GgufMetadata> => {
@@ -1553,7 +1553,7 @@ ctx-size = 32768
       }
       return {
         architecture: "qwen4exp",
-        model_name: "Qwen4-35B-A3B",
+        model_name: "Model-MoE-35B",
         context_length: 131072,
         embedding_length: 4096,
         block_count: 40,
@@ -1578,7 +1578,7 @@ ctx-size = 32768
       deps: { listDir, exists: async () => true, parseGguf },
     });
     expect(scanned.map((m) => m.id)).toEqual([
-      "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002",
+      "Model-MoE-35B-Q4_K_M-00001-of-00002",
       "renamed-secondary-shard",
     ]);
     expect(scanned[0].status).not.toBe("incompatible");
@@ -1591,7 +1591,7 @@ ctx-size = 32768
       timestamp: "2026-12-04T20:28:00Z",
     });
     expect(iniRes.modelCount).toBe(1);
-    expect(iniRes.iniContent).toContain("[Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002]");
+    expect(iniRes.iniContent).toContain("[Model-MoE-35B-Q4_K_M-00001-of-00002]");
     expect(iniRes.iniContent).toContain("device = HTP0");
     expect(iniRes.iniContent).toContain("override-kv = tokenizer.ggml.pre=str:qwen35");
     expect(iniRes.iniContent).not.toContain("tensor-split = 95,5");

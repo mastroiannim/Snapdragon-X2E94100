@@ -100,7 +100,7 @@ try {
         # 18 KV entries totali (inclusi array annidati PRIMA di alcune chiavi critiche)
         Write-GgufHeader $bw 18
         Write-GgufKvString $bw 'general.architecture' 'qwen35'
-        Write-GgufKvString $bw 'general.name' 'Qwen35 Vision Test'
+        Write-GgufKvString $bw 'general.name' 'Sample Vision Test'
         Write-GgufKvInt32 $bw 'general.file_type' 15
 
         # Array annidato vuoto (valType=9, elemType=9, arrLen=0)
@@ -138,7 +138,7 @@ try {
 
     $meta = [GgufModelMeta]::Parse($complexFixture)
     Assert-True ($meta.Architecture -eq 'qwen35') "Architecture mismatch: $($meta.Architecture)"
-    Assert-True ($meta.ModelName -eq 'Qwen35 Vision Test') "ModelName mismatch: $($meta.ModelName)"
+    Assert-True ($meta.ModelName -eq 'Sample Vision Test') "ModelName mismatch: $($meta.ModelName)"
     Assert-True ($meta.FileType -eq 15 -and $meta.QuantName -eq 'K-Quants') "INT32 file_type mismatch: $($meta.QuantName)"
     Assert-True ($meta.ContextLength -eq 131072) "INT32 context_length mismatch: $($meta.ContextLength)"
     Assert-True ($meta.EmbeddingLength -eq 5120) "clip.vision overwrote embedding_length: $($meta.EmbeddingLength)"
@@ -233,7 +233,7 @@ try {
     Copy-Item -LiteralPath $clipFixture -Destination (Join-Path $modelsDir 'clip-only.gguf')
     Copy-Item -LiteralPath $complexFixture -Destination (Join-Path $modelsDir 'split-model-00001-of-00002.gguf')
     Copy-Item -LiteralPath $complexFixture -Destination (Join-Path $modelsDir 'split-model-00002-of-00002.gguf')
-    Copy-Item -LiteralPath $clipFixture -Destination (Join-Path $modelsDir 'gemma-4-it-mmproj.gguf')
+    Copy-Item -LiteralPath $clipFixture -Destination (Join-Path $modelsDir 'sample-vision-it-mmproj.gguf')
 
     $splitShard2 = Join-Path $modelsDir 'renamed-split-part2.gguf'
     $bw = New-Object System.IO.BinaryWriter([System.IO.File]::Create($splitShard2))
@@ -305,7 +305,7 @@ try {
     # 11. Pre-tokenizer qwen4 -> override-kv automatica per llama.cpp ee46715
     $qwen4Dir = Join-Path $tempRoot 'qwen4-models'
     [void][IO.Directory]::CreateDirectory($qwen4Dir)
-    $qwen4Fixture = Join-Path $qwen4Dir 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'
+    $qwen4Fixture = Join-Path $qwen4Dir 'sample-moe-35b-00001-of-00002.gguf'
     $bw = New-Object System.IO.BinaryWriter([System.IO.File]::Create($qwen4Fixture))
     try {
         Write-GgufHeader $bw 4

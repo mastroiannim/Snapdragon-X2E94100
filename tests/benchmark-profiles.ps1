@@ -199,7 +199,6 @@ try {
         Assert-True ($Models.Count -eq 3) "Expected 3 discovered primary GGUFs, got $($Models.Count): $($Models -join ', ')"
         Assert-True ($Models -contains 'alpha-primary.gguf' -and $Models -contains 'split-00001-of-00002.gguf' -and $Models -contains (Join-Path 'nested' 'beta-subdir.gguf')) 'Discovered $Models missing expected primary/split/nested GGUF'
         Assert-True (-not ($Models -contains 'mmproj-vision.gguf') -and -not ($Models -contains 'vision-mmproj.gguf') -and -not ($Models -contains 'split-00002-of-00002.gguf')) 'Discovered $Models should exclude mmproj and secondary split shards'
-        Assert-True (-not ($Models -contains 'Qwen3.5-0.8B-WSP-Q4_0.gguf') -and -not ($Models -contains 'Qwen3.5-0.8B-Q4_0.gguf')) '$Models must not contain hardcoded local model defaults'
         Assert-True ($script:benchCalls.Count -eq 6) "Expected 6 bench calls for 3 discovered models (pp512+tg128 on HTP0), got $($script:benchCalls.Count)"
         Assert-True ($null -eq (Resolve-ModelPath 'mmproj-vision.gguf') -and $null -eq (Resolve-ModelPath 'vision-mmproj.gguf') -and $null -eq (Resolve-ModelPath 'split-00002-of-00002.gguf')) 'Resolve-ModelPath must reject mmproj and secondary split shards'
         Assert-True ($null -ne (Resolve-ModelPath 'split-00001-of-00002.gguf') -and $null -ne (Resolve-ModelPath 'beta-subdir.gguf')) 'Resolve-ModelPath must accept split shard 00001 and nested primary GGUF'
@@ -272,7 +271,7 @@ try {
     Assert-True ($null -eq (Get-FallbackOverrideKvFromStderr 'OOM FastRPC')) 'Unexpected fallback override on non-tokenizer error'
 
     $bbPlan = ConvertTo-BatchedBenchArgList `
-        -FullModelPath 'C:\models\Qwen4-35B-A3B-Q3_K_S.gguf' `
+        -FullModelPath 'C:\models\Model-MoE-35B-Q3_K_S.gguf' `
         -PromptTokens 0 `
         -GenTokens 128 `
         -Depth 16384 `
