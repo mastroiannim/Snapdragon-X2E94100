@@ -1,15 +1,21 @@
 # Get Started: Hexagon Local Runtime & Kilo Plugin
 
-Guida operativa per installare, configurare e usare **modelli GGUF locali e offline** su **Windows 11 ARM64 (Qualcomm Snapdragon X2 Elite)** accelerati su NPU Hexagon (`HTP0`) e GPU Adreno (`GPUOpenCL`): sia come **coding agent** in **Kilo Code** con il plugin [`@hexagon/kilo-plugin`](../plugins/hexagon-runtime/package.json), sia come **server locale OpenAI-compatible standalone** per qualsiasi altro client.
+Guida operativa per installare, configurare e usare **qualsiasi modello GGUF locale e offline** su **Windows 11 ARM64 (Qualcomm Snapdragon)** accelerato su NPU Hexagon (`HTP0`) e GPU Adreno (`GPUOpenCL`): sia come **coding agent** in **Kilo Code** con il plugin [`@hexagon/kilo-plugin`](../plugins/hexagon-runtime/package.json), sia come **server locale OpenAI-compatible standalone** per qualsiasi altro client.
+
+Le scelte di backend, split e contesto vengono calcolate dinamicamente dai metadati binari dei file `.gguf` presenti sul tuo sistema, senza alcuna dipendenza da una lista fissa di modelli predefiniti.
 
 ---
 
 ## 1. Prerequisiti
 
-1. **Piattaforma:** Windows 11 **ARM64** su Snapdragon supportato, con driver NPU/FastRPC e OpenCL funzionanti.
-2. **Qualcomm GenieX CLI** *(setup standard `geniex-graft`)*: installato in `%LOCALAPPDATA%\GenieX CLI` (o nel `PATH`) con almeno un modello `.gguf` scaricato nella cache `%USERPROFILE%\.cache\geniex\models` (es. tramite `geniex pull`).
-   - Se invece usi già una build ARM64 standalone di `llama.cpp`, puoi passare al backend `llamacpp-native` (vedi [7. Backend runtime supportati](#7-backend-runtime-supportati)) senza dipendere da GenieX.
-3. **Solo per l'uso con Kilo Code:** **Node.js (v20+)** e **Kilo Code CLI** (`@kilocode/cli`, comando `kilo` / `kilo.cmd` disponibile nel `PATH`).
+1. **Piattaforma:** Windows 11 **ARM64** su Qualcomm Snapdragon supportato, con driver NPU (MCDM/FastRPC) e OpenCL funzionanti.
+   - *Nota hardware:* le soglie empiriche e i report di riferimento inclusi nel repository sono stati calibrati su uno **Snapdragon X2E-94-100 (`48 GB` RAM, `HTP v81`)**; su dispositivi con diversa capacità di memoria è possibile regolare `-ModelsMax`, `HEXAGON_LOAD_MODE=mmap` (già default) oppure usare l'orchestratore `llama-swap`.
+2. **Modelli GGUF locali:** almeno un file `.gguf` (singolo o multi-shard `00001-of-...`, con eventuale proiettore multimodale `mmproj*.gguf`) collocato nella cartella predefinita `%USERPROFILE%\.cache\geniex\models` **oppure** in una qualsiasi directory personalizzata passata tramite `--models-dir <percorso>` (CLI) / `-ModelsDir <percorso>` (script PowerShell).
+3. **Runtime di inferenza (a scelta tra 3 backend):**
+   - **`geniex-graft` *(setup standard)*:** **Qualcomm GenieX CLI** installato in `%LOCALAPPDATA%\GenieX CLI` (o nel `PATH`).
+   - **`llamacpp-native`:** qualsiasi build ARM64 standalone di `llama.cpp` (`--bin-path` o `HEXAGON_BIN_PATH`, vedi [7. Backend runtime supportati](#7-backend-runtime-supportati)) senza dipendere da GenieX né da `geniex pull`.
+   - **`geniex-native`:** endpoint OpenAI-compatible già servito direttamente da GenieX su loopback.
+4. **Solo per l'uso con Kilo Code:** **Node.js (v20+)** e **Kilo Code CLI** (`@kilocode/cli`, comando `kilo` / `kilo.cmd` disponibile nel `PATH`).
 
 > [!NOTE]
 > Internet serve solo al primo allineamento (in modalità `geniex-graft`) per scaricare i frontend Windows ARM64 di `llama.cpp` corrispondenti al commit di GenieX (con verifica SHA-256). Dopo la preparazione, il runtime lavora esclusivamente in locale su `http://127.0.0.1:18803/v1`.
@@ -37,26 +43,33 @@ cd ..\..
 .\setup-kilo.ps1 -VerifyOffline
 ```
 
-Verifica piattaforma ARM64, Node.js, Kilo CLI, allineamento tra GenieX e `llama-server.exe`, firma del catalogo `libggml-htp.cat`, presenza dei modelli GGUF, sicurezza loopback di [kilo.json](../kilo.json) e integrità dei ruoli in [.kilo/agents/](../.kilo/agents/code.md).
+Verifica piattaforma ARM64, Node.js, Kilo CLI, allineamento tra GenieX e `llama-server.exe`, firma del catalogo `libggml-htp.cat`, presenza dei modelli GGUF nella cache standard (`%USERPROFILE%\.cache\geniex\models`), sicurezza loopback di [kilo.json](../kilo.json) e integrità dei ruoli in [.kilo/agents/](../.kilo/agents/code.md). Se tieni i `.gguf` in un'altra cartella o usi `llamacpp-native`, puoi comunque configurare e validare direttamente tramite `cli.js setup` e `cli.js validate` al Passo 3.
 
-### Passo 3 — Configura il workspace e avvia Kilo Code
+### Passo 3 — Configura il workspace dai tuoi modelli e avvia Kilo Code
 
 ```powershell
+# Rigenera kilo.json scoprendo dinamicamente i .gguf nella tua cartella modelli
 node .\plugins\hexagon-runtime\dist\cli.js setup --workspace
+# Oppure con cartella modelli personalizzata:
+# node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --models-dir "D:\Modelli\GGUF"
+
 kilo
 ```
 
-In alternativa puoi avviare direttamente con il launcher PowerShell o con doppio clic da Esplora File:
+In alternativa puoi avviare direttamente con il launcher PowerShell (che esegue automaticamente il setup del workspace e l'avvio del router se offline) oppure con doppio clic da Esplora File:
 
 ```powershell
 .\launch-kilo.ps1        # oppure .\launch-kilo.bat
 ```
 
+> [!IMPORTANT]
+> Il file [kilo.json](../kilo.json) presente nel repository è una **configurazione di esempio**. Eseguendo `cli.js setup --workspace` o `.\launch-kilo.ps1`, il provider `hexagon`, `model`, `small_model` e gli agenti `explore`/`ask` vengono aggiornati automaticamente in base ai modelli effettivamente trovati sul tuo PC.
+
 ### Cosa fa automaticamente il plugin all'avvio della sessione
 
-1. **Allineamento runtime (`sync`):** controlla il commit tra `geniex.exe` e `%USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64`; se mancante o disallineato esegue l'aggiornamento atomico con backup e rollback automatico (`sync-geniex.ps1`).
-2. **Catalogo modelli (`hexagon-models.ini`):** scansiona `%USERPROFILE%\.cache\geniex\models` (associando eventuali `mmproj*.gguf` multimodali) e assegna a ciascun modello il backend ottimale (`HTP0` per modelli densi, `GPUOpenCL` per MoE e `IQ-Quants`, o il vincitore empirico registrato da `hexagon_qualify`) e il contesto supportato.
-3. **Avvio router (`127.0.0.1:18803`):** se la porta è libera, avvia `llama-server.exe` con `ADSP_LIBRARY_PATH` impostato sulla directory runtime e attende `/health` (fino a 30 secondi per il warm-up del grafo HTP). Se sulla porta risponde già un altro `llama-server`, lo riusa senza interferire; se risponde un processo estraneo, annulla l'avvio.
+1. **Allineamento runtime (`sync`):** nel backend `geniex-graft`, controlla il commit tra `geniex.exe` e `%USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64`; se mancante o disallineato esegue l'aggiornamento atomico con backup e rollback automatico (`sync-geniex.ps1`).
+2. **Catalogo modelli (`hexagon-models.ini` / `llama-swap.yaml`):** scansiona ricorsivamente la directory GGUF configurata (associando eventuali `mmproj*.gguf` multimodali, selezionando solo il primo shard degli split multi-file `-00001-of-...` ed escludendo modelli marcati `incompatible`) e assegna a ciascun modello il backend ottimale e il contesto sicuro dai metadati binari.
+3. **Avvio router (`127.0.0.1:18803`):** se la porta è libera, avvia `llama-server.exe` (o `llama-swap.exe`) con `ADSP_LIBRARY_PATH` impostato sulla directory runtime e attende `/health` (fino a 30 secondi per il warm-up del grafo HTP). Se sulla porta risponde già un router `llama-server`/`llama-swap` identificato, lo riusa senza interferire; se risponde un processo estraneo, annulla l'avvio.
 4. **Continuità e tool calling:** sui backend con server gestito localmente (`geniex-graft` e `llamacpp-native`), un watchdog controlla `/health` ogni 15 secondi per il recupero automatico (disattivato su `geniex-native`, il cui endpoint è gestito esternamente); inoltre sui modelli locali viene impostato di default `reasoning_effort: "none"` per rendere affidabili le chiamate ai tool.
 
 ---
@@ -67,6 +80,7 @@ Kilo Code legge la configurazione del workspace corrente (`kilo.json`). Per aver
 
 ```powershell
 node .\plugins\hexagon-runtime\dist\cli.js setup --global
+# Opzionale: --models-dir "D:\Modelli\GGUF" --backend llamacpp-native --bin-path "C:\llama-cpp\bin"
 ```
 
 Il comando registra il provider e il percorso locale del plugin in `%USERPROFILE%\.config\kilo\kilo.jsonc` (o `kilo.json` se già presente), creando prima un backup con timestamp e rifiutandosi di sovrascrivere file non validi. Da quel momento puoi aprire qualsiasi cartella ed eseguire direttamente `kilo`.
@@ -75,17 +89,17 @@ Il comando registra il provider e il percorso locale del plugin in `%USERPROFILE
 
 ## 4. Selezione modelli e ruoli agente
 
-### Modelli predefiniti e rilevamento automatico
+### Rilevamento automatico (agnostico rispetto alla libreria locale)
 
-Durante il setup e all'avvio del plugin, i modelli disponibili vengono scoperti dinamicamente nella cache GGUF:
+Durante `cli.js setup` e all'avvio del plugin (`config` hook), i modelli vengono scoperti dinamicamente nella directory GGUF configurata (o su `/v1/models` con `geniex-native`), escludendo eventuali modelli marcati `incompatible` nel registro locale (`%LOCALAPPDATA%\Hexagon\models-registry.json`):
 
-- Se presenti, vengono privilegiati `Ornith-1.5-9B-Q4_0` come modello principale (`model`, contesto `65.536`) e `MiniCPM5-2B-Q4_K_M` come modello rapido (`small_model`, contesto `65.536`) per esplorazione e domande brevi.
-- Se quei due modelli non sono presenti, il plugin sceglie automaticamente la coppia migliore tra i `.gguf` disponibili (escludendo eventuali modelli marcati `incompatible` nel registro locale).
-- Puoi sempre impostare manualmente i modelli preferiti:
+- **Modello principale (`model`):** privilegia automaticamente un modello nella fascia `~4–24 GB` (con preferenza per `4.5–18 GB`), stato `certified` e buon throughput di decode (`genTokPerSec`), evitando che modelli minuscoli (`< 2 GB`) vengano scelti come modello principale quando sono disponibili modelli più capaci.
+- **Modello rapido (`small_model`, usato da `explore` e `ask`):** seleziona automaticamente un modello distinto e compatto (`~1–6 GB`, preferibilmente su `HTP0` e con alta velocità di generazione) per esplorazione del codebase e domande rapide.
+- **Override manuale:** puoi sempre scegliere esplicitamente qualsiasi modello presente sul tuo PC:
   ```powershell
   node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --main-model "<id-modello>" --small-model "<id-small>"
   ```
-  oppure al lancio con `.\launch-kilo.ps1 -Model "hexagon/<id>" -SmallModel "hexagon/<id>"`.
+  oppure al lancio con `.\launch-kilo.ps1 -Model "hexagon/<id-modello>" -SmallModel "hexagon/<id-small>"`.
 
 ### Ruoli disponibili (`.kilo/agents/`)
 
@@ -94,8 +108,8 @@ Durante il setup e all'avvio del plugin, i modelli disponibili vengono scoperti 
 | `code` | `primary` | Sviluppo e modifiche al codice | `edit: ask`, `write: ask`, `bash: ask` |
 | `plan` | `primary` | Progettazione e piani operativi | Scrive solo in `plans/*.md` / `.kilo/plans/*.md`, `bash: deny` |
 | `debug` | `primary` | Diagnosi errori ed esecuzione test | `edit: ask`, `write: ask`, `bash: ask` |
-| `ask` | `primary` | Spiegazioni e ispezione runtime | `edit: deny`, `write: deny`, `bash: ask` (include `hexagon_status` / `hexagon_models`) |
-| `explore` | `subagent` | Ricerca veloce nel repository | Sola lettura (`edit/write/bash/task: deny`) |
+| `ask` | `primary` | Spiegazioni e ispezione runtime | `edit: deny`, `write: deny`, `bash: ask` (include `hexagon_status` / `hexagon_models`, usa `small_model`) |
+| `explore` | `subagent` | Ricerca veloce nel repository | Sola lettura (`edit/write/bash/task: deny`, usa `small_model`) |
 | `reviewer` | `subagent` | Revisione diff e sicurezza | Sola lettura (`edit/write/bash/task: deny`) |
 
 Per avviare direttamente uno specifico ruolo o inviare un singolo prompt non interattivo:
@@ -114,11 +128,11 @@ Durante una sessione, l'agente dispone di 7 tool dedicati per gestire e diagnost
 | Tool | Cosa fa |
 | :--- | :--- |
 | `hexagon_status` | Stato del router (`127.0.0.1:18803`), latenza `/health`, modelli caricati, telemetria offload/warm-up dai log e allineamento binario GenieX. |
-| `hexagon_models` | Elenca tutti i `.gguf` trovati in cache con stato (`certified`, `untested`, `incompatible`), dimensione e profilo hardware calcolato. |
-| `hexagon_qualify` | Esegue il Qualification Gate (`llama-bench`) su un singolo modello per promuoverlo a `certified` o isolarlo come `incompatible` in `%LOCALAPPDATA%\Hexagon\models-registry.json`. Con `autoTune: true` confronta in sequenza i profili candidati sicuri (`[HTP0, GPUOpenCL]` per densi `<= 13.5 GB`, `[HTP0, GPUOpenCL, 50/50]` per densi `> 13.5 GB` non-KQuant, `[GPUOpenCL, HTP0]` per MoE senza split ibridi) secondo `objective` (`balanced`, `decode` o `prefill`), propagando `cpuFallback` / `cpuSpillMiB` e penalizzando automaticamente i profili con spill per-tensore su CPU rispetto a candidati con offload pieno (`cpuFallback: false`). |
+| `hexagon_models` | Elenca tutti i `.gguf` trovati in cache con stato (`certified`, `untested`, `incompatible`), dimensione e profilo hardware calcolato dai metadati. |
+| `hexagon_qualify` | Esegue il Qualification Gate (`llama-bench`) su un singolo modello locale per promuoverlo a `certified` o isolarlo come `incompatible` in `%LOCALAPPDATA%\Hexagon\models-registry.json`. Con `autoTune: true` confronta in sequenza fino a 3 profili candidati sicuri in base ai metadati GGUF (`[GPUOpenCL, HTP0]` per `lfm2moe` e MoE standard, `[GPUOpenCL]` per `IQ-Quants != IQ4_NL`, `[HTP0]` per densi `K-Quants`/`Type_36+ > 13.5 GB`, `[HTP0, GPUOpenCL]` per densi `<= 13.5 GB`, `[HTP0, GPUOpenCL, 50/50]` per densi `> 13.5 GB` non-KQuant) secondo `objective` (`balanced`, `decode` o `prefill`), propagando `cpuFallback` / `cpuSpillMiB` e penalizzando automaticamente i profili con spill per-tensore su CPU rispetto a candidati con offload pieno (`cpuFallback: false`). |
 | `hexagon_bench` | Esegue un benchmark empirico (`model`, `device`, `tensorSplit` opzionali) riportando velocità (`t/s`), offload e consumi PMIC quando disponibili. |
-| `hexagon_sync` | Riallinea manualmente `llama.cpp` ai binari GenieX e aggiorna catalogo INI e router. |
-| `hexagon_restart` | Arresta e riavvia in modo controllato il router `llama-server.exe` ricaricando `hexagon-models.ini`. |
+| `hexagon_sync` | Riallinea manualmente `llama.cpp` ai binari GenieX e aggiorna catalogo INI / `llama-swap.yaml` e router. |
+| `hexagon_restart` | Arresta e riavvia in modo controllato il router `llama-server.exe` (o `llama-swap`) ricaricando la configurazione modelli. |
 | `hexagon_setup` | Allinea il provider `hexagon` in `kilo.json` (`workspace: true`) o nella configurazione globale (`workspace: false`). |
 
 > [!TIP]
@@ -128,23 +142,24 @@ Durante una sessione, l'agente dispone di 7 tool dedicati per gestire e diagnost
 
 ## 6. Uso standalone senza Kilo Code (server OpenAI-compatible & benchmark)
 
-Se non usi Kilo Code e vuoi solo esporre i modelli GGUF locali a qualsiasi client/IDE compatibile OpenAI (puntando a `http://127.0.0.1:18803/v1` con API key qualsiasi, es. `local`), usa gli script PowerShell e `.bat` nella root del repository:
+Se non usi Kilo Code e vuoi solo esporre i tuoi modelli GGUF locali a qualsiasi client/IDE compatibile OpenAI (puntando a `http://127.0.0.1:18803/v1` con API key qualsiasi, es. `local`), usa gli script PowerShell e `.bat` nella root del repository:
 
 ### Avvio del server locale (`launch-hexagon.ps1`)
 
 - **Modalità `Direct` (default — carica un solo modello):**
   ```powershell
   .\launch-hexagon.ps1                                 # oppure doppio clic su llama-server.bat
-  .\launch-hexagon.ps1 -Model "Ornith-1.5-9B-Q4_0.gguf"
+  .\launch-hexagon.ps1 -Model "<nome-modello>.gguf"
+  .\launch-hexagon.ps1 -ModelsDir "D:\Modelli\GGUF" -Model "<nome-modello>.gguf"
   ```
-  Analizza i metadati GGUF (architettura, quantizzazione, layer, MoE, Sliding Window Attention), calcola automaticamente device (`HTP0` per i densi, `GPUOpenCL` per MoE / `IQ-Quants`, con fallback `-ts` da qualificazione se necessario), `ctx-size` e parametri batch, allinea il runtime con `sync-geniex.ps1 -Apply` (se non passi `-CheckRuntime`) e avvia `llama-server.exe`.
+  Analizza i metadati binari GGUF (architettura, quantizzazione/`file_type`, layer, MoE, Sliding Window Attention, split shard, `tokenizer.ggml.pre`), calcola automaticamente device (`HTP0`, `GPUOpenCL` o eventuale `-ts` sicuro), `ctx-size` e parametri batch, allinea il runtime con `sync-geniex.ps1 -Apply` (se non passi `-CheckRuntime` o `-SkipSync`) e avvia `llama-server.exe`. Se `-Model` è omesso, seleziona automaticamente un modello disponibile in `-ModelsDir`.
 
 - **Modalità `Router` (tutti i modelli disponibili on-demand):**
   ```powershell
   .\launch-hexagon.ps1 -Mode Router                    # oppure doppio clic su llama-server-all.bat
-  .\launch-hexagon.ps1 -Mode Router -ModelsMax 2 -Port 18803
+  .\launch-hexagon.ps1 -Mode Router -ModelsDir "D:\Modelli\GGUF" -ModelsMax 2 -Port 18803
   ```
-  Genera [hexagon-models.ini](../hexagon-models.ini) con il profilo ottimale per ciascun `.gguf` (associando eventuali `mmproj*.gguf`) e carica i modelli su richiesta alla prima chiamata API (di default massimo `2` modelli contemporaneamente in RAM).
+  Genera `hexagon-models.ini` con il profilo ottimale per ciascun `.gguf` (associando eventuali `mmproj*.gguf` e caricando gli split dal solo shard primario `00001-of-...`) e carica i modelli su richiesta alla prima chiamata API (di default massimo `2` modelli contemporaneamente in RAM).
 
 - **Ispezione e anteprima senza modifiche su disco né avvio server:**
   ```powershell
@@ -152,6 +167,20 @@ Se non usi Kilo Code e vuoi solo esporre i modelli GGUF locali a qualsiasi clien
   .\launch-hexagon.ps1 -ListOnly -Json                 # inventario in JSON
   .\launch-hexagon.ps1 -Mode Router -DryRun            # comando e INI simulati
   ```
+
+### Regole euristiche per qualsiasi `.gguf` (`launch-hexagon.ps1` / `discovery.ts`)
+
+| Classe GGUF rilevata dai metadati | Device predefinito | Contesto (`ctx-size`) e note operative |
+| :--- | :--- | :--- |
+| **`IQ-Quants` (escluso `IQ4_NL`)** | `GPUOpenCL` | Kernel IQ nativi su GPU Adreno senza fallback CPU su `HTP0`. |
+| **Modelli Densi (`expert_count == 0`)** | `HTP0` | Tutte le fasce di dimensione (`<= 6 GB`, `6–13.5 GB`, `> 13.5 GB`); KV cache nativa `f16`. Per `> 13.5 GB` non-KQuant/`Type_36+`, `hexagon_qualify` conserva `GPUOpenCL` e `50,50` come fallback. `K-Quants`/`Type_36+` (non-`MXFP4`) `> 13.5 GB` restano su `HTP0` (guardia buffer OpenCL 2 GB su `output.weight`). |
+| **MoE `lfm2moe`** | `GPUOpenCL` | Split ibridi `HTP0,GPUOpenCL` vietati per crash `0xC0000005`. |
+| **MoE `qwen4exp` non-split (`22.5–31.0 GB`)** | `HTP0,GPUOpenCL` (`-ts 95,5`, `--poll 100`) | Solo non-IQ (o `IQ4_NL`) con `split.no == 0` e `split.count <= 1`; sposta la coda output su `GPUOpenCL`. |
+| **MoE `K-Quants` / `Type_36+` (non-`MXFP4`) `> 13.5 GB`** | `HTP0` | Guardia conservativa contro il limite buffer OpenCL 2 GB su `output.weight` BF16/FP16. |
+| **Altri MoE `<= 22.5 GB` / `> 22.5 GB`** | `GPUOpenCL` (`<= 22.5 GB`) / `HTP0` (`> 22.5 GB`) | Evita spill CPU su `HTP0` sotto i 22.5 GB ed evita saturazione commit OpenCL oltre 22.5 GB. |
+| **Sliding Window Attention (`sliding_window > 0`)** | Da classe Dense/MoE/Quant | `131.072` token (o `65.536` conservativo per `Type_36+`), sempre limitato a `context_length` del GGUF. |
+| **Contesto senza SWA** | Da classe Dense/MoE/Quant | MoE: `65.536` (`32.768` se `Type_36+ > 13.5 GB`); Dense: `32.768` se sub-byte `> 13.5 GB` o `Type_36+ >= 4.5 GB`, altrimenti `65.536` (sempre <= `context_length` del GGUF). |
+| **`tokenizer.ggml.pre == "qwen4"`** | Da classe Dense/MoE/Quant | Applica automaticamente `--override-kv tokenizer.ggml.pre=str:qwen35`. |
 
 ### Allineamento runtime e benchmark standalone
 
@@ -163,12 +192,14 @@ Se non usi Kilo Code e vuoi solo esporre i modelli GGUF locali a qualsiasi clien
   ```
 - **Benchmark prestazioni e consumi PMIC (`benchmark-hexagon.ps1`):**
   ```powershell
-  .\benchmark-hexagon.ps1
-  .\benchmark-hexagon.ps1 -Models "Qwen3.5-0.8B-WSP-Q4_0.gguf" -Device "HTP0"
-  .\benchmark-hexagon.ps1 -Models "Qwen3.8-27B-Q4_0.gguf" -Depth 16384
-  .\benchmark-hexagon.ps1 -Models "bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q3_K_S.gguf" -Device "HTP0,GPUOpenCL" -TensorSplit "95,5" -OverrideKv "tokenizer.ggml.pre=str:qwen35" -Poll 100
+  .\benchmark-hexagon.ps1 -Models "<modello>.gguf"
+  .\benchmark-hexagon.ps1 -Models "<modello>.gguf" -Device "HTP0"
+  .\benchmark-hexagon.ps1 -Models "<modello-grande>.gguf" -Depth 16384
+  .\benchmark-hexagon.ps1 -ModelsDir "D:\Modelli\GGUF" -Models "<sottocartella\modello>.gguf" -Device "HTP0,GPUOpenCL" -TensorSplit "95,5" -OverrideKv "tokenizer.ggml.pre=str:qwen35" -Poll 100
   ```
-  Esegue prove `pp512` e `tg128` (a profondità `-Depth <N>`, default `0`; es. `-Depth 16384` o `-Depth 32768` per verificare la tenuta KV/FastRPC a contesto lungo sui densi `> 13.5 GB`; `-LoadMode` default da `HEXAGON_LOAD_MODE` o `mmap`) e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json` (includendo `cpuFallback` e `cpuSpillMiB` in caso di spill su CPU con `HTP*-HOST` attivo). Se viene passato `-OverrideKv` (o se `llama-bench.exe` fallisce per `unknown pre-tokenizer type`, come `'qwen4'`), lo script usa automaticamente `llama-batched-bench.exe` con `--override-kv`. La suite predefinita include `Qwen3.5-0.8B-WSP-Q4_0.gguf`, `Spark-X2.5-4B-Q4_K_M.gguf`, `Ornith-1.5-9B-Q4_0.gguf`, `LFM2.5-24B-A2B-QAD-Q4_0.gguf`, `Qwen3.8-27B-Q4_0.gguf` e `Qwen_Qwen3.6-35B-A3B-Q4_0.gguf`.
+  Esegue prove `pp512` e `tg128` (a profondità `-Depth <N>`, default `0`; es. `-Depth 16384` o `-Depth 32768` per verificare la tenuta KV/FastRPC a contesto lungo sui modelli grandi; `-LoadMode` default da `HEXAGON_LOAD_MODE` o `mmap`) e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json` (includendo `cpuFallback` e `cpuSpillMiB` in caso di spill su CPU con `HTP*-HOST` attivo).
+  - Se viene passato `-OverrideKv` o `-UseBatchedBench` (oppure se `llama-bench.exe` fallisce per `unknown pre-tokenizer type`, come `'qwen4'`), lo script usa automaticamente `llama-batched-bench.exe` con `--override-kv`.
+  - Se lanci `.\benchmark-hexagon.ps1` senza `-Models`, lo script usa il proprio elenco predefinito interno saltando automaticamente i file assenti in `-ModelsDir`: per testare i tuoi modelli specifica sempre `-Models` (nome file o percorso relativo dentro `-ModelsDir`). I file [BENCHMARK_AUTO.md](../BENCHMARK_AUTO.md) e [BENCHMARK_D16384.md](../BENCHMARK_D16384.md) inclusi nel repo sono report di esempio generati su una macchina di riferimento.
 
 ---
 
@@ -191,7 +222,7 @@ Il plugin astrae il runtime di inferenza dietro tre backend selezionabili (tutti
 
 ```powershell
 # Esempi di configurazione backend
-node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --backend llamacpp-native --bin-path C:\llama-cpp\bin
+node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --backend llamacpp-native --bin-path C:\llama-cpp\bin --models-dir D:\Modelli\GGUF
 node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --backend geniex-native --host 127.0.0.1 --port 18803
 ```
 
@@ -199,7 +230,7 @@ node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --backend geniex-na
 
 ## 8. Orchestratore multi-modello `llama-swap` (opzionale)
 
-Per scenari multi-modello intensivi in RAM (soprattutto con modelli `> 13.5 GB`), al posto del router integrato `llama-server` puoi usare **`llama-swap`** (`--orchestrator llama-swap` oppure `HEXAGON_ORCHESTRATOR=llama-swap`):
+Per scenari multi-modello intensivi in RAM (soprattutto con modelli `> 13.5 GB` o su sistemi con 16–32 GB di memoria unificata), al posto del router integrato `llama-server` puoi usare **`llama-swap`** (`--orchestrator llama-swap` oppure `HEXAGON_ORCHESTRATOR=llama-swap`):
 
 - **Come funziona:** il plugin genera automaticamente `llama-swap.yaml` (in `<workspace>\llama-swap.yaml` se già presente, altrimenti in `%LOCALAPPDATA%\Hexagon\llama-swap.yaml`) usando le configurazioni hardware ottimali per ciascun modello, mantiene gruppi di esclusione mutua per evitare conflitti di memoria e scarica i modelli inattivi dopo un TTL (default `300` s; `healthCheckTimeout` default `60` s; lo `small_model` resta persistente). Quando `llama-swap.yaml` viene generato in fallback da `hexagon-models.ini` senza scansione GGUF diretta, la classificazione dei modelli nel gruppo esclusivo `heavy` (`> 13.5 GB`) usa la dimensione reale su disco (`stat`) o, se il file non è accessibile, una stima basata sul numero di parametri nel nome del modello.
 - **Requisito binario:** `llama-swap.exe` (o `llama-swap` fuori da Windows) installato manualmente nel `PATH` oppure indicato tramite opzione/CLI `--llama-swap-exe`, variabile d'ambiente `HEXAGON_LLAMA_SWAP_EXE` o `provider.hexagon.options.llamaSwapExe` (nessun download automatico).
@@ -253,7 +284,7 @@ Di default il plugin imposta `reasoning_effort: "none"` sui modelli del provider
   ```powershell
   $env:HEXAGON_REASONING_EFFORT = "none"
   $env:HEXAGON_REASONING_EFFORT_AGENTS = "plan=medium,debug=low"
-  $env:HEXAGON_REASONING_EFFORT_MODELS = "Qwen3.8-27B-Q4_0=medium"
+  $env:HEXAGON_REASONING_EFFORT_MODELS = "<id-modello>=medium"
   ```
 
 ---
@@ -291,11 +322,11 @@ node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable
 
 | Comando | Uso |
 | :--- | :--- |
-| `.\setup-kilo.ps1 [-CheckOnly] [-VerifyOffline]` | Controllo prerequisiti, integrità runtime e conformità offline. |
-| `.\launch-kilo.ps1 [-CheckOnly] [-GenerateConfigOnly] [-NoAutoStart] [-Pure]` | Avvio integrato router + Kilo Code (o sola verifica / rigenerazione `kilo.json`). |
-| `.\launch-hexagon.ps1 [-Mode Direct \| Router] [-ListOnly] [-DryRun] [-CheckRuntime] [-SkipSync] [-Model <file>]` | Avvio diretto o router standalone di `llama-server.exe` senza Kilo (`llama-server.bat` / `llama-server-all.bat`). Con `-SkipSync` usa il binario gia' in `-BinPath` senza allineamento GenieX. |
-| `.\sync-geniex.ps1 [-Apply] [-UpdateGenieX] [-CheckOnly]` | Controllo e riallineamento manuale tra GenieX CLI e `llama.cpp`. |
-| `.\benchmark-hexagon.ps1 [-Models <lista>] [-Device <dev>] [-TensorSplit <pesi>] [-Depth <N>] [-OverrideKv <kv>] [-LoadMode <mode>] [-Poll <0..100>]` | Benchmark `llama-bench.exe` (con fallback automatico su `llama-batched-bench.exe` per `--override-kv`), telemetria offload (`cpuFallback`/`cpuSpillMiB`), `-Depth` e consumi PMIC. |
+| `.\setup-kilo.ps1 [-CheckOnly] [-VerifyOffline] [-Port <N>] [-BindHost <host>]` | Controllo prerequisiti, integrità runtime e conformità offline. |
+| `.\launch-kilo.ps1 [-CheckOnly] [-GenerateConfigOnly] [-NoAutoStart] [-Pure] [-Model <id>] [-SmallModel <id>] [-Agent <ruolo>] [-Message <testo>]` | Avvio integrato router + Kilo Code (o sola verifica / rigenerazione `kilo.json`). |
+| `.\launch-hexagon.ps1 [-Mode Direct \| Router] [-ListOnly] [-DryRun] [-Json] [-CheckRuntime] [-SkipSync] [-Model <file>] [-ModelsDir <dir>] [-BinPath <dir>] [-ModelsMax <N>]` | Avvio diretto o router standalone di `llama-server.exe` senza Kilo (`llama-server.bat` / `llama-server-all.bat`). Con `-SkipSync` usa il binario gia' in `-BinPath` senza allineamento GenieX. |
+| `.\sync-geniex.ps1 [-Apply] [-UpdateGenieX] [-CheckOnly] [-BinPath <dir>] [-GenieXDir <dir>]` | Controllo e riallineamento manuale tra GenieX CLI e `llama.cpp`. |
+| `.\benchmark-hexagon.ps1 [-Models <lista>] [-ModelsDir <dir>] [-BinPath <dir>] [-Device <dev>] [-TensorSplit <pesi>] [-Depth <N>] [-OverrideKv <kv>] [-LoadMode <mode>] [-Poll <0..100>] [-UseBatchedBench] [-Repetitions <N>] [-Threads <N>] [-ReportPath <path>]` | Benchmark `llama-bench.exe` (con fallback automatico su `llama-batched-bench.exe` per `--override-kv`), telemetria offload (`cpuFallback`/`cpuSpillMiB`), `-Depth` e consumi PMIC. |
 
 ---
 
@@ -307,8 +338,8 @@ node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable
 
 Problemi frequenti:
 
-- **`geniex.exe non trovato`:** installa Qualcomm GenieX CLI e assicurati che sia in `%LOCALAPPDATA%\GenieX CLI` o nel `PATH`.
-- **Nessun modello trovato:** scarica almeno un `.gguf` nella cache di GenieX (`%USERPROFILE%\.cache\geniex\models`) oppure specifica `--models-dir <percorso>`.
+- **`geniex.exe non trovato`:** installa Qualcomm GenieX CLI e assicurati che sia in `%LOCALAPPDATA%\GenieX CLI` o nel `PATH`, oppure usa il backend standalone `--backend llamacpp-native --bin-path <percorso>`.
+- **Nessun modello trovato:** copia o scarica almeno un `.gguf` in `%USERPROFILE%\.cache\geniex\models` (es. via `geniex pull` o file GGUF locali) oppure specifica `--models-dir <percorso>` / `-ModelsDir <percorso>`. Per modelli multi-shard, verifica che sia presente anche il primo shard (`...-00001-of-...`).
 - **Porta `18803` occupata da un altro processo:** libera la porta o usa una porta diversa con `--port <N>` / `-Port <N>`.
-- **Errore di caricamento NPU/GPU o timeout `/health`:** verifica `.\launch-kilo.ps1 -CheckOnly`, controlla i log in `%LOCALAPPDATA%\Hexagon\logs\llama-server.log` e consulta la checklist tecnica in [COMPATIBILITA.md](COMPATIBILITA.md).
+- **Errore di caricamento NPU/GPU o timeout `/health`:** verifica `.\launch-kilo.ps1 -CheckOnly`, controlla i log in `%LOCALAPPDATA%\Hexagon\logs\llama-server.log`, esegui `hexagon_qualify` (`autoTune: true`) sul modello interessato e consulta la checklist tecnica in [COMPATIBILITA.md](COMPATIBILITA.md).
 - **Avvertenze:** progetto sperimentale indipendente, non supportato ufficialmente da Qualcomm né da Kilo Code; mantenere il binding su `127.0.0.1` su reti non attendibili.
