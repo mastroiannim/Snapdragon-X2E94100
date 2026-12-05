@@ -166,8 +166,9 @@ Se non usi Kilo Code e vuoi solo esporre i modelli GGUF locali a qualsiasi clien
   .\benchmark-hexagon.ps1
   .\benchmark-hexagon.ps1 -Models "Qwen3.5-0.8B-WSP-Q4_0.gguf" -Device "HTP0"
   .\benchmark-hexagon.ps1 -Models "Qwen3.8-27B-Q4_0.gguf" -Depth 16384
+  .\benchmark-hexagon.ps1 -Models "bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q3_K_S.gguf" -Device "HTP0,GPUOpenCL" -TensorSplit "95,5" -OverrideKv "tokenizer.ggml.pre=str:qwen35" -Poll 100
   ```
-  Esegue prove `pp512` e `tg128` (a profondità `-Depth <N>`, default `0`; es. `-Depth 16384` o `-Depth 32768` per verificare la tenuta KV/FastRPC a contesto lungo sui densi `> 13.5 GB`) e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json` (includendo `cpuFallback` e `cpuSpillMiB` in caso di spill su CPU con `HTP*-HOST` attivo). La suite predefinita include `Qwen3.5-0.8B-WSP-Q4_0.gguf`, `Spark-X2.5-4B-Q4_K_M.gguf`, `Ornith-1.5-9B-Q4_0.gguf`, `LFM2.5-24B-A2B-QAD-Q4_0.gguf`, `Qwen3.8-27B-Q4_0.gguf` e `Qwen_Qwen3.6-35B-A3B-Q4_0.gguf`.
+  Esegue prove `pp512` e `tg128` (a profondità `-Depth <N>`, default `0`; es. `-Depth 16384` o `-Depth 32768` per verificare la tenuta KV/FastRPC a contesto lungo sui densi `> 13.5 GB`; `-LoadMode` default da `HEXAGON_LOAD_MODE` o `mmap`) e salva i risultati in `BENCHMARK_AUTO.md` e `BENCHMARK_AUTO.md.telemetry.json` (includendo `cpuFallback` e `cpuSpillMiB` in caso di spill su CPU con `HTP*-HOST` attivo). Se viene passato `-OverrideKv` (o se `llama-bench.exe` fallisce per `unknown pre-tokenizer type`, come `'qwen4'`), lo script usa automaticamente `llama-batched-bench.exe` con `--override-kv`. La suite predefinita include `Qwen3.5-0.8B-WSP-Q4_0.gguf`, `Spark-X2.5-4B-Q4_K_M.gguf`, `Ornith-1.5-9B-Q4_0.gguf`, `LFM2.5-24B-A2B-QAD-Q4_0.gguf`, `Qwen3.8-27B-Q4_0.gguf` e `Qwen_Qwen3.6-35B-A3B-Q4_0.gguf`.
 
 ---
 
@@ -294,7 +295,7 @@ node .\plugins\hexagon-runtime\dist\cli.js validate --workspace . --portable
 | `.\launch-kilo.ps1 [-CheckOnly] [-GenerateConfigOnly] [-NoAutoStart] [-Pure]` | Avvio integrato router + Kilo Code (o sola verifica / rigenerazione `kilo.json`). |
 | `.\launch-hexagon.ps1 [-Mode Direct \| Router] [-ListOnly] [-DryRun] [-CheckRuntime] [-SkipSync] [-Model <file>]` | Avvio diretto o router standalone di `llama-server.exe` senza Kilo (`llama-server.bat` / `llama-server-all.bat`). Con `-SkipSync` usa il binario gia' in `-BinPath` senza allineamento GenieX. |
 | `.\sync-geniex.ps1 [-Apply] [-UpdateGenieX] [-CheckOnly]` | Controllo e riallineamento manuale tra GenieX CLI e `llama.cpp`. |
-| `.\benchmark-hexagon.ps1 [-Models <lista>] [-Device <dev>] [-TensorSplit <pesi>] [-Depth <N>]` | Benchmark `llama-bench.exe` con telemetria offload (`cpuFallback`/`cpuSpillMiB`), contesto `-Depth` e consumi PMIC. |
+| `.\benchmark-hexagon.ps1 [-Models <lista>] [-Device <dev>] [-TensorSplit <pesi>] [-Depth <N>] [-OverrideKv <kv>] [-LoadMode <mode>] [-Poll <0..100>]` | Benchmark `llama-bench.exe` (con fallback automatico su `llama-batched-bench.exe` per `--override-kv`), telemetria offload (`cpuFallback`/`cpuSpillMiB`), `-Depth` e consumi PMIC. |
 
 ---
 

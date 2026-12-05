@@ -103,6 +103,9 @@ export interface BenchmarkOptions {
   model?: string;
   device?: string;
   tensorSplit?: string;
+  overrideKv?: string;
+  loadMode?: string;
+  poll?: number;
   repetitions?: number;
   reportPath?: string;
   benchScript?: string;
@@ -180,6 +183,15 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
     if (options.tensorSplit) {
       args.push("-TensorSplit", options.tensorSplit);
     }
+    if (options.overrideKv) {
+      args.push("-OverrideKv", options.overrideKv);
+    }
+    if (options.loadMode) {
+      args.push("-LoadMode", options.loadMode);
+    }
+    if (options.poll !== undefined) {
+      args.push("-Poll", String(options.poll));
+    }
     const result = await options.exec("powershell", args, {
       cwd: options.workspaceDir,
       timeoutMs: 1_800_000,
@@ -200,8 +212,9 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
 
     try {
       const sidecarRaw = await options.readFile(telemetryPath);
-      if (sidecarRaw.trim()) {
-        const parsedSidecar = JSON.parse(sidecarRaw) as {
+      const cleanSidecar = sidecarRaw.charCodeAt(0) === 0xfeff ? sidecarRaw.slice(1) : sidecarRaw;
+      if (cleanSidecar.trim()) {
+        const parsedSidecar = JSON.parse(cleanSidecar) as {
           results?: Array<{
             model?: string;
             profile?: string;

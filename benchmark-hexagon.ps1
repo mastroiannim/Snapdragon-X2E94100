@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$BinPath = (Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64"),
     [string]$ModelsDir = (Join-Path $env:USERPROFILE ".cache\geniex\models"),
     [string[]]$Models = @(
@@ -11,6 +11,11 @@ param(
     ),
     [string]$Device = "",
     [string]$TensorSplit = "",
+    [string]$OverrideKv = "",
+    [ValidateSet("", "auto", "none", "mmap", "mlock", "mmap+mlock", "dio")]
+    [string]$LoadMode = "",
+    [int]$Poll = -1,
+    [switch]$UseBatchedBench,
     [int]$Depth = 0,
     [int]$Repetitions = 5,
     [int]$Threads = 12,
@@ -23,18 +28,43 @@ $ErrorActionPreference = "Stop"
 if ($Depth -lt 0) {
     throw "Valore -Depth non valido: '$Depth' (atteso intero >= 0)."
 }
+if ($Poll -lt -1 -or $Poll -gt 100) {
+    throw "Valore -Poll non valido: '$Poll' (atteso -1 oppure 0..100)."
+}
+function Resolve-LoadMode([string]$RequestedLoadMode) {
+    $raw = if (-not [string]::IsNullOrWhiteSpace($RequestedLoadMode)) {
+        $RequestedLoadMode
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_LOAD_MODE)) {
+        $env:HEXAGON_LOAD_MODE
+    } else {
+        "mmap"
+    }
+    $clean = $raw.Trim().ToLowerInvariant()
+    if ($clean -notin @("auto", "none", "mmap", "mlock", "mmap+mlock", "dio")) {
+        throw "Valore -LoadMode non valido: '$raw' (atteso auto|none|mmap|mlock|mmap+mlock|dio)."
+    }
+    return $clean
+}
+$resolvedLoadMode = Resolve-LoadMode $LoadMode
 $env:ADSP_LIBRARY_PATH = $BinPath
+if (-not $env:GGML_HEXAGON_OPBATCH) { $env:GGML_HEXAGON_OPBATCH = "512" }
+if (-not $env:GGML_HEXAGON_VTCM_SIZE) { $env:GGML_HEXAGON_VTCM_SIZE = "8M" }
 $benchExe = Join-Path $BinPath "llama-bench.exe"
+$batchedExe = Join-Path $BinPath "llama-batched-bench.exe"
 
-if (-not (Test-Path $benchExe)) {
+if (-not $OverrideKv -and -not $UseBatchedBench -and -not (Test-Path $benchExe)) {
     throw "Impossibile trovare '$benchExe'. Esegui prima sync-geniex.ps1."
+}
+if (($OverrideKv -or $UseBatchedBench) -and -not (Test-Path $batchedExe)) {
+    throw "Impossibile trovare '$batchedExe'. Esegui prima sync-geniex.ps1."
 }
 
 # Protezione rigorosa contro esecuzioni parallele di benchmark che saturano la memoria di sistema (99% RAM)
-$existingBench = Get-Process -Name "llama-bench" -ErrorAction SilentlyContinue
+$existingBench = Get-Process -Name "llama-bench", "llama-batched-bench" -ErrorAction SilentlyContinue
 if ($existingBench) {
-    throw "Un'altra istanza di llama-bench.exe è già in esecuzione (PID $($existingBench.Id -join ', ')). I benchmark paralleli sono bloccati per prevenire la saturazione della memoria."
+    throw "Un'altra istanza di benchmark (llama-bench/llama-batched-bench) e' gia' in esecuzione (PID $($existingBench.Id -join ', ')). I benchmark paralleli sono bloccati per prevenire la saturazione della memoria."
 }
+$script:ModelOverrideKvCache = @{}
 
 function Get-RailSnapshot {
     $raw = Get-CimInstance Win32_PerfRawData_PowerMeterCounter_EnergyMeter -ErrorAction SilentlyContinue
@@ -112,6 +142,224 @@ function Get-ValidatedBenchResult {
         throw "Throughput o dispersione JSON non validi."
     }
     return $row
+}
+
+function Get-FallbackOverrideKvFromStderr([string]$StderrText) {
+    if ([string]::IsNullOrWhiteSpace($StderrText)) { return $null }
+    $preMatch = [regex]::Match($StderrText, "unknown pre-tokenizer type:\s*'([^']+)'", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $preMatch.Success) { return $null }
+    $unknownPre = $preMatch.Groups[1].Value.Trim().ToLowerInvariant()
+    $knownPreOverrides = @{
+        "qwen4" = "tokenizer.ggml.pre=str:qwen35"
+    }
+    if ($knownPreOverrides.ContainsKey($unknownPre)) {
+        return $knownPreOverrides[$unknownPre]
+    }
+    return $null
+}
+
+function ConvertTo-BatchedBenchArgList {
+    param(
+        [string]$FullModelPath,
+        [int]$PromptTokens,
+        [int]$GenTokens,
+        [int]$Depth = 0,
+        [int]$Repetitions = 1,
+        [string]$DevArgs = "",
+        [string]$LoadModeResolved = "mmap",
+        [int]$PollValue = -1,
+        [int]$ThreadCount = 12,
+        [string]$EffectiveOverrideKv = ""
+    )
+
+    $reps = [Math]::Max(1, $Repetitions)
+    $ctxSize = if ($Depth -gt 0) {
+        [Math]::Max(2048, $Depth + $PromptTokens + $GenTokens + 512)
+    } else {
+        2048
+    }
+
+    if ($PromptTokens -gt 0) {
+        $nppVal = (@(1..$reps | ForEach-Object { [string]$PromptTokens }) -join ',')
+        $ntgVal = if ($GenTokens -gt 0) { (@(1..$reps | ForEach-Object { [string]$GenTokens }) -join ',') } else { "0" }
+        $expectedNpp = $PromptTokens
+        $expectedNtg = $GenTokens
+    } else {
+        $nppVal = [string]$Depth
+        $ntgVal = (@(1..$reps | ForEach-Object { [string]$GenTokens }) -join ',')
+        $expectedNpp = $Depth
+        $expectedNtg = $GenTokens
+    }
+
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    $parts.Add("-m `"$FullModelPath`"")
+    $parts.Add("-ngl 999 -fa on -c $ctxSize -b 4096 -ub 512 -t $ThreadCount")
+    if ($LoadModeResolved) {
+        $parts.Add("-lm $LoadModeResolved")
+    }
+    $devMatch = [regex]::Match($DevArgs, '(?:^|\s)-dev\s+(\S+)')
+    if ($devMatch.Success) {
+        $bbDev = ($devMatch.Groups[1].Value -replace '/', ',')
+        $parts.Add("-dev $bbDev")
+    }
+    $splitMatch = [regex]::Match($DevArgs, '(?:^|\s)-ts\s+(\S+)')
+    if ($splitMatch.Success) {
+        $bbSplit = ($splitMatch.Groups[1].Value -replace '/', ',')
+        $parts.Add("-ts $bbSplit")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($EffectiveOverrideKv)) {
+        $parts.Add("--override-kv `"$EffectiveOverrideKv`"")
+    }
+    if ($PollValue -ge 0) {
+        $parts.Add("--poll $PollValue")
+    }
+    $parts.Add("-npl 1 -npp $nppVal -ntg $ntgVal -v --output-format jsonl")
+
+    return [PSCustomObject]@{
+        ArgString    = ($parts -join ' ')
+        ExpectedNpp  = $expectedNpp
+        ExpectedNtg  = $expectedNtg
+        ExpectedReps = $reps
+    }
+}
+
+function Get-ValidatedBatchedBenchResult {
+    param(
+        [string]$JsonlText,
+        [int]$ExpectedNpp,
+        [int]$ExpectedNtg,
+        [int]$ExpectedReps = 1,
+        [bool]$MeasureGen = $false
+    )
+
+    $rawText = if ($null -eq $JsonlText) { "" } else { $JsonlText }
+    $matching = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($line in ($rawText -split "\r?\n")) {
+        $trimmed = $line.Trim()
+        if (-not ($trimmed.StartsWith("{") -and $trimmed.EndsWith("}"))) { continue }
+        # llama-batched-bench emette "speed_tg": nan quando tg == 0: normalizza in null per ConvertFrom-Json.
+        $sanitized = [regex]::Replace($trimmed, '(:\s*)(?:-?nan|-?inf(?:inity)?)(?=\s*[,}])', '${1}null', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $obj = $sanitized | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $obj.pp -or $null -eq $obj.tg) { continue }
+        if ([int]$obj.pp -eq $ExpectedNpp -and [int]$obj.tg -eq $ExpectedNtg) {
+            $matching.Add($obj)
+        }
+    }
+
+    if ($matching.Count -ne $ExpectedReps) {
+        throw "Attesi $ExpectedReps risultati JSONL (pp=$ExpectedNpp, tg=$ExpectedNtg), ricevuti $($matching.Count)."
+    }
+
+    $speeds = New-Object 'System.Collections.Generic.List[double]'
+    $durationsNs = New-Object 'System.Collections.Generic.List[double]'
+    foreach ($row in $matching) {
+        $speedField = if ($MeasureGen) { 'speed_tg' } else { 'speed_pp' }
+        $timeField = if ($MeasureGen) { 't_tg' } else { 't_pp' }
+        $rawSpeed = $row.$speedField
+        if ($null -eq $rawSpeed) {
+            throw "Campo JSONL mancante o non finito: $speedField."
+        }
+        $sp = [double]$rawSpeed
+        if ($sp -le 0 -or [double]::IsNaN($sp) -or [double]::IsInfinity($sp)) {
+            throw "Throughput JSONL non valido per ${speedField}: $sp."
+        }
+        $speeds.Add($sp)
+        if ($null -ne $row.$timeField) {
+            $tSec = [double]$row.$timeField
+            if ($tSec -gt 0 -and -not [double]::IsNaN($tSec) -and -not [double]::IsInfinity($tSec)) {
+                $durationsNs.Add($tSec * 1e9)
+            }
+        }
+    }
+
+    $sum = 0.0
+    foreach ($s in $speeds) { $sum += $s }
+    $avgTs = $sum / $speeds.Count
+
+    $stddevTs = 0.0
+    if ($speeds.Count -gt 1) {
+        $sqSum = 0.0
+        foreach ($s in $speeds) {
+            $diff = $s - $avgTs
+            $sqSum += ($diff * $diff)
+        }
+        $stddevTs = [math]::Sqrt($sqSum / ($speeds.Count - 1))
+    }
+
+    $avgNs = $null
+    if ($durationsNs.Count -gt 0) {
+        $nsSum = 0.0
+        foreach ($ns in $durationsNs) { $nsSum += $ns }
+        $avgNs = $nsSum / $durationsNs.Count
+    }
+
+    return [PSCustomObject]@{
+        avg_ts     = $avgTs
+        stddev_ts  = $stddevTs
+        avg_ns     = $avgNs
+        samples_ns = @($durationsNs)
+    }
+}
+
+function Invoke-CapturedProcessWithPmic {
+    param(
+        [string]$ExecutablePath,
+        [string]$ArgumentList,
+        [string]$OutFile,
+        [string]$ErrFile
+    )
+
+    $samples = @()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $prevSnap = Get-RailSnapshot
+    $prevTime = $sw.Elapsed.TotalSeconds
+
+    $proc = $null
+    try {
+        $proc = Start-Process -FilePath $ExecutablePath -ArgumentList $ArgumentList -WorkingDirectory $BinPath -NoNewWindow -PassThru -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile
+        # In Windows PowerShell 5.1, Start-Process -PassThru senza -Wait rilascia ExitCode ($null) se .Handle non e' letto prima dell'uscita.
+        if ($proc -and $proc.PSObject.Properties['Handle']) {
+            try { $null = $proc.Handle } catch {}
+        }
+
+        while (-not $proc.HasExited) {
+            Start-Sleep -Milliseconds 300
+            $nowTime = $sw.Elapsed.TotalSeconds
+            $nowSnap = Get-RailSnapshot
+            $dt = $nowTime - $prevTime
+            if ($dt -ge 0.2 -and $nowSnap.Count -gt 0) {
+                $w = Get-RailDeltaWatts $prevSnap $nowSnap $dt
+                $npuG = ($w["NPU"] + $w["GPU"])
+                $cpuW = [math]::Round(($w["CPU_CLUSTER_0"] + $w["CPU_CLUSTER_1"] + $w["CPU_CLUSTER_2"]), 2)
+                $samples += [PSCustomObject]@{
+                    T        = [math]::Round($nowTime, 2)
+                    NPU      = $w["NPU"]
+                    GPU      = $w["GPU"]
+                    CPU      = $cpuW
+                    MEM      = $w["MEMORY"]
+                    INFRA    = $w["INFRA"]
+                    SOC      = $w["SOC"]
+                    SYS      = $w["SYSTEM"]
+                    AccelSum = $npuG
+                }
+                $prevSnap = $nowSnap
+                $prevTime = $nowTime
+            }
+        }
+        $proc.WaitForExit()
+        $wallMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
+    } finally {
+        if ($proc -and -not $proc.HasExited) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 100
+
+    return [PSCustomObject]@{
+        ExitCode = $proc.ExitCode
+        WallMs   = $wallMs
+        Samples  = @($samples)
+    }
 }
 
 function Normalize-BackendLabel([string]$Raw) {
@@ -326,68 +574,95 @@ function Invoke-BenchWithPower {
     $outFile = Join-Path $logDir ($runId + "_stdout.json")
     $errFile = Join-Path $logDir ($runId + "_stderr.txt")
 
-    $argStr = "-m `"$fullModelPath`" -ngl 999 -sm layer -fa on -b 4096 -ub 512 -t $Threads -p $PromptTokens -n $GenTokens -d $Depth -r $Repetitions $DevArgs -v -o json"
+    if (-not $script:ModelOverrideKvCache) { $script:ModelOverrideKvCache = @{} }
+    $effectiveOverrideKv = if (-not [string]::IsNullOrWhiteSpace($OverrideKv)) {
+        $OverrideKv.Trim()
+    } elseif ($script:ModelOverrideKvCache.ContainsKey($fullModelPath)) {
+        $script:ModelOverrideKvCache[$fullModelPath]
+    } else {
+        ""
+    }
+    $useBatchedForRun = $UseBatchedBench -or (-not [string]::IsNullOrWhiteSpace($effectiveOverrideKv))
 
+    $activeErrFile = $errFile
+    $activeOutFile = $outFile
+    $benchWallMs = 0.0
     $samples = @()
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $prevSnap = Get-RailSnapshot
-    $prevTime = $sw.Elapsed.TotalSeconds
+    $result = $null
 
-    $proc = $null
-    try {
-        $proc = Start-Process -FilePath $benchExe -ArgumentList $argStr -WorkingDirectory $BinPath -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-        # In Windows PowerShell 5.1, Start-Process -PassThru senza -Wait rilascia ExitCode ($null) se .Handle non e' letto prima dell'uscita.
-        if ($proc -and $proc.PSObject.Properties['Handle']) {
-            try { $null = $proc.Handle } catch {}
-        }
+    if (-not $useBatchedForRun) {
+        $pollArg = if ($Poll -ge 0) { " --poll $Poll" } else { "" }
+        $loadArg = if ($resolvedLoadMode) { " -lm $resolvedLoadMode" } else { "" }
+        $argStr = "-m `"$fullModelPath`" -ngl 999 -sm layer -fa on -b 4096 -ub 512 -t $Threads$loadArg$pollArg -p $PromptTokens -n $GenTokens -d $Depth -r $Repetitions $DevArgs -v -o json"
 
-        while (-not $proc.HasExited) {
-            Start-Sleep -Milliseconds 300
-            $nowTime = $sw.Elapsed.TotalSeconds
-            $nowSnap = Get-RailSnapshot
-            $dt = $nowTime - $prevTime
-            if ($dt -ge 0.2 -and $nowSnap.Count -gt 0) {
-                $w = Get-RailDeltaWatts $prevSnap $nowSnap $dt
-                $npuG = ($w["NPU"] + $w["GPU"])
-                $cpuW = [math]::Round(($w["CPU_CLUSTER_0"] + $w["CPU_CLUSTER_1"] + $w["CPU_CLUSTER_2"]), 2)
-                $samples += [PSCustomObject]@{
-                    T        = [math]::Round($nowTime, 2)
-                    NPU      = $w["NPU"]
-                    GPU      = $w["GPU"]
-                    CPU      = $cpuW
-                    MEM      = $w["MEMORY"]
-                    INFRA    = $w["INFRA"]
-                    SOC      = $w["SOC"]
-                    SYS      = $w["SYSTEM"]
-                    AccelSum = $npuG
-                }
-                $prevSnap = $nowSnap
-                $prevTime = $nowTime
+        $runRes = Invoke-CapturedProcessWithPmic -ExecutablePath $benchExe -ArgumentList $argStr -OutFile $outFile -ErrFile $errFile
+        $samples = @($runRes.Samples)
+        $benchWallMs = $runRes.WallMs
+
+        if ($runRes.ExitCode -ne 0) {
+            $errText = if (Test-Path -LiteralPath $errFile -PathType Leaf) {
+                Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue
+            } else { "" }
+            $fallbackOverride = Get-FallbackOverrideKvFromStderr $errText
+            if ($fallbackOverride) {
+                Write-Host "  [i] pre-tokenizer incompatibile con llama-bench.exe; fallback automatico su llama-batched-bench.exe (--override-kv $fallbackOverride)..." -ForegroundColor Yellow
+                $effectiveOverrideKv = $fallbackOverride
+                $script:ModelOverrideKvCache[$fullModelPath] = $fallbackOverride
+                $useBatchedForRun = $true
+            } else {
+                Write-Warning "llama-bench exit code $($runRes.ExitCode); stderr: $errFile"
+                return $null
+            }
+        } else {
+            try {
+                $jsonText = Get-Content -LiteralPath $outFile -Raw -ErrorAction Stop
+                $result = Get-ValidatedBenchResult -JsonText $jsonText -DevArgs $DevArgs -PromptTokens $PromptTokens -GenTokens $GenTokens -Depth $Depth
+            } catch {
+                Write-Warning "Risultato rifiutato: $ModelFile | $ProfileName ($testType): $($_.Exception.Message) JSON: $outFile; stderr: $errFile"
+                return $null
             }
         }
-        $proc.WaitForExit()
-        $benchWallMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
-    } finally {
-        if ($proc -and -not $proc.HasExited) {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($useBatchedForRun) {
+        if (-not (Test-Path $batchedExe)) {
+            throw "Impossibile trovare '$batchedExe'. Necessario per --override-kv / llama-batched-bench."
+        }
+        $bbPlan = ConvertTo-BatchedBenchArgList `
+            -FullModelPath $fullModelPath `
+            -PromptTokens $PromptTokens `
+            -GenTokens $GenTokens `
+            -Depth $Depth `
+            -Repetitions $Repetitions `
+            -DevArgs $DevArgs `
+            -LoadModeResolved $resolvedLoadMode `
+            -PollValue $Poll `
+            -ThreadCount $Threads `
+            -EffectiveOverrideKv $effectiveOverrideKv
+
+        $activeOutFile = Join-Path $logDir ($runId + "_batched_stdout.jsonl")
+        $activeErrFile = Join-Path $logDir ($runId + "_batched_stderr.txt")
+        $bbRes = Invoke-CapturedProcessWithPmic -ExecutablePath $batchedExe -ArgumentList $bbPlan.ArgString -OutFile $activeOutFile -ErrFile $activeErrFile
+        $samples = @($bbRes.Samples)
+        $benchWallMs = $bbRes.WallMs
+
+        if ($bbRes.ExitCode -ne 0) {
+            Write-Warning "llama-batched-bench exit code $($bbRes.ExitCode); stderr: $activeErrFile"
+            return $null
+        }
+        try {
+            $jsonlText = Get-Content -LiteralPath $activeOutFile -Raw -ErrorAction Stop
+            $measureGen = ($GenTokens -gt 0 -and $PromptTokens -eq 0)
+            $result = Get-ValidatedBatchedBenchResult -JsonlText $jsonlText -ExpectedNpp $bbPlan.ExpectedNpp -ExpectedNtg $bbPlan.ExpectedNtg -ExpectedReps $bbPlan.ExpectedReps -MeasureGen $measureGen
+        } catch {
+            Write-Warning "Risultato llama-batched-bench rifiutato: $ModelFile | $ProfileName ($testType): $($_.Exception.Message) JSONL: $activeOutFile; stderr: $activeErrFile"
+            return $null
         }
     }
-    Start-Sleep -Milliseconds 100
 
-    if ($proc.ExitCode -ne 0) {
-        Write-Warning "llama-bench exit code $($proc.ExitCode); stderr: $errFile"
-        return $null
-    }
-
-    try {
-        $jsonText = Get-Content -LiteralPath $outFile -Raw -ErrorAction Stop
-        $result = Get-ValidatedBenchResult -JsonText $jsonText -DevArgs $DevArgs -PromptTokens $PromptTokens -GenTokens $GenTokens -Depth $Depth
-        $tokPerSec = [math]::Round([double]$result.avg_ts, 2)
-        $stdDev = [math]::Round([double]$result.stddev_ts, 2)
-    } catch {
-        Write-Warning "Risultato rifiutato: $ModelFile | $ProfileName ($testType): $($_.Exception.Message) JSON: $outFile; stderr: $errFile"
-        return $null
-    }
+    $tokPerSec = [math]::Round([double]$result.avg_ts, 2)
+    $stdDev = [math]::Round([double]$result.stddev_ts, 2)
+    $errFile = $activeErrFile
 
     # La telemetria PMIC puo' essere assente: la misura di throughput resta valida.
     # I campioni coprono caricamento e benchmark: non isolano prefill/decode.
@@ -554,7 +829,8 @@ if (-not $SkipReportWrite -and $allResults.Count -gt 0) {
     foreach ($row in $allResults) {
         [void]$sb.AppendLine("| ``$($row.Model)`` | **$($row.Profile)** | ``$($row.Test)`` | **$($row.TokPerSec)** ± $($row.StdDev) | $(Format-OptionalPower $row.NPU_W) | $(Format-OptionalPower $row.GPU_W) | $(Format-OptionalPower $row.CPU_W) | $(Format-OptionalPower $row.MEM_W) | $(Format-OptionalPower $row.INFRA_W) | **$(Format-OptionalPower $row.SOC_W)** | $(Format-OptionalPower $row.SYS_W) |")
     }
-    [System.IO.File]::WriteAllText($ReportPath, $sb.ToString(), [System.Text.Encoding]::UTF8)
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($ReportPath, $sb.ToString(), $utf8NoBom)
     Write-Host "[OK] Report salvato in: $ReportPath" -ForegroundColor Green
 
     $telemetryRows = @(
@@ -577,7 +853,7 @@ if (-not $SkipReportWrite -and $allResults.Count -gt 0) {
         results     = $telemetryRows
     }
     $telemetryPath = "$ReportPath.telemetry.json"
-    [System.IO.File]::WriteAllText($telemetryPath, ($telemetryPayload | ConvertTo-Json -Depth 8), [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($telemetryPath, ($telemetryPayload | ConvertTo-Json -Depth 8), $utf8NoBom)
     Write-Host "[OK] Telemetria offload/warm-up salvata in: $telemetryPath" -ForegroundColor Green
 } elseif (-not $SkipReportWrite -and $allResults.Count -eq 0) {
     $errMsg = "[ERRORE] Nessun risultato benchmark valido prodotto: verificare modello, profili hardware e output JSON di llama-bench."

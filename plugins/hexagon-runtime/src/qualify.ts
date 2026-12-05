@@ -22,6 +22,7 @@ export type QualifyObjective = "balanced" | "decode" | "prefill";
 export interface CandidateProfile {
   device: string;
   tensorSplit?: string;
+  poll?: number;
   reason: string;
 }
 
@@ -256,6 +257,7 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
     pushUniqueCandidate(candidates, {
       device: heuristic.device,
       ...(heuristic.tensorSplit ? { tensorSplit: heuristic.tensorSplit } : {}),
+      ...(heuristic.poll !== undefined ? { poll: heuristic.poll } : {}),
       reason: `Profilo euristico: ${heuristic.strategy}`,
     });
 
@@ -329,6 +331,7 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
   pushUniqueCandidate(fallbackCandidates, {
     device: model.device || "HTP0",
     ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
+    ...(model.poll !== undefined ? { poll: model.poll } : {}),
     reason: "Profilo euristico iniziale",
   });
   pushUniqueCandidate(fallbackCandidates, {
@@ -429,8 +432,14 @@ async function runCandidateQualification(
   options: QualifyOptions,
   modelArg: string,
   candidate: CandidateProfile,
+  overrideKv?: string,
 ): Promise<BenchmarkMetrics> {
   const { model, workspaceDir, exec, readFile } = options;
+  const poll =
+    candidate.poll ??
+    (candidate.device === model.device && candidate.tensorSplit === model.tensorSplit
+      ? model.poll
+      : undefined);
   const report: BenchReport = await runBenchmark({
     exec,
     readFile,
@@ -439,6 +448,8 @@ async function runCandidateQualification(
     model: modelArg,
     device: candidate.device,
     tensorSplit: candidate.tensorSplit,
+    ...(overrideKv ? { overrideKv } : {}),
+    ...(poll !== undefined ? { poll } : {}),
     benchScript: options.benchScript ?? BUNDLED_BENCH_SCRIPT,
     repetitions: 1,
   });
@@ -532,10 +543,14 @@ export async function qualifyModel(options: QualifyOptions): Promise<Qualificati
   const trials: CandidateTrialResult[] = [];
   const passed: PassedCandidate[] = [];
 
+  const overrideKv =
+    model.overrideKv ??
+    (model.metadata ? calculateOptimalConfig(model.metadata).overrideKv : undefined);
+
   for (let idx = 0; idx < candidates.length; idx++) {
     const candidate = candidates[idx];
     try {
-      const metrics = await runCandidateQualification(options, modelArg, candidate);
+      const metrics = await runCandidateQualification(options, modelArg, candidate, overrideKv);
       trials.push({
         device: candidate.device,
         ...(candidate.tensorSplit ? { tensorSplit: candidate.tensorSplit } : {}),

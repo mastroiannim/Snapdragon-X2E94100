@@ -247,7 +247,89 @@ try {
     Assert-True ($parsedGpu.Offload.cpuFallback -eq $false) 'Pure GPUOpenCL with CPU embedding table (no HTP*-HOST) must NOT flag cpuFallback'
     Assert-True ($null -eq $parsedGpu.Offload.cpuSpillMiB) "Expected cpuSpillMiB = `$null on pure GPUOpenCL, got $($parsedGpu.Offload.cpuSpillMiB)"
 
-    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles, default WSP model, single missing pre-check, Depth 16384, cpuSpillMiB detection, report and rejection path)'
+    # Verifica helper fallback --override-kv e parsing llama-batched-bench JSONL
+    Assert-True ((Get-FallbackOverrideKvFromStderr "llama_model_load: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'") -eq 'tokenizer.ggml.pre=str:qwen35') 'Expected qwen4 pre-tokenizer fallback override'
+    Assert-True ($null -eq (Get-FallbackOverrideKvFromStderr 'OOM FastRPC')) 'Unexpected fallback override on non-tokenizer error'
+
+    $bbPlan = ConvertTo-BatchedBenchArgList `
+        -FullModelPath 'C:\models\Qwen4-35B-A3B-Q3_K_S.gguf' `
+        -PromptTokens 0 `
+        -GenTokens 128 `
+        -Depth 16384 `
+        -Repetitions 2 `
+        -DevArgs '-dev HTP0/GPUOpenCL -ts 95/5' `
+        -LoadModeResolved 'mmap' `
+        -PollValue 100 `
+        -ThreadCount 12 `
+        -EffectiveOverrideKv 'tokenizer.ggml.pre=str:qwen35'
+    Assert-True ($bbPlan.ArgString -match '-dev HTP0,GPUOpenCL\b') 'Expected comma-separated device list for llama-batched-bench'
+    Assert-True ($bbPlan.ArgString -match '-ts 95,5\b') 'Expected comma-separated tensor-split for llama-batched-bench'
+    Assert-True ($bbPlan.ArgString -match '--override-kv "tokenizer\.ggml\.pre=str:qwen35"') 'Expected --override-kv in batched-bench args'
+    Assert-True ($bbPlan.ArgString -match '-lm mmap\b') 'Expected -lm mmap in batched-bench args'
+    Assert-True ($bbPlan.ArgString -match '--poll 100\b') 'Expected --poll 100 in batched-bench args'
+    Assert-True ($bbPlan.ArgString -match '-npp 16384\b' -and $bbPlan.ArgString -match '-ntg 128,128\b') 'Expected depth prefill and repeated ntg in batched-bench args'
+    Assert-True ($bbPlan.ArgString -match '-c 17024\b') 'Expected scaled context -c for depth + gen'
+
+    $jsonlPp = '{"pp": 512, "tg": 0, "t_pp": 2.0, "speed_pp": 256.0, "t_tg": 0.0, "speed_tg": nan}' + "`r`n" +
+               '{"pp": 512, "tg": 0, "t_pp": 1.6, "speed_pp": 320.0, "t_tg": 0.0, "speed_tg": -nan}'
+    $parsedBbPp = Get-ValidatedBatchedBenchResult -JsonlText $jsonlPp -ExpectedNpp 512 -ExpectedNtg 0 -ExpectedReps 2 -MeasureGen $false
+    Assert-True ([math]::Abs($parsedBbPp.avg_ts - 288.0) -lt 1e-6) "Unexpected batched-bench pp mean: $($parsedBbPp.avg_ts)"
+    Assert-True ($parsedBbPp.stddev_ts -gt 45.0) "Unexpected batched-bench pp stddev: $($parsedBbPp.stddev_ts)"
+
+    $jsonlTg = '{"pp": 0, "tg": 128, "t_pp": 0.0001, "speed_pp": 0.0, "t_tg": 6.4, "speed_tg": 20.0}'
+    $parsedBbTg = Get-ValidatedBatchedBenchResult -JsonlText $jsonlTg -ExpectedNpp 0 -ExpectedNtg 128 -ExpectedReps 1 -MeasureGen $true
+    Assert-True ($parsedBbTg.avg_ts -eq 20.0 -and $parsedBbTg.stddev_ts -eq 0.0) 'Unexpected batched-bench tg parsed stats'
+    Assert-Rejected { Get-ValidatedBatchedBenchResult -JsonlText '{"pp": 0, "tg": 128, "speed_tg": nan}' -ExpectedNpp 0 -ExpectedNtg 128 -ExpectedReps 1 -MeasureGen $true } 'NaN batched-bench speed accepted'
+    Assert-Rejected { Get-ValidatedBatchedBenchResult -JsonlText $jsonlTg -ExpectedNpp 512 -ExpectedNtg 128 -ExpectedReps 1 -MeasureGen $true } 'Mismatched pp/tg batched-bench row accepted'
+
+    # Test end-to-end: fallback automatico qwen4 -> llama-batched-bench + explicit -OverrideKv
+    Set-Content -LiteralPath (Join-Path $testRoot 'llama-batched-bench.exe') -Value ''
+    $script:execTrace = @()
+    function Start-Process {
+        param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$NoNewWindow,
+              [switch]$PassThru, $RedirectStandardOutput, $RedirectStandardError)
+        $exeName = [IO.Path]::GetFileName($FilePath)
+        $script:execTrace += "$exeName :: $ArgumentList"
+        if ($exeName -eq 'llama-bench.exe') {
+            Set-Content -LiteralPath $RedirectStandardOutput -Value ''
+            Set-Content -LiteralPath $RedirectStandardError -Value "llama_model_load: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'"
+            $pFail = [pscustomobject]@{ HasExited = $true; ExitCode = 1 }
+            $pFail | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {}
+            return $pFail
+        }
+        $nppVal = [int]([regex]::Match($ArgumentList, '-npp\s+(\d+)').Groups[1].Value)
+        $ntgVal = [int]([regex]::Match($ArgumentList, '-ntg\s+(\d+)').Groups[1].Value)
+        $row = [pscustomobject]@{
+            pp = $nppVal; tg = $ntgVal
+            t_pp = if ($nppVal -gt 0) { 2.0 } else { 0.0001 }
+            speed_pp = if ($nppVal -gt 0) { 256.0 } else { 0.0 }
+            t_tg = if ($ntgVal -gt 0) { 6.4 } else { 0.0 }
+            speed_tg = if ($ntgVal -gt 0) { 20.0 } else { 0.0 }
+        } | ConvertTo-Json -Compress
+        if ($ntgVal -eq 0) { $row = $row -replace '"speed_tg":0(\.0)?', '"speed_tg":nan' }
+        Set-Content -LiteralPath $RedirectStandardOutput -Value $row
+        Set-Content -LiteralPath $RedirectStandardError -Value "load_tensors: HTP0 model buffer size = 20000.00 MiB`r`nllama_perf_context_print: load time = 1500.00 ms"
+        $pOk = [pscustomobject]@{ HasExited = $true; ExitCode = 0 }
+        $pOk | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {}
+        return $pOk
+    }
+
+    $autoFallbackReport = Join-Path $testRoot 'qwen4-auto-fallback.md'
+    . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'fixture.gguf' -Device 'HTP0,GPUOpenCL' -TensorSplit '95,5' -Poll 100 -Repetitions 1 -ReportPath $autoFallbackReport -LogDir $logDir
+    # pp512 chiama llama-bench (fallisce qwen4) + llama-batched-bench; tg128 usa cache override -> solo llama-batched-bench (totale 3 chiamate)
+    Assert-True ($script:execTrace.Count -eq 3) "Expected 3 exec calls (1 fail llama-bench + 2 batched-bench), got $($script:execTrace.Count)"
+    Assert-True ($script:execTrace[0].StartsWith('llama-bench.exe ::')) 'First attempt must probe llama-bench.exe'
+    Assert-True ($script:execTrace[1].StartsWith('llama-batched-bench.exe ::') -and $script:execTrace[2].StartsWith('llama-batched-bench.exe ::')) 'Subsequent calls must route via llama-batched-bench.exe'
+    Assert-True ($script:execTrace[1].Contains('--override-kv "tokenizer.ggml.pre=str:qwen35"') -and $script:execTrace[2].Contains('--poll 100')) 'Fallback args missing --override-kv or --poll 100'
+    $autoText = Get-Content -LiteralPath $autoFallbackReport -Raw
+    Assert-True ($autoText.Contains('**256**') -and $autoText.Contains('**20**')) 'Auto-fallback report missing pp/tg speeds'
+
+    $script:execTrace = @()
+    $explicitOverrideReport = Join-Path $testRoot 'qwen4-explicit-override.md'
+    . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'fixture.gguf' -Device 'HTP0,GPUOpenCL' -TensorSplit '95,5' -OverrideKv 'tokenizer.ggml.pre=str:qwen35' -LoadMode 'mmap' -Poll 100 -Repetitions 1 -ReportPath $explicitOverrideReport -LogDir $logDir
+    Assert-True ($script:execTrace.Count -eq 2 -and ($script:execTrace | Where-Object { $_.StartsWith('llama-bench.exe') }).Count -eq 0) 'Explicit -OverrideKv must bypass llama-bench.exe directly'
+
+    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles, default WSP model, single missing pre-check, Depth 16384, cpuSpillMiB detection, batched-bench override-kv fallback, report and rejection path)'
 } finally {
     $env:ADSP_LIBRARY_PATH = $savedAdsp
     $resolved = [IO.Path]::GetFullPath($testRoot)

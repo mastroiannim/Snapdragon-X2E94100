@@ -382,6 +382,58 @@ describe("runBenchmark", () => {
     await p1;
     expect(isBenchmarkActive()).toBe(false);
   });
+
+  it("propaga OverrideKv, LoadMode e Poll verso benchmark-hexagon.ps1", async () => {
+    const { fn: exec, calls } = recordingExec(() => okExec("=== RISULTATI ==="));
+    const readFile = vi.fn(async () => BENCH_MARKDOWN);
+    await runBenchmark({
+      exec,
+      readFile,
+      workspaceDir: workspace,
+      model: "Qwen4-35B-A3B-Q3_K_S",
+      device: "HTP0,GPUOpenCL",
+      tensorSplit: "95,5",
+      overrideKv: "tokenizer.ggml.pre=str:qwen35",
+      loadMode: "mmap",
+      poll: 100,
+      reportPath: "/virtual/tmp/qwen4.md",
+      exists: () => false,
+    });
+    const args = calls[0].args;
+    expect(args[args.indexOf("-OverrideKv") + 1]).toBe("tokenizer.ggml.pre=str:qwen35");
+    expect(args[args.indexOf("-LoadMode") + 1]).toBe("mmap");
+    expect(args[args.indexOf("-Poll") + 1]).toBe("100");
+  });
+
+  it("runBenchmark parsifica sidecar .telemetry.json anche con UTF-8 BOM", async () => {
+    const { fn: exec } = recordingExec(() => okExec("=== RISULTATI ==="));
+    const reportPath = "/virtual/tmp/bom-bench.md";
+    const bomSidecar =
+      "\ufeff" +
+      JSON.stringify({
+        results: [
+          {
+            model: "Ornith-1.5-9B-Q4_0.gguf",
+            profile: "HTP0",
+            test: "tg128",
+            warmUpMs: 1234.5,
+            loadTimeMs: 1234.5,
+            offload: { layersOffloaded: 24, layersTotal: 24, offloadPercent: 100, cpuFallback: false },
+          },
+        ],
+      });
+    const readFile = vi.fn(async (p: string) => (p.endsWith(".telemetry.json") ? bomSidecar : BENCH_MARKDOWN));
+    const report = await runBenchmark({
+      exec,
+      readFile,
+      workspaceDir: workspace,
+      model: "Ornith-1.5-9B-Q4_0",
+      reportPath,
+      exists: () => false,
+    });
+    expect(report.loadTimeMs).toBe(1234.5);
+    expect(report.offload?.layersOffloaded).toBe(24);
+  });
 });
 
 describe("createHexagonTools", () => {

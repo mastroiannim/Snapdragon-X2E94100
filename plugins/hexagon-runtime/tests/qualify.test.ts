@@ -1054,4 +1054,89 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     expect(allFailRes.candidates?.every((c) => c.status === "failed")).toBe(true);
     expect(allFailRes.error).toContain("OOM FastRPC");
   });
+
+  it("qualifyModel autoTune propaga -OverrideKv e -Poll per modelli qwen4exp (Q3_K_S / Q4_0)", async () => {
+    const qwen4Meta: GgufMetadata = {
+      architecture: "qwen4exp",
+      model_name: "Qwen4 35B A3B",
+      context_length: 1_048_576,
+      embedding_length: 2048,
+      block_count: 41,
+      head_count: 16,
+      head_count_kv: 2,
+      expert_count: 256,
+      expert_used_count: 8,
+      sliding_window: 0,
+      file_type: 11,
+      file_size_bytes: 28_610_000_000,
+      size_gb: 26.65,
+      quant_name: "K-Quants",
+      is_moe: true,
+      tokenizer_pre: "qwen4",
+    };
+    const qwen4Model: DiscoveredModel = {
+      id: "Qwen4-35B-A3B-Q3_K_S",
+      fileName: "Qwen4-35B-A3B-Q3_K_S.gguf",
+      filePath: "/virtual/models/bartowski/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q3_K_S.gguf",
+      sizeGb: 26.65,
+      status: "untested",
+      device: "HTP0,GPUOpenCL",
+      tensorSplit: "95,5",
+      contextWindow: 65536,
+      overrideKv: "tokenizer.ggml.pre=str:qwen35",
+      poll: 100,
+      strategy: "MoE qwen4exp 95/5",
+      metadata: qwen4Meta,
+    };
+
+    const candidates = buildCandidateProfiles(qwen4Model);
+    expect(candidates[0]).toMatchObject({
+      device: "HTP0,GPUOpenCL",
+      tensorSplit: "95,5",
+      poll: 100,
+    });
+
+    let lastReport = "";
+    const storage = new Map<string, string>();
+    const { fn: exec, calls } = recordingExec(({ args }) => {
+      const dev = args[args.indexOf("-Device") + 1] ?? "";
+      const tsIdx = args.indexOf("-TensorSplit");
+      const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
+      const speeds: Record<string, [number, number]> = {
+        "HTP0,GPUOpenCL:95,5": [125.0, 19.6],
+        "GPUOpenCL": [135.0, 14.3],
+        "HTP0": [110.0, 14.6],
+      };
+      const [pp, tg] = speeds[`${dev}${ts ? `:${ts}` : ""}`] ?? [100, 10];
+      lastReport = buildReportForCandidate(dev, ts, pp, tg, "Qwen4-35B-A3B-Q3_K_S.gguf");
+      return okExec("");
+    });
+
+    const result = await qualifyModel({
+      model: qwen4Model,
+      workspaceDir: "/virtual/ws",
+      modelsDir: "/virtual/models",
+      exec,
+      readFile: async (p) => (p.endsWith(".md") ? lastReport : storage.get(p) ?? "{}"),
+      writeFile: async (p, c) => {
+        storage.set(p, c);
+      },
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+      objective: "decode",
+    });
+
+    expect(calls).toHaveLength(3);
+    for (const c of calls) {
+      expect(c.args[c.args.indexOf("-OverrideKv") + 1]).toBe("tokenizer.ggml.pre=str:qwen35");
+    }
+    expect(calls[0].args[calls[0].args.indexOf("-Poll") + 1]).toBe("100");
+    expect(calls[1].args).not.toContain("-Poll");
+    expect(result.status).toBe("certified");
+    expect(result.device).toBe("HTP0,GPUOpenCL");
+    expect(result.tensorSplit).toBe("95,5");
+    expect(result.metrics?.genTokPerSec).toBe(19.6);
+  });
 });

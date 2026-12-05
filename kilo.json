@@ -83,15 +83,15 @@
             "output": 16384
           }
         },
-        "Qwen4-35B-A3B-Q3_K_S": {
-          "name": "Qwen4-35B-A3B-Q3_K_S (HTP0,GPUOpenCL)",
+        "Qwen4-35B-A3B-Q4_0": {
+          "name": "Qwen4-35B-A3B-Q4_0 (HTP0,GPUOpenCL)",
           "limit": {
             "context": 65536,
             "output": 16384
           }
         },
-        "Qwen4-35B-A3B-Q4_0": {
-          "name": "Qwen4-35B-A3B-Q4_0 (HTP0,GPUOpenCL)",
+        "Qwen4-35B-A3B-Q3_K_S": {
+          "name": "Qwen4-35B-A3B-Q3_K_S (HTP0,GPUOpenCL)",
           "limit": {
             "context": 65536,
             "output": 16384
