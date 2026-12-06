@@ -185,6 +185,41 @@ try {
     $IsOnline = $false
 }
 
+$resolvedBackend = if (-not [string]::IsNullOrWhiteSpace($Backend)) { $Backend.Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BACKEND)) { $env:HEXAGON_BACKEND.Trim().ToLowerInvariant() } else { "geniex-graft" }
+$resolvedOrchestrator = if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $Orchestrator.Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_ORCHESTRATOR)) { $env:HEXAGON_ORCHESTRATOR.Trim().ToLowerInvariant() } else { "llama-server" }
+$resolvedBinPath = if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $BinPath.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) { $env:HEXAGON_BIN_PATH.Trim() } else { "" }
+
+if (-not $CheckOnly) {
+    $preStatusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
+    if ($preStatusRes.Code -eq 0 -and $preStatusRes.Text.Trim()) {
+        try {
+            $preStatusObj = $preStatusRes.Text | ConvertFrom-Json
+            if ($preStatusObj.backend) { $resolvedBackend = [string]$preStatusObj.backend }
+            if ($preStatusObj.orchestrator) { $resolvedOrchestrator = [string]$preStatusObj.orchestrator }
+            if (-not $resolvedBinPath -and $preStatusObj.runtime -and $preStatusObj.runtime.binPath) {
+                $resolvedBinPath = [string]$preStatusObj.runtime.binPath
+            }
+        } catch { }
+    }
+}
+
+if ($IsOnline -and -not $CheckOnly -and -not $NoAutoStart -and $resolvedBackend -ne "geniex-native") {
+    $syncArgs = @("sync") + $sharedScopeArgs
+    if ($EffectiveModelsDir -ne "") { $syncArgs += @("--models-dir", $EffectiveModelsDir) }
+    $syncRes = Invoke-CliCaptured $NodeCmd.Source $syncArgs
+    if ($syncRes.Code -ne 0) {
+        Write-Warning "Sincronizzazione catalogo router non riuscita (exit $($syncRes.Code)): $($syncRes.Text)"
+    } else {
+        try {
+            $postSyncResp = Invoke-RestMethod -Uri "$BaseUrl/models" -Method Get -TimeoutSec 3 -ErrorAction SilentlyContinue
+            if ($postSyncResp -and $null -ne $postSyncResp.data -and $postSyncResp.data.Count -ne $ModelCount) {
+                $ModelCount = $postSyncResp.data.Count
+                Write-Host " * Catalogo Router:   Riallineato ($ModelCount modelli registrati)" -ForegroundColor Green
+            }
+        } catch { }
+    }
+}
+
 if (-not $IsOnline) {
     if ($CheckOnly) {
         Write-Host " * Stato Router:      Offline" -ForegroundColor Yellow
@@ -219,22 +254,6 @@ if (-not $IsOnline) {
     if ($NoAutoStart) {
         Write-Error "Router Hexagon non attivo su $BaseUrl e -NoAutoStart specificato."
         exit 1
-    }
-
-    $resolvedBackend = if (-not [string]::IsNullOrWhiteSpace($Backend)) { $Backend.Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BACKEND)) { $env:HEXAGON_BACKEND.Trim().ToLowerInvariant() } else { "geniex-graft" }
-    $resolvedOrchestrator = if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $Orchestrator.Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_ORCHESTRATOR)) { $env:HEXAGON_ORCHESTRATOR.Trim().ToLowerInvariant() } else { "llama-server" }
-    $resolvedBinPath = if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $BinPath.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) { $env:HEXAGON_BIN_PATH.Trim() } else { "" }
-
-    $preStatusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
-    if ($preStatusRes.Code -eq 0 -and $preStatusRes.Text.Trim()) {
-        try {
-            $preStatusObj = $preStatusRes.Text | ConvertFrom-Json
-            if ($preStatusObj.backend) { $resolvedBackend = [string]$preStatusObj.backend }
-            if ($preStatusObj.orchestrator) { $resolvedOrchestrator = [string]$preStatusObj.orchestrator }
-            if (-not $resolvedBinPath -and $preStatusObj.runtime -and $preStatusObj.runtime.binPath) {
-                $resolvedBinPath = [string]$preStatusObj.runtime.binPath
-            }
-        } catch { }
     }
 
     if ($resolvedBackend -eq "geniex-native") {

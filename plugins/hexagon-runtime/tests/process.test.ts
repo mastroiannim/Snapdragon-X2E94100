@@ -1143,4 +1143,56 @@ device = HTP0
     expect(res.health.ready).toBe(true);
     expect(fetchedUrls.some((u) => u === "http://127.0.0.2:19999/health")).toBe(true);
   });
+
+  it("reloadServerIfStale con forceRestart riavvia il Router anche a cataloghi ID allineati", async () => {
+    const iniContent = `[Model-Alpha-Q4_0]
+model = C:/models/Model-Alpha-Q4_0.gguf
+device = HTP0,GPUOpenCL
+tensor-split = 95,5
+`;
+    const routerProc = [
+      {
+        ProcessId: 4321,
+        ParentProcessId: 1,
+        ExecutablePath: "C:/bin/llama-server.exe",
+        CommandLine:
+          '"C:/bin/llama-server.exe" --host 127.0.0.1 --port 18803 --models-preset C:/models/hexagon-models.ini --models-max 2',
+      },
+    ];
+    let killed = false;
+    const { fn: fetch } = recordingFetch((call) => {
+      if (killed) throw new Error("ECONNREFUSED");
+      return call.url.endsWith("/v1/models")
+        ? fakeResponse(200, { data: [{ id: "Model-Alpha-Q4_0" }] })
+        : fakeResponse(200, { status: "ok" });
+    });
+    const { fn: spawn, calls: spawnCalls } = recordingSpawn(8888);
+    const { fn: exec, calls: execCalls } = recordingExec((call) => {
+      if (call.command === "powershell" || call.command === "ps") {
+        return okExec(JSON.stringify(routerProc));
+      }
+      killed = true;
+      return okExec("");
+    });
+
+    const result = await reloadServerIfStale({
+      fetch,
+      spawn,
+      exec,
+      readFile: async () => iniContent,
+      sleep: async () => {},
+      runtimeDir: "C:/bin",
+      serverExe: "C:/bin/llama-server.exe",
+      iniPath: "C:/models/hexagon-models.ini",
+      modelsDir: "C:/models",
+      platform: "win32",
+      forceRestart: true,
+    });
+
+    expect(result.reloaded).toBe(true);
+    expect(result.missingModels).toEqual([]);
+    expect(result.staleModels).toEqual([]);
+    expect(execCalls.some((c) => c.command === "taskkill")).toBe(true);
+    expect(spawnCalls).toHaveLength(1);
+  });
 });

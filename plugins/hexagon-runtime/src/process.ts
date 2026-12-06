@@ -1021,7 +1021,7 @@ export async function reloadServerIfStale(
   const missingModels = configuredModels.filter((id) => !loadedSet.has(id));
   const staleModels = loadedModels.filter((id) => !configuredSet.has(id));
 
-  if (missingModels.length === 0 && staleModels.length === 0) {
+  if (missingModels.length === 0 && staleModels.length === 0 && !options.forceRestart) {
     return {
       reloaded: false,
       reason:
@@ -1084,7 +1084,10 @@ export async function reloadServerIfStale(
     if (staleModels.length > 0) parts.push(`${staleModels.length} rimossi (${staleModels.join(", ")})`);
     return {
       reloaded: true,
-      reason: `llama-swap riavviato per riallineare modelli: ${parts.join("; ")}`,
+      reason:
+        parts.length > 0
+          ? `llama-swap riavviato per riallineare modelli: ${parts.join("; ")}`
+          : "llama-swap riavviato per riallineare configurazione",
       missingModels,
       staleModels,
     };
@@ -1130,7 +1133,10 @@ export async function reloadServerIfStale(
   if (staleModels.length > 0) parts.push(`${staleModels.length} rimossi (${staleModels.join(", ")})`);
   return {
     reloaded: true,
-    reason: `llama-server riavviato per riallineare modelli: ${parts.join("; ")}`,
+    reason:
+      parts.length > 0
+        ? `llama-server riavviato per riallineare modelli: ${parts.join("; ")}`
+        : "llama-server riavviato per riallineare configurazione",
     missingModels,
     staleModels,
   };

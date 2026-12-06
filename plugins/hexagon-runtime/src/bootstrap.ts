@@ -373,8 +373,8 @@ export async function runBootstrapCycle(
         workspaceDir: options.workspaceDir,
         configDir: options.configDir,
         registryPath: options.registryPath,
-        host,
-        port,
+        host: host !== ROUTER_HOST ? host : undefined,
+        port: port !== ROUTER_PORT ? port : undefined,
         backend: configuredBackend,
         binPath: configuredBinPath,
         orchestrator: configuredOrchestrator,
@@ -447,6 +447,10 @@ export async function runBootstrapCycle(
     }
   }
 
+  const forceRestart = Boolean(
+    catalog.updatedModels?.length ||
+      (catalog.iniUpdated && catalog.addedModels.length === 0 && catalog.removedModels.length === 0),
+  );
   const ready = await backend.ensureReady({
     host,
     port,
@@ -459,6 +463,7 @@ export async function runBootstrapCycle(
     llamaSwapExe,
     llamaSwapConfigPath,
     watchConfig: options.watchConfig,
+    ...(forceRestart ? { forceRestart: true } : {}),
     env: options.env,
   });
 
@@ -477,8 +482,8 @@ export async function runBootstrapCycle(
         workspaceDir: options.workspaceDir,
         configDir: options.configDir,
         registryPath: options.registryPath,
-        host,
-        port,
+        host: host !== ROUTER_HOST ? host : undefined,
+        port: port !== ROUTER_PORT ? port : undefined,
         backend: configuredBackend,
         orchestrator: configuredOrchestrator,
         llamaSwapExe: configuredLlamaSwapExe,

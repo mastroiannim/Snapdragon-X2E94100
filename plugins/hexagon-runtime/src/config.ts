@@ -784,15 +784,20 @@ export async function installProviderConfig(
   const mainModel = options.mainModel ?? selected.mainModel;
   const smallModel = options.smallModel ?? selected.smallModel;
 
+  const normalizeOpt = (val: unknown): string | undefined =>
+    typeof val === "string" && val.trim().length > 0 ? val.trim() : undefined;
+  const existingBaseUrl =
+    normalizeOpt(existingHexOpts?.baseURL) ?? `http://${ROUTER_HOST}:${ROUTER_PORT}/v1`;
   const hasExplicitSetupOverride = Boolean(
     options.mainModel ||
       options.smallModel ||
-      options.host ||
-      options.port ||
-      options.backend ||
-      options.binPath ||
-      options.orchestrator ||
-      options.llamaSwapExe,
+      ((options.host || options.port) && provider.options.baseURL !== existingBaseUrl) ||
+      (options.backend && options.backend !== normalizeOpt(existingHexOpts?.backend)) ||
+      (options.binPath && options.binPath !== normalizeOpt(existingHexOpts?.binPath)) ||
+      (options.orchestrator &&
+        options.orchestrator !== normalizeOpt(existingHexOpts?.orchestrator)) ||
+      (options.llamaSwapExe &&
+        options.llamaSwapExe !== normalizeOpt(existingHexOpts?.llamaSwapExe)),
   );
   if (
     options.preservePortableBaseline &&

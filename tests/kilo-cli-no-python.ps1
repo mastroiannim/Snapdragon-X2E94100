@@ -299,7 +299,15 @@ public class HexagonCliFixture {
     $keepRes = Invoke-IsolatedPs (Join-Path $portableWs 'launch-kilo.ps1') @('-Agent', 'ask', '-Message', 'ping', '-Port', "$port", '-BindHost', '127.0.0.1') $cleanPath $profileDir $appDataDir
     Assert-True ($keepRes.Code -eq 0) "launch-kilo.ps1 su kilo.json portabile fallito (exit $($keepRes.Code)): $($keepRes.Out) $($keepRes.Err)"
     Assert-True ((Get-Content -LiteralPath $portableCfgPath -Raw -Encoding UTF8) -eq $portableJsonRaw) 'launch-kilo.ps1 ha modificato un kilo.json portabile valido'
-    Write-Host 'PASS launch-kilo.ps1 mantiene kilo.json portabile intatto al lancio normale'
+    $syncedIniPath = Join-Path $appDataDir 'Hexagon\hexagon-models.ini'
+    Assert-True (Test-Path -LiteralPath $syncedIniPath -PathType Leaf) 'launch-kilo.ps1 con router online non ha sincronizzato hexagon-models.ini'
+    [IO.File]::WriteAllText((Join-Path $modelsDir 'Model-Secondary-4B-Q4_0.gguf'), 'GGUF')
+    $resyncRes = Invoke-IsolatedPs (Join-Path $portableWs 'launch-kilo.ps1') @('-Agent', 'ask', '-Message', 'ping', '-Port', "$port", '-BindHost', '127.0.0.1') $cleanPath $profileDir $appDataDir
+    Assert-True ($resyncRes.Code -eq 0) "launch-kilo.ps1 su nuovo GGUF fallito (exit $($resyncRes.Code)): $($resyncRes.Out) $($resyncRes.Err)"
+    $resyncIniText = Get-Content -LiteralPath $syncedIniPath -Raw -Encoding UTF8
+    Assert-True ($resyncIniText -match '\[Model-Secondary-4B-Q4_0\]') 'launch-kilo.ps1 con router online non ha aggiunto il nuovo modello in hexagon-models.ini'
+    Assert-True ((Get-Content -LiteralPath $portableCfgPath -Raw -Encoding UTF8) -eq $portableJsonRaw) 'launch-kilo.ps1 dopo sync nuovo GGUF ha modificato il kilo.json portabile'
+    Write-Host 'PASS launch-kilo.ps1 mantiene kilo.json portabile intatto al lancio normale e sincronizza nuovi GGUF con router online'
 
     Write-Host 'NO_PYTHON_CLI_TESTS=PASS (setup-kilo.ps1, launch-kilo.ps1, cli.js senza Python nel PATH)'
 } finally {

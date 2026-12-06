@@ -932,5 +932,61 @@ describe("installProviderConfig", () => {
     expect(res.updated).toBe(false);
     expect(fs.writeFile).not.toHaveBeenCalled();
     expect(fs.files.get(target)).toBe(portableRaw);
+
+    // Anche quando runBootstrapCycle propaga host/port/orchestrator invariati rispetto alla baseline
+    const portableWithOrch = JSON.stringify(
+      {
+        $schema: "https://app.kilo.ai/config.json",
+        plugin: ["./plugins/hexagon-runtime"],
+        provider: {
+          hexagon: {
+            name: "Hexagon Local Runtime",
+            npm: "@ai-sdk/openai-compatible",
+            options: {
+              baseURL: "http://127.0.0.1:18803/v1",
+              apiKey: "local",
+              orchestrator: "llama-server",
+            },
+            models: {},
+          },
+        },
+        model: "hexagon/default",
+        small_model: "hexagon/default",
+        agent: {
+          explore: { model: "hexagon/default" },
+          ask: { model: "hexagon/default" },
+        },
+      },
+      null,
+      2,
+    );
+    const fsUnchanged = createMemoryFs({ [target]: portableWithOrch });
+    const resUnchanged = await installProviderConfig({
+      workspaceDir: wsDir,
+      iniPath: "/virtual-portable-keep/missing.ini",
+      preservePortableBaseline: true,
+      host: "127.0.0.1",
+      port: 18803,
+      orchestrator: "llama-server",
+      discoveredModels: [
+        {
+          id: "Model-Local-Only-9B-Q4_0",
+          fileName: "Model-Local-Only-9B-Q4_0.gguf",
+          filePath: "/cache/Model-Local-Only-9B-Q4_0.gguf",
+          sizeGb: 5.1,
+          status: "certified",
+          device: "HTP0",
+          contextWindow: 65_536,
+          strategy: "Dense",
+        },
+      ],
+      readFile: fsUnchanged.readFile,
+      writeFile: fsUnchanged.writeFile,
+      exists: fsUnchanged.exists,
+      mkdir: fsUnchanged.mkdir,
+    });
+    expect(resUnchanged.updated).toBe(false);
+    expect(fsUnchanged.writeFile).not.toHaveBeenCalled();
+    expect(fsUnchanged.files.get(target)).toBe(portableWithOrch);
   });
 });

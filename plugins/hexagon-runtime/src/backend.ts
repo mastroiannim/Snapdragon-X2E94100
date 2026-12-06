@@ -98,6 +98,7 @@ export interface BackendReadyContext {
   iniPath: string;
   logFile?: string;
   modelsMax?: number;
+  forceRestart?: boolean;
   ignoreServerErrors?: boolean;
   tuning?: RuntimeTuningConfig;
   orchestrator?: OrchestratorKind;
@@ -474,6 +475,7 @@ interface SharedLlamaServerParams {
   iniPath: string;
   logFile?: string;
   modelsMax?: number;
+  forceRestart?: boolean;
   ignoreServerErrors?: boolean;
   tuning?: RuntimeTuningConfig;
   orchestrator?: OrchestratorKind;
@@ -576,6 +578,7 @@ async function ensureLlamaServerReady(
       llamaSwapExe: params.llamaSwapExe,
       llamaSwapConfigPath: params.llamaSwapConfigPath,
       watchConfig: params.watchConfig,
+      forceRestart: params.forceRestart,
       exists: deps.exists,
       env: params.env,
       platform: params.platform,
@@ -711,6 +714,7 @@ export class GeniexGraftBackend implements RuntimeBackend {
       iniPath: ctx.iniPath,
       logFile: ctx.logFile,
       modelsMax: ctx.modelsMax ?? this.modelsMax,
+      forceRestart: ctx.forceRestart,
       ignoreServerErrors: ctx.ignoreServerErrors,
       tuning: ctx.tuning ?? this.tuning,
       orchestrator: ctx.orchestrator ?? this.orchestrator,
@@ -931,6 +935,7 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
       iniPath: ctx.iniPath,
       logFile: ctx.logFile,
       modelsMax: ctx.modelsMax ?? this.modelsMax,
+      forceRestart: ctx.forceRestart,
       ignoreServerErrors: ctx.ignoreServerErrors,
       tuning: ctx.tuning ?? this.tuning,
       orchestrator: ctx.orchestrator ?? this.orchestrator,

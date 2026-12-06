@@ -29,6 +29,7 @@ import { probeHealth, type HealthResult } from "./health.js";
 import {
   buildCandidatePool,
   buildHexagonProvider,
+  DEFAULT_MODEL_ID,
   resolveConfiguredModelRef,
   selectBestModels,
   type ModelCandidateInfo,
@@ -414,6 +415,10 @@ export interface HookOptions extends RuntimeOptions {
    * o una mappa `{ default, agents, models }` per abilitare il reasoning selettivamente (es. `plan`, `debug`).
    */
   reasoningEffort?: ReasoningEffortPolicyInput;
+  /** Avvia il bootstrap in background gia' su hook `config` (abilitato da `pluginInit`). */
+  autoBootstrapOnConfig?: boolean;
+  /** Attende il bootstrap e verifica `/v1/models` prima di inviare una richiesta chat locale (abilitato da `pluginInit`). */
+  ensureModelReadyOnChat?: boolean;
 }
 
 /** Formatta un titolo sintetico leggibile per i tool hexagon_* nell'hook tool.execute.after. */
@@ -511,6 +516,8 @@ export function createHexagonHooks(options: HookOptions): Hooks {
   let watchdog: WatchdogHandle | null = null;
   let modelWatcher: ModelWatcher | null = null;
   let bootstrapPromise: Promise<unknown> | null = null;
+  let bootstrapCompleted = false;
+  let chatReadyPromise: Promise<void> | null = null;
 
   const appClient = (
     options.client as
@@ -694,25 +701,122 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     modelWatcher = null;
   };
 
+  const startBootstrap = (): Promise<unknown> => {
+    // Serializza il bootstrap: config e sessioni parallele condividono la stessa sequenza
+    if (!bootstrapPromise) {
+      bootstrapPromise = bootstrap()
+        .then(async (res) => {
+          bootstrapCompleted = true;
+          const resolved = await resolveActiveConfig();
+          if (sessions > 0) {
+            ensureWatchdog(resolved);
+            ensureModelWatcher(resolved);
+          }
+          return res;
+        })
+        .catch((error: unknown) => {
+          emitLog("error", "[hexagon-runtime] bootstrap runtime fallito:", error);
+        })
+        .finally(() => {
+          bootstrapPromise = null;
+        });
+    }
+    return bootstrapPromise;
+  };
+
+  const ensureModelAvailableForChat = async (
+    targetModelId: string,
+    providerOptions: Record<string, unknown> | undefined,
+  ): Promise<void> => {
+    if (bootstrapPromise) {
+      await bootstrapPromise.catch(() => {});
+    }
+    if (!options.ensureModelReadyOnChat) {
+      return;
+    }
+    while (chatReadyPromise) {
+      await chatReadyPromise.catch(() => {});
+    }
+    const run = (async (): Promise<void> => {
+      let ranBootstrapJustNow = false;
+      if (!bootstrapCompleted) {
+        await startBootstrap();
+        ranBootstrapJustNow = true;
+      }
+      const resolved = await resolveActiveConfig(providerOptions);
+      const loaded = await getLoadedModels({
+        fetch: deps.fetch,
+        host: resolved.host,
+        port: resolved.port,
+        timeoutMs: 1_500,
+      });
+      const checkSpecificModel =
+        Boolean(targetModelId) && targetModelId !== DEFAULT_MODEL_ID;
+      const routerReady = loaded.length > 0;
+      const modelPresent = !checkSpecificModel || loaded.includes(targetModelId);
+      if (routerReady && modelPresent) {
+        return;
+      }
+      if (ranBootstrapJustNow && !routerReady) {
+        return;
+      }
+
+      // Router offline o modello appena scoperto assente su /v1/models: riallinea prima della richiesta LLM
+      let shouldRebootstrap = !routerReady;
+      if (!shouldRebootstrap && checkSpecificModel && resolved.kind !== "geniex-native") {
+        const iniText = (await deps.exists(iniPath).catch(() => false))
+          ? await deps.readFile(iniPath).catch(() => "")
+          : "";
+        const iniIds = new Set(Object.keys(parseModelsIni(iniText).models));
+        if (iniIds.has(targetModelId)) {
+          shouldRebootstrap = true;
+        } else if (await deps.exists(modelsDir).catch(() => false)) {
+          const reg = (await deps.exists(registryPath).catch(() => false))
+            ? await loadRegistry(registryPath, { readFile: deps.readFile }).catch(() => undefined)
+            : undefined;
+          const scanned = await scanModels({
+            modelsDir,
+            registry: reg,
+            deps: {
+              listDir: deps.listDir,
+              exists: deps.exists,
+              exec: deps.exec,
+              isDirectory: deps.isDirectory,
+              readFile: deps.readFile,
+              parseGguf: deps.parseGguf,
+            },
+            skipInspection: true,
+          }).catch(() => []);
+          shouldRebootstrap = scanned.some((m) => m.id === targetModelId);
+        }
+      }
+      if (shouldRebootstrap) {
+        bootstrapCompleted = false;
+        await startBootstrap();
+      }
+    })().finally(() => {
+      if (chatReadyPromise === run) {
+        chatReadyPromise = null;
+      }
+    });
+    chatReadyPromise = run;
+    await run;
+  };
+
   const event: NonNullable<Hooks["event"]> = async ({ event }) => {
     if (event.type === "session.created") {
       sessions += 1;
-      // Serializza il bootstrap: sessioni parallele non avviano sequenze concorrenti
-      if (!bootstrapPromise) {
-        bootstrapPromise = bootstrap()
-          .then(async () => {
-            const resolved = await resolveActiveConfig();
+      if (bootstrapCompleted && !bootstrapPromise) {
+        void resolveActiveConfig()
+          .then((resolved) => {
             if (sessions > 0) {
               ensureWatchdog(resolved);
               ensureModelWatcher(resolved);
             }
           })
-          .catch((error: unknown) => {
-            emitLog("error", "[hexagon-runtime] bootstrap runtime fallito:", error);
-          })
-          .finally(() => {
-            bootstrapPromise = null;
-          });
+          .catch(() => {});
+      } else {
+        void startBootstrap();
       }
     } else if (event.type === "session.deleted") {
       sessions = Math.max(0, sessions - 1);
@@ -874,6 +978,10 @@ export function createHexagonHooks(options: HookOptions): Hooks {
         },
       };
     }
+
+    if (options.autoBootstrapOnConfig) {
+      void startBootstrap();
+    }
   };
 
   const chatParams: NonNullable<Hooks["chat.params"]> = async (input, output) => {
@@ -884,9 +992,10 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       input.model.id ||
       (input.model as unknown as { modelID?: string }).modelID ||
       "";
+    const providerOpts = input.provider?.options as Record<string, unknown> | undefined;
     const effort = resolveReasoningEffort({
       policy: options.reasoningEffort,
-      providerOptions: input.provider?.options as Record<string, unknown> | undefined,
+      providerOptions: providerOpts,
       agent: input.agent,
       modelId,
       env: effectiveEnv,
@@ -896,6 +1005,7 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       output.options.reasoningEffort = effort;
       output.options.reasoning_effort = effort;
     }
+    await ensureModelAvailableForChat(modelId, providerOpts);
   };
 
   const toolExecuteAfter: NonNullable<Hooks["tool.execute.after"]> = async (
@@ -949,7 +1059,12 @@ export function createHexagonHooks(options: HookOptions): Hooks {
 export const pluginInit: Plugin = async (input) => {
   const workspaceDir =
     (input && (input.worktree || input.directory)) || process.cwd();
-  return createHexagonHooks({ workspaceDir, client: input?.client });
+  return createHexagonHooks({
+    workspaceDir,
+    client: input?.client,
+    autoBootstrapOnConfig: true,
+    ensureModelReadyOnChat: true,
+  });
 };
 
 /** Descrittore stabile richiesto dal piano di pivot (introspection/test). */

@@ -32,7 +32,7 @@ import {
   syncDiscoveredModelsToIni,
   type DiscoveredModel,
 } from "./discovery.js";
-import { collectStatus } from "./health.js";
+import { collectStatus, waitForHealth } from "./health.js";
 import {
   generateLlamaSwapConfig,
   parseOrchestratorKind,
@@ -514,8 +514,8 @@ async function main(): Promise<void> {
       iniPath,
       workspaceDir: paths.workspaceDir,
       registryPath: defaultRegistryPath(),
-      host: resolved.host,
-      port: resolved.port,
+      host: resolved.host !== ROUTER_HOST ? resolved.host : undefined,
+      port: resolved.port !== ROUTER_PORT ? resolved.port : undefined,
       backend: scopedLocal.backend,
       binPath: scopedLocal.binPath,
       orchestrator: scopedLocal.orchestrator,
@@ -550,6 +550,10 @@ async function main(): Promise<void> {
       );
     }
 
+    const forceRestart = Boolean(
+      res.updatedModels?.length ||
+        (res.iniUpdated && res.addedModels.length === 0 && res.removedModels.length === 0),
+    );
     const reload = await reloadServerIfStale({
       fetch: nodeDeps.fetch,
       spawn: nodeDeps.spawn,
@@ -566,8 +570,15 @@ async function main(): Promise<void> {
       orchestrator: resolved.orchestrator,
       llamaSwapExe: resolved.llamaSwapExe,
       llamaSwapConfigPath: swapConfigPath,
+      ...(forceRestart ? { forceRestart: true } : {}),
     });
     if (reload.reloaded) {
+      await waitForHealth({
+        fetch: nodeDeps.fetch,
+        url: `http://${formatHttpHost(resolved.host)}:${resolved.port}/health`,
+        sleep: nodeDeps.sleep,
+        now: nodeDeps.now,
+      });
       console.log(`[hexagon-plugin] Router riavviato: ${reload.reason}`);
     } else {
       console.log(`[hexagon-plugin] Router allineato: ${reload.reason}`);

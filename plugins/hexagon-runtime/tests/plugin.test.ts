@@ -1840,3 +1840,138 @@ describe("wiring tool sync e status negli hook", () => {
     expect(formatHexagonToolTitle("hexagon_unknown", "{}")).toBeUndefined();
   });
 });
+
+describe("sincronizzazione router su config e barriera chat.params", () => {
+  it("autoBootstrapOnConfig avvia il bootstrap su hooks.config senza duplicarlo su session.created", async () => {
+    let resolveBoot!: () => void;
+    const bootstrapFn = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveBoot = resolve;
+        }),
+    );
+    const watchdogFactory = vi.fn(() => ({ stop: vi.fn(), running: true }));
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      iniPath: "/virtual/repo/missing.ini",
+      modelsDir: "/virtual/cache/models",
+      autoBootstrapOnConfig: true,
+      disableModelWatcher: true,
+      startWatchdogFn: watchdogFactory,
+      bootstrap: bootstrapFn,
+      deps: {
+        exists: async () => false,
+        readFile: async () => "",
+      },
+    });
+
+    await hooks.config!({} as ConfigInput);
+    expect(bootstrapFn).toHaveBeenCalledTimes(1);
+
+    // session.created concorrente con bootstrap avviato da config non lancia un secondo bootstrap
+    await hooks.event!({ event: { type: "session.created" } as EventInput });
+    expect(bootstrapFn).toHaveBeenCalledTimes(1);
+
+    resolveBoot();
+    await vi.waitFor(() => expect(watchdogFactory).toHaveBeenCalledTimes(1));
+    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
+  });
+
+  it("chat.params attende il bootstrap in corso prima di lasciar partire la richiesta al router", async () => {
+    let settledOrder: string[] = [];
+    let resolveBoot!: () => void;
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      disableModelWatcher: true,
+      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+      bootstrap: () =>
+        new Promise<void>((resolve) => {
+          resolveBoot = () => {
+            settledOrder.push("bootstrap");
+            resolve();
+          };
+        }),
+      deps: {
+        exists: async () => false,
+        readFile: async () => "",
+      },
+    });
+
+    await hooks.event!({ event: { type: "session.created" } as EventInput });
+    const io = chatIO("hexagon", { id: "Model-Any-Local-Q4_0" });
+    let chatDone = false;
+    const chatPromise = hooks["chat.params"]!(io.input, io.output).then(() => {
+      chatDone = true;
+      settledOrder.push("chat.params");
+    });
+
+    await new Promise((r) => setTimeout(r, 15));
+    expect(chatDone).toBe(false);
+
+    resolveBoot();
+    await chatPromise;
+    expect(chatDone).toBe(true);
+    expect(settledOrder).toEqual(["bootstrap", "chat.params"]);
+    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
+  });
+
+  it("ensureModelReadyOnChat riallinea un router stantio se un nuovo modello locale su disco manca da /v1/models", async () => {
+    const modelsDir = "/virtual/cache/models";
+    let routerHasNewModel = false;
+
+    const { fn: fetch } = recordingFetch((call) => {
+      if (call.url.endsWith("/v1/models")) {
+        const list = routerHasNewModel
+          ? [{ id: "Model-Base-4B-Q4_0" }, { id: "Model-Fresh-35B-Q4_0" }]
+          : [{ id: "Model-Base-4B-Q4_0" }];
+        return fakeResponse(200, { object: "list", data: list });
+      }
+      return fakeResponse(200, { status: "ok" });
+    });
+
+    const bootstrapFn = vi.fn(async () => {
+      // Simula il reload iniziale: prima chiamata porta su solo Model-Base-4B-Q4_0,
+      // seconda chiamata (quando arriva un modello appena scoperto) allinea anche Model-Fresh-35B-Q4_0
+      if (bootstrapFn.mock.calls.length >= 2) {
+        routerHasNewModel = true;
+      }
+    });
+
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      modelsDir,
+      iniPath: "/virtual/repo/hexagon-models.ini",
+      autoBootstrapOnConfig: true,
+      ensureModelReadyOnChat: true,
+      disableModelWatcher: true,
+      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+      bootstrap: bootstrapFn,
+      deps: {
+        fetch,
+        exists: async (p) => p === modelsDir,
+        listDir: async (p) =>
+          p === modelsDir ? ["Model-Base-4B-Q4_0.gguf", "Model-Fresh-35B-Q4_0.gguf"] : [],
+        readFile: async () => "",
+      },
+    });
+
+    await hooks.config!({} as ConfigInput);
+    expect(bootstrapFn).toHaveBeenCalledTimes(1);
+
+    // Richiesta per Model-Fresh-35B-Q4_0 assente su /v1/models ma presente in modelsDir -> re-bootstrap prima di chat.params
+    const freshIo = chatIO("hexagon", { id: "Model-Fresh-35B-Q4_0" });
+    await hooks["chat.params"]!(freshIo.input, freshIo.output);
+    expect(bootstrapFn).toHaveBeenCalledTimes(2);
+    expect(routerHasNewModel).toBe(true);
+
+    // Richiesta successiva per modello gia' esposto su /v1/models -> nessun nuovo bootstrap
+    const okIo = chatIO("hexagon", { id: "Model-Fresh-35B-Q4_0" });
+    await hooks["chat.params"]!(okIo.input, okIo.output);
+    expect(bootstrapFn).toHaveBeenCalledTimes(2);
+
+    // Modello inesistente su disco e assente su /v1/models con router online -> non riavvia inutilmente il router
+    const bogusIo = chatIO("hexagon", { id: "Model-NonExistent-Ghost" });
+    await hooks["chat.params"]!(bogusIo.input, bogusIo.output);
+    expect(bootstrapFn).toHaveBeenCalledTimes(2);
+  });
+});
