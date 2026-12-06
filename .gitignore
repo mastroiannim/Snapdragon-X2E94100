@@ -16,6 +16,8 @@ test_*.txt
 
 # Output di benchmark locali
 benchmark-logs/
+/BENCHMARK_*.md
+/BENCHMARK_*.md.telemetry.json
 
 # Modelli locali e pesi
 models/
