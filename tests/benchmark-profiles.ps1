@@ -348,7 +348,109 @@ try {
     . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'fixture.gguf' -Device 'HTP0,GPUOpenCL' -TensorSplit '95,5' -OverrideKv 'tokenizer.ggml.pre=str:qwen35' -LoadMode 'mmap' -Poll 100 -Repetitions 1 -ReportPath $explicitOverrideReport -LogDir $logDir
     Assert-True ($script:execTrace.Count -eq 2 -and ($script:execTrace | Where-Object { $_.StartsWith('llama-bench.exe') }).Count -eq 0) 'Explicit -OverrideKv must bypass llama-bench.exe directly'
 
-    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles, dynamic GGUF discovery, single missing pre-check, Depth 16384, cpuSpillMiB detection, batched-bench override-kv fallback, report and rejection path)'
+    # Verifica profili euristici per metadati GGUF (qwen4exp -> aggiunge 95/5 --poll 100; lfm2moe/lfm3 -> esclude split ibridi)
+    $baseProfiles = @(Resolve-BenchmarkProfiles)
+    $qwen4Meta = [pscustomobject]@{
+        Architecture = 'qwen4exp'
+        ExpertCount = 256
+        ExpertUsedCount = 8
+        QuantName = 'Q4_0'
+        FileType = 2
+        SplitNo = 0
+        SplitCount = 1
+        FileSizeBytes = [int64](29.96 * 1GB)
+    }
+    $qwen4Resolved = @(Resolve-BenchmarkProfilesForMetadata -Meta $qwen4Meta -BaseProfiles $baseProfiles)
+    Assert-True ($qwen4Resolved.Count -eq 6) "Expected 6 profiles (incl. 95/5) for qwen4exp 29.96GB, got $($qwen4Resolved.Count)"
+    Assert-True ($qwen4Resolved[0].Name -eq 'HTP0 (100% NPU)' -and $qwen4Resolved[1].Name -eq 'HTP0/GPUOpenCL (95/5)' -and $qwen4Resolved[1].Poll -eq 100) 'Heuristic 95/5 (--poll 100) must follow HTP0 for qwen4exp'
+
+    $qwen4SplitMeta = [pscustomobject]@{
+        Architecture = 'qwen4exp'; ExpertCount = 256; ExpertUsedCount = 8
+        QuantName = 'K-Quants'; FileType = 15; SplitNo = 0; SplitCount = 2
+        FileSizeBytes = [int64](26.65 * 1GB)
+    }
+    Assert-True (@(Resolve-BenchmarkProfilesForMetadata -Meta $qwen4SplitMeta -BaseProfiles $baseProfiles).Count -eq 5) 'Multi-shard qwen4exp should keep 5 standard profiles'
+
+    $lfm3Meta = [pscustomobject]@{
+        Architecture = 'lfm3'; ExpertCount = 0; ExpertUsedCount = 0
+        QuantName = 'Q4_0'; FileType = 2; SplitNo = 0; SplitCount = 1
+        FileSizeBytes = [int64](1.0 * 1GB)
+    }
+    $lfm3Resolved = @(Resolve-BenchmarkProfilesForMetadata -Meta $lfm3Meta -BaseProfiles $baseProfiles)
+    Assert-True ($lfm3Resolved.Count -eq 2 -and $lfm3Resolved[0].Args -ceq '-dev HTP0' -and $lfm3Resolved[1].Args -ceq '-dev GPUOpenCL') 'lfm3 must exclude crashing HTP0/GPUOpenCL hybrid splits'
+
+    # End-to-end con GGUF reali: senza -Device su qwen4exp (sparse 26.65GB) genera HTP0/GPUOpenCL (95/5) --poll 100 nel report; lfm3 salta gli split ibridi
+    $inspectSrc = Join-Path (Split-Path $PSScriptRoot -Parent) 'plugins\hexagon-runtime\assets\scripts\inspect-gguf.ps1'
+    Copy-Item -LiteralPath $inspectSrc -Destination (Join-Path $testRoot 'inspect-gguf.ps1') -Force
+
+    function Write-TestGgufKvStr([System.IO.BinaryWriter]$bw, [string]$key, [string]$val) {
+        $kb = [Text.Encoding]::UTF8.GetBytes($key)
+        $bw.Write([uint64]$kb.Length); $bw.Write($kb)
+        $bw.Write([uint32]8)
+        $vb = [Text.Encoding]::UTF8.GetBytes($val)
+        $bw.Write([uint64]$vb.Length); $bw.Write($vb)
+    }
+    function Write-TestGgufKvU32([System.IO.BinaryWriter]$bw, [string]$key, [uint32]$val) {
+        $kb = [Text.Encoding]::UTF8.GetBytes($key)
+        $bw.Write([uint64]$kb.Length); $bw.Write($kb)
+        $bw.Write([uint32]4)
+        $bw.Write([uint32]$val)
+    }
+
+    $qwen4SparsePath = Join-Path $testRoot 'sample-moe-27gb.gguf'
+    $bw = New-Object System.IO.BinaryWriter([System.IO.File]::Create($qwen4SparsePath))
+    try {
+        $bw.Write([Text.Encoding]::ASCII.GetBytes('GGUF'))
+        $bw.Write([uint32]3); $bw.Write([uint64]0); $bw.Write([uint64]4)
+        Write-TestGgufKvStr $bw 'general.architecture' 'qwen4exp'
+        Write-TestGgufKvU32 $bw 'general.file_type' 15
+        Write-TestGgufKvU32 $bw 'qwen4exp.expert_count' 256
+        Write-TestGgufKvU32 $bw 'qwen4exp.expert_used_count' 8
+    } finally { $bw.Dispose() }
+    fsutil sparse setflag $qwen4SparsePath | Out-Null
+    $fs = [System.IO.File]::Open($qwen4SparsePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite)
+    try { $fs.SetLength([int64](26.65 * 1GB)) } finally { $fs.Dispose() }
+
+    $lfm3Path = Join-Path $testRoot 'sample-lfm3-1gb.gguf'
+    $bw2 = New-Object System.IO.BinaryWriter([System.IO.File]::Create($lfm3Path))
+    try {
+        $bw2.Write([Text.Encoding]::ASCII.GetBytes('GGUF'))
+        $bw2.Write([uint32]3); $bw2.Write([uint64]0); $bw2.Write([uint64]2)
+        Write-TestGgufKvStr $bw2 'general.architecture' 'lfm3'
+        Write-TestGgufKvU32 $bw2 'general.file_type' 2
+    } finally { $bw2.Dispose() }
+
+    # Override Start-Process to emit llama-bench OK for all profiles
+    function Start-Process {
+        param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$NoNewWindow,
+              [switch]$PassThru, $RedirectStandardOutput, $RedirectStandardError)
+        $script:execTrace += $ArgumentList
+        $p = [int][regex]::Match($ArgumentList, '(?:^|\s)-p\s+(\d+)').Groups[1].Value
+        $g = [int][regex]::Match($ArgumentList, '(?:^|\s)-n\s+(\d+)').Groups[1].Value
+        $res = New-Result $ArgumentList $p $g 0
+        ConvertTo-Json -InputObject @($res) | Set-Content -LiteralPath $RedirectStandardOutput
+        Set-Content -LiteralPath $RedirectStandardError -Value "load_tensors: HTP0 model buffer size = 18000.00 MiB`r`nllama_perf_context_print: load time = 1200.00 ms"
+        $ok = [pscustomobject]@{ HasExited = $true; ExitCode = 0 }
+        $ok | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {}
+        return $ok
+    }
+
+    $qwen4SweepReport = Join-Path $testRoot 'qwen4-auto-sweep.md'
+    $script:execTrace = @()
+    . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'sample-moe-27gb.gguf' -Repetitions 1 -ReportPath $qwen4SweepReport -LogDir $logDir
+    Assert-True ($script:execTrace.Count -eq 12) "Expected 12 bench calls (6 profiles x 2) for qwen4exp sweep, got $($script:execTrace.Count)"
+    $calls95 = @($script:execTrace | Where-Object { $_ -match '-ts 95/5\b' })
+    Assert-True ($calls95.Count -eq 2 -and ($calls95 | Where-Object { $_ -match '--poll 100\b' }).Count -eq 2) 'Heuristic 95/5 calls must carry --poll 100'
+    $calls75 = @($script:execTrace | Where-Object { $_ -match '-ts 75/25\b' })
+    Assert-True ($calls75.Count -eq 2 -and ($calls75 | Where-Object { $_ -match '--poll 100\b' }).Count -eq 0) 'Standard 75/25 profile must NOT inherit 95/5 poll 100'
+    $sweepText = Get-Content -LiteralPath $qwen4SweepReport -Raw
+    Assert-True ($sweepText.Contains('**HTP0/GPUOpenCL (95/5)**')) 'Generated sweep report missing HTP0/GPUOpenCL (95/5) rows'
+
+    $script:execTrace = @()
+    . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'sample-lfm3-1gb.gguf' -Repetitions 1 -SkipReportWrite
+    Assert-True ($script:execTrace.Count -eq 4) "Expected 4 bench calls (HTP0 + GPUOpenCL) for lfm3, got $($script:execTrace.Count)"
+
+    'BENCHMARK_PROFILE_TESTS=PASS (5 profiles + heuristic 95/5 + lfm2moe/lfm3 guard, dynamic GGUF discovery, single missing pre-check, Depth 16384, cpuSpillMiB detection, batched-bench override-kv fallback, report and rejection path)'
 } finally {
     $env:ADSP_LIBRARY_PATH = $savedAdsp
     $resolved = [IO.Path]::GetFullPath($testRoot)

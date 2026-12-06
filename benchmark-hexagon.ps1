@@ -576,7 +576,8 @@ function Invoke-BenchWithPower {
         [string]$DevArgs,
         [int]$PromptTokens,
         [int]$GenTokens,
-        [int]$Depth = 0
+        [int]$Depth = 0,
+        [int]$ProfilePoll = -1
     )
 
     if ($Depth -lt 0) {
@@ -616,8 +617,10 @@ function Invoke-BenchWithPower {
     $samples = @()
     $result = $null
 
+    $effectivePoll = if ($Poll -ge 0) { $Poll } elseif ($ProfilePoll -ge 0) { $ProfilePoll } else { -1 }
+
     if (-not $useBatchedForRun) {
-        $pollArg = if ($Poll -ge 0) { " --poll $Poll" } else { "" }
+        $pollArg = if ($effectivePoll -ge 0) { " --poll $effectivePoll" } else { "" }
         $loadArg = if ($resolvedLoadMode) { " -lm $resolvedLoadMode" } else { "" }
         $argStr = "-m `"$fullModelPath`" -ngl 999 -sm layer -fa on -b 4096 -ub 512 -t $Threads$loadArg$pollArg -p $PromptTokens -n $GenTokens -d $Depth -r $Repetitions $DevArgs -v -o json"
 
@@ -662,7 +665,7 @@ function Invoke-BenchWithPower {
             -Repetitions $Repetitions `
             -DevArgs $DevArgs `
             -LoadModeResolved $resolvedLoadMode `
-            -PollValue $Poll `
+            -PollValue $effectivePoll `
             -ThreadCount $Threads `
             -EffectiveOverrideKv $effectiveOverrideKv
 
@@ -806,6 +809,99 @@ function Resolve-BenchmarkProfiles {
     return @(@{ Name = $pName; Args = "-dev $normDev" })
 }
 
+function Import-GgufParserSafe {
+    if ('GgufModelMeta' -as [type]) { return $true }
+    $candidates = @(
+        (Join-Path $PSScriptRoot "inspect-gguf.ps1"),
+        (Join-Path $PSScriptRoot "plugins\hexagon-runtime\assets\scripts\inspect-gguf.ps1")
+    )
+    $inspectScript = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $inspectScript) { return $false }
+    try {
+        & $inspectScript -TypeOnly
+    } catch {
+        return $false
+    }
+    return ([bool]('GgufModelMeta' -as [type]))
+}
+
+function Read-GgufMetaForBenchmark([string]$ResolvedModelPath) {
+    if ([string]::IsNullOrWhiteSpace($ResolvedModelPath) -or -not (Import-GgufParserSafe)) {
+        return $null
+    }
+    try {
+        if ((Get-Item -LiteralPath $ResolvedModelPath -ErrorAction Stop).Length -lt 24) {
+            return $null
+        }
+        return [GgufModelMeta]::Parse($ResolvedModelPath)
+    } catch {
+        return $null
+    }
+}
+
+function Resolve-BenchmarkProfilesForMetadata {
+    param(
+        $Meta,
+        [array]$BaseProfiles
+    )
+
+    if ($null -eq $Meta -or [string]::IsNullOrWhiteSpace($Meta.Architecture)) {
+        return @($BaseProfiles)
+    }
+
+    $archLower = $Meta.Architecture.Trim().ToLowerInvariant()
+    $sizeGB = [Math]::Round([double]$Meta.FileSizeBytes / 1GB, 2)
+    $isMoE = ($Meta.ExpertCount -gt 0 -and $Meta.ExpertUsedCount -gt 0)
+    $quantName = if ($Meta.QuantName) { $Meta.QuantName.Trim() } else { "" }
+    $fileType = [long]$Meta.FileType
+    $isIQ4NL = ($fileType -eq 23 -or $fileType -eq 25 -or $quantName -match 'IQ4_NL')
+    $isIQQuant = ($quantName -eq "IQ-Quants" -or $quantName -match '^IQ\d' -or ($fileType -ge 19 -and $fileType -le 31 -and $fileType -ne 21))
+    $isSplitMultiShard = ($Meta.SplitCount -gt 1 -or $Meta.SplitNo -gt 0)
+
+    if ($archLower -in @("lfm2moe", "lfm3")) {
+        Write-Host "  [i] Architettura $($Meta.Architecture): split ibridi HTP0/GPUOpenCL esclusi dallo sweep automatico (crash noto 0xC0000005)." -ForegroundColor Yellow
+        return @($BaseProfiles | Where-Object { $_.Args -notmatch 'HTP0/GPUOpenCL' })
+    }
+
+    if ($isMoE -and $archLower -eq "qwen4exp" -and (-not $isIQQuant -or $isIQ4NL) -and (-not $isSplitMultiShard) -and $sizeGB -gt 22.5 -and $sizeGB -le 31.0) {
+        $alreadyHas95 = @($BaseProfiles | Where-Object { $_.Args -match '-ts\s+95/5(?:\s|$)' }).Count -gt 0
+        if ($alreadyHas95) {
+            return @($BaseProfiles)
+        }
+        $outProfiles = New-Object 'System.Collections.Generic.List[object]'
+        $inserted95 = $false
+        $heuristic95 = @{ Name = "HTP0/GPUOpenCL (95/5)"; Args = "-dev HTP0/GPUOpenCL -ts 95/5"; Poll = 100 }
+        foreach ($bp in $BaseProfiles) {
+            $outProfiles.Add($bp)
+            if (-not $inserted95 -and $bp.Args -ceq "-dev HTP0") {
+                $outProfiles.Add($heuristic95)
+                $inserted95 = $true
+            }
+        }
+        if (-not $inserted95) {
+            $outProfiles.Add($heuristic95)
+        }
+        return @($outProfiles.ToArray())
+    }
+
+    return @($BaseProfiles)
+}
+
+function Resolve-BenchmarkProfilesForModel {
+    param(
+        [string]$ResolvedModelPath,
+        [array]$BaseProfiles,
+        [string]$ExplicitDevice = "",
+        [string]$ExplicitTensorSplit = ""
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitDevice) -or -not [string]::IsNullOrWhiteSpace($ExplicitTensorSplit)) {
+        return @($BaseProfiles)
+    }
+    $meta = Read-GgufMetaForBenchmark -ResolvedModelPath $ResolvedModelPath
+    return @(Resolve-BenchmarkProfilesForMetadata -Meta $meta -BaseProfiles $BaseProfiles)
+}
+
 if (-not $PSBoundParameters.ContainsKey('Models')) {
     $Models = @(Get-DiscoveredBenchmarkModels -Directory $ModelsDir)
 }
@@ -827,13 +923,15 @@ foreach ($m in $Models) {
         Write-Host "[!] Modello non trovato o non valido in ${ModelsDir}: $m (salto tutti i profili)" -ForegroundColor Yellow
         continue
     }
-    foreach ($p in $profiles) {
+    $profilesForModel = @(Resolve-BenchmarkProfilesForModel -ResolvedModelPath $resolvedModelPath -BaseProfiles $profiles -ExplicitDevice $Device -ExplicitTensorSplit $TensorSplit)
+    foreach ($p in $profilesForModel) {
+        $profilePoll = if ($p -is [hashtable] -and $p.ContainsKey('Poll') -and $null -ne $p.Poll) { [int]$p.Poll } else { -1 }
         Write-Host "  -> [$($p.Name)] Prompt Processing (pp512$depthTag)..." -ForegroundColor Gray
-        $rPP = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 512 -GenTokens 0 -Depth $Depth
+        $rPP = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 512 -GenTokens 0 -Depth $Depth -ProfilePoll $profilePoll
         if ($rPP) { $allResults += $rPP }
 
         Write-Host "  -> [$($p.Name)] Token Generation (tg128$depthTag)..." -ForegroundColor Gray
-        $rTG = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 0 -GenTokens 128 -Depth $Depth
+        $rTG = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 0 -GenTokens 128 -Depth $Depth -ProfilePoll $profilePoll
         if ($rTG) { $allResults += $rTG }
     }
 }
