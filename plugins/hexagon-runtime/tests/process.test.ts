@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { detectDefaultPrimeCpuRange } from "../src/tuning.js";
 import {
   buildDirectArgs,
   buildRouterArgs,
@@ -361,6 +362,29 @@ device = HTP0
 n-gpu-layers = 16
 `);
     expect(parsed.models["qwen4"].nGpuLayers).toBe(16);
+  });
+
+  it("detectDefaultPrimeCpuRange rileva 6-17 solo su ARM64 con 18+ core", () => {
+    const originalArch = Object.getOwnPropertyDescriptor(process, "arch");
+    const cpusSpy = vi.spyOn(os, "cpus");
+    const fakeCpu = {} as os.CpuInfo;
+    try {
+      Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+      cpusSpy.mockReturnValue(Array.from({ length: 18 }, () => fakeCpu));
+      expect(detectDefaultPrimeCpuRange()).toBe("6-17");
+
+      cpusSpy.mockReturnValue(Array.from({ length: 8 }, () => fakeCpu));
+      expect(detectDefaultPrimeCpuRange()).toBeUndefined();
+
+      Object.defineProperty(process, "arch", { value: "x64", configurable: true });
+      cpusSpy.mockReturnValue(Array.from({ length: 18 }, () => fakeCpu));
+      expect(detectDefaultPrimeCpuRange()).toBeUndefined();
+    } finally {
+      cpusSpy.mockRestore();
+      if (originalArch) {
+        Object.defineProperty(process, "arch", originalArch);
+      }
+    }
   });
 });
 
