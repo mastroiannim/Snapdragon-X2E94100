@@ -16,7 +16,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertLoopbackHost,
-  createRuntimeBackend,
+  createResolvedBackendContext,
   formatHttpHost,
   ORCHESTRATOR_KINDS,
   parseBackendKind,
@@ -28,6 +28,7 @@ import {
 } from "./backend.js";
 import { installProviderConfig } from "./config.js";
 import {
+  needsHardRestart,
   scanModels,
   syncDiscoveredModelsToIni,
   type DiscoveredModel,
@@ -397,7 +398,12 @@ async function main(): Promise<void> {
   }
 
   if (command === "sync") {
-    const resolved = await resolveBackendConfig({
+    const paths = defaultPaths(activeWorkspace);
+    const modelsDir = flags.modelsDir ?? paths.modelsDir;
+    const iniPath = flags.iniPath ?? paths.iniPath;
+    const swapConfigPath =
+      flags.swapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: activeWorkspace });
+    const { resolved, backend } = await createResolvedBackendContext({
       backend: flags.backend,
       binPath: flags.binPath,
       host: flags.host,
@@ -406,25 +412,10 @@ async function main(): Promise<void> {
       llamaSwapExe: flags.llamaSwapExe,
       workspaceDir: activeWorkspace,
       deps: { exists: nodeDeps.exists, readFile: nodeDeps.readFile },
-    });
-    const paths = defaultPaths(activeWorkspace);
-    const modelsDir = flags.modelsDir ?? paths.modelsDir;
-    const iniPath = flags.iniPath ?? paths.iniPath;
-    const swapConfigPath =
-      flags.swapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: activeWorkspace });
-    const backend = createRuntimeBackend({
-      kind: resolved.kind,
-      workspaceDir: activeWorkspace,
-      binPath: resolved.binPath,
-      runtimeDir: resolved.binPath,
       geniexDir: paths.geniexDir,
       geniexExe: paths.geniexExe,
-      host: resolved.host,
-      port: resolved.port,
-      orchestrator: resolved.orchestrator,
-      llamaSwapExe: resolved.llamaSwapExe,
       llamaSwapConfigPath: swapConfigPath,
-      deps: nodeDeps,
+      backendDeps: nodeDeps,
     });
 
     console.log(
@@ -550,10 +541,7 @@ async function main(): Promise<void> {
       );
     }
 
-    const forceRestart = Boolean(
-      res.updatedModels?.length ||
-        (res.iniUpdated && res.addedModels.length === 0 && res.removedModels.length === 0),
-    );
+    const forceRestart = needsHardRestart(res);
     const reload = await reloadServerIfStale({
       fetch: nodeDeps.fetch,
       spawn: nodeDeps.spawn,
@@ -616,19 +604,19 @@ async function main(): Promise<void> {
       const paths = defaultPaths(activeWorkspace);
       const swapConfigPath =
         flags.swapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: activeWorkspace });
-      const backend = createRuntimeBackend({
-        kind: resolved.kind,
+      const { backend } = await createResolvedBackendContext({
+        backend: flags.backend,
+        binPath: flags.binPath,
+        host: flags.host,
+        port: flags.port,
+        orchestrator: flags.orchestrator,
+        llamaSwapExe: flags.llamaSwapExe,
         workspaceDir: activeWorkspace,
-        binPath: resolved.binPath,
-        runtimeDir: resolved.binPath,
+        deps: { exists: nodeDeps.exists, readFile: nodeDeps.readFile },
         geniexDir: paths.geniexDir,
         geniexExe: paths.geniexExe,
-        host: resolved.host,
-        port: resolved.port,
-        orchestrator: resolved.orchestrator,
-        llamaSwapExe: resolved.llamaSwapExe,
         llamaSwapConfigPath: swapConfigPath,
-        deps: nodeDeps,
+        backendDeps: nodeDeps,
       });
       status.runtime = backend.inspectRuntime
         ? await backend.inspectRuntime()

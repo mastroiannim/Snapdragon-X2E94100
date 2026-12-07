@@ -30,7 +30,7 @@ import {
   buildCandidatePool,
   buildHexagonProvider,
   DEFAULT_MODEL_ID,
-  resolveConfiguredModelRef,
+  resolveModelAssignments,
   selectBestModels,
   type ModelCandidateInfo,
 } from "./config.js";
@@ -850,27 +850,12 @@ export function createHexagonHooks(options: HookOptions): Hooks {
     let liveCatalogReached = false;
 
     if (resolved.kind === "geniex-native") {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1_500);
-      try {
-        const res = await deps.fetch(
-          `http://${formatHttpHost(resolved.host)}:${resolved.port}/v1/models`,
-          { signal: controller.signal },
-        );
-        if (res.ok) {
-          const body = (await res.json().catch(() => null)) as
-            | { data?: Array<{ id?: string }> }
-            | null;
-          if (body && Array.isArray(body.data)) {
-            liveModels = body.data.map((m) => m.id ?? "").filter(Boolean);
-            liveCatalogReached = true;
-          }
-        }
-      } catch {
-        /* endpoint esterno offline o non raggiungibile */
-      } finally {
-        clearTimeout(timer);
-      }
+      liveModels = await getLoadedModels({
+        fetch: deps.fetch,
+        host: resolved.host,
+        port: resolved.port,
+      });
+      liveCatalogReached = liveModels.length > 0;
     } else {
       if (await deps.exists(iniPath)) {
         const text = await deps.readFile(iniPath).catch(() => "");
@@ -954,29 +939,19 @@ export function createHexagonHooks(options: HookOptions): Hooks {
 
     if (selectionPool.length > 0 || hasAuthoritativeCatalog) {
       const selected = selectBestModels(selectionPool);
-      const resolveRef = (existingValue: string | undefined, discoveredId: string) =>
-        resolveConfiguredModelRef({
-          existingValue,
-          discoveredId,
-          hasRealDiscovery,
-          pruneMissingHexagonRef: hasAuthoritativeCatalog,
-          candidateMap,
-        });
-      input.model = resolveRef(input.model, selected.mainModel);
-      input.small_model = resolveRef(input.small_model, selected.smallModel);
-      const resolveAgent = (current?: string) =>
-        resolveRef(current, selected.smallModel);
-      input.agent = {
-        ...input.agent,
-        explore: {
-          ...input.agent?.explore,
-          model: resolveAgent(input.agent?.explore?.model),
-        },
-        ask: {
-          ...input.agent?.ask,
-          model: resolveAgent(input.agent?.ask?.model),
-        },
-      };
+      const assignments = resolveModelAssignments({
+        existingModel: input.model,
+        existingSmallModel: input.small_model,
+        existingAgents: input.agent,
+        selectedMainModel: selected.mainModel,
+        selectedSmallModel: selected.smallModel,
+        hasRealDiscovery,
+        pruneMissingHexagonRef: hasAuthoritativeCatalog,
+        candidateMap,
+      });
+      input.model = assignments.model;
+      input.small_model = assignments.small_model;
+      input.agent = assignments.agent;
     }
 
     if (options.autoBootstrapOnConfig) {

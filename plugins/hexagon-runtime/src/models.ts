@@ -46,6 +46,21 @@ export interface ModelDescriptor {
   status: "certified" | "untested" | "incompatible";
 }
 
+function toModelDescriptor(
+  id: string,
+  contextWindow: number,
+  device: string | undefined,
+  regStatus?: string,
+): ModelDescriptor {
+  if (regStatus === "incompatible") {
+    return { id, contextWindow, device, tested: false, status: "incompatible" };
+  }
+  if (regStatus === "certified") {
+    return { id, contextWindow, device, tested: true, status: "certified" };
+  }
+  return { id, contextWindow, device, tested: false, status: "untested" };
+}
+
 /**
  * Catalogo dinamico: sezioni INI + registro models-registry.json, senza duplicati.
  * Propaga lo stato CERTIFIED/INCOMPATIBLE empirico dal registro locale.
@@ -58,89 +73,27 @@ export function listKnownModels(
   const modelsMap = ini?.models ?? {};
   const regMap = registry ?? {};
 
-  for (const [id, contextWindow] of Object.entries(TESTED_CONTEXT_WINDOWS)) {
-    const reg = regMap[id];
-    const iniDevice = modelsMap[id]?.device;
-    if (reg?.status === "incompatible") {
-      descriptors.set(id, {
-        id,
-        contextWindow: reg.contextWindow > 0 ? reg.contextWindow : contextWindow,
-        device: reg.device || iniDevice,
-        tested: false,
-        status: "incompatible",
-      });
-    } else if (reg?.status === "certified") {
-      descriptors.set(id, {
-        id,
-        contextWindow: reg.contextWindow > 0 ? reg.contextWindow : contextWindow,
-        device: reg.device || iniDevice,
-        tested: true,
-        status: "certified",
-      });
-    } else {
-      descriptors.set(id, {
-        id,
-        contextWindow,
-        device: iniDevice,
-        tested: true,
-        status: "certified",
-      });
-    }
-  }
-
   for (const [id, config] of Object.entries(modelsMap)) {
-    if (descriptors.has(id)) continue;
     const reg = regMap[id];
-    if (reg?.status === "incompatible") {
-      descriptors.set(id, {
+    descriptors.set(
+      id,
+      toModelDescriptor(
         id,
-        contextWindow: contextWindowFor(id, ini, registry),
-        device: reg.device || config.device,
-        tested: false,
-        status: "incompatible",
-      });
-    } else if (reg?.status === "certified") {
-      descriptors.set(id, {
-        id,
-        contextWindow: contextWindowFor(id, ini, registry),
-        device: reg.device || config.device,
-        tested: true,
-        status: "certified",
-      });
-    } else {
-      descriptors.set(id, {
-        id,
-        contextWindow: contextWindowFor(id, ini, registry),
-        device: config.device,
-        tested: false,
-        status: "untested",
-      });
-    }
+        contextWindowFor(id, ini, registry),
+        reg?.device || config.device,
+        reg?.status,
+      ),
+    );
   }
 
   for (const [id, prof] of Object.entries(regMap)) {
     if (descriptors.has(id) || !prof) continue;
+    if (prof.status !== "incompatible" && prof.status !== "certified") continue;
     const ctx =
       typeof prof.contextWindow === "number" && prof.contextWindow > 0
         ? prof.contextWindow
         : DEFAULT_CONTEXT_WINDOW;
-    if (prof.status === "incompatible") {
-      descriptors.set(id, {
-        id,
-        contextWindow: ctx,
-        device: prof.device,
-        tested: false,
-        status: "incompatible",
-      });
-    } else if (prof.status === "certified") {
-      descriptors.set(id, {
-        id,
-        contextWindow: ctx,
-        device: prof.device,
-        tested: true,
-        status: "certified",
-      });
-    }
+    descriptors.set(id, toModelDescriptor(id, ctx, prof.device, prof.status));
   }
 
   return [...descriptors.values()];

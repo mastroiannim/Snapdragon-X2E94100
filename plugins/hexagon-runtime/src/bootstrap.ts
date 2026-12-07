@@ -7,14 +7,14 @@
  */
 import { basename, join } from "node:path";
 import {
-  createRuntimeBackend,
+  createResolvedBackendContext,
   pickScopedBackendOverrides,
-  resolveBackendConfig,
   type RuntimeBackend,
   type RuntimeBackendKind,
 } from "./backend.js";
 import { installProviderConfig } from "./config.js";
 import {
+  needsHardRestart,
   syncDiscoveredModelsToIni,
   type SyncModelsResult,
 } from "./discovery.js";
@@ -168,7 +168,7 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     };
   }
 
-  const resolved = await resolveBackendConfig({
+  const { resolved, backend } = await createResolvedBackendContext({
     backend: options.backend,
     binPath: options.binPath,
     host: options.host,
@@ -179,30 +179,14 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
     workspaceDir: options.workspaceDir,
     configDir: options.configDir,
     deps: { exists: deps.exists, readFile: deps.readFile },
-  });
-
-  const effectiveBinPath = options.binPath ?? resolved.configuredBinPath ?? options.runtimeDir;
-  const effectiveServerExe =
-    effectiveBinPath !== options.runtimeDir
-      ? join(effectiveBinPath, basename(options.serverExe))
-      : options.serverExe;
-  const backend = createRuntimeBackend({
-    kind: resolved.kind,
-    workspaceDir: options.workspaceDir,
-    binPath: effectiveBinPath,
-    runtimeDir: effectiveBinPath,
+    runtimeDir: options.runtimeDir,
     geniexDir: options.geniexDir,
     geniexExe: options.geniexExe,
-    serverExe: effectiveServerExe,
-    host: resolved.host,
-    port: resolved.port,
+    serverExe: options.serverExe,
     tuning: options.tuning,
-    orchestrator: resolved.orchestrator,
-    llamaSwapExe: resolved.llamaSwapExe,
     llamaSwapConfigPath,
     watchConfig: options.watchConfig,
-    env: options.env,
-    deps: {
+    backendDeps: {
       exec: deps.exec,
       fetch: deps.fetch,
       spawn: deps.spawn,
@@ -214,6 +198,12 @@ async function resolveCycleBackend(options: BootstrapCycleOptions): Promise<{
       now: deps.now,
     },
   });
+
+  const effectiveBinPath = options.binPath ?? resolved.configuredBinPath ?? options.runtimeDir;
+  const effectiveServerExe =
+    effectiveBinPath !== options.runtimeDir
+      ? join(effectiveBinPath, basename(options.serverExe))
+      : options.serverExe;
 
   const scoped = pickScopedBackendOverrides(resolved, "workspace");
 
@@ -447,10 +437,7 @@ export async function runBootstrapCycle(
     }
   }
 
-  const forceRestart = Boolean(
-    catalog.updatedModels?.length ||
-      (catalog.iniUpdated && catalog.addedModels.length === 0 && catalog.removedModels.length === 0),
-  );
+  const forceRestart = needsHardRestart(catalog);
   const ready = await backend.ensureReady({
     host,
     port,

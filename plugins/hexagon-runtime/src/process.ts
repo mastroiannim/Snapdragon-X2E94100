@@ -50,6 +50,12 @@ import {
   type SpawnFn,
   type WriteFileFn,
 } from "./types.js";
+import {
+  fetchWithTimeout,
+  formatHttpHost,
+  getCliFlagValue,
+  normalizePathForCompare,
+} from "./utils.js";
 
 export type {
   KvCacheType,
@@ -329,32 +335,14 @@ export interface ServerProbeOptions {
   timeoutMs?: number;
 }
 
-function formatHttpHostLocal(host: string): string {
-  const trimmed = host.trim();
-  if (trimmed.includes(":") && !trimmed.startsWith("[")) {
-    return `[${trimmed}]`;
-  }
-  return trimmed;
-}
-
-/**
- * True se una qualsiasi risposta HTTP arriva sulla porta router: il processo
- * e' in ascolto (anche 503 durante il warm-up del grafo HTP).
- */
 export async function isServerActive(options: ServerProbeOptions): Promise<boolean> {
-  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
+  const host = formatHttpHost(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 1_500);
   try {
-    await options.fetch(`http://${host}:${port}/health`, {
-      signal: controller.signal,
-    });
+    await fetchWithTimeout(options.fetch, `http://${host}:${port}/health`, options.timeoutMs ?? 1_500);
     return true;
   } catch {
     return false;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -394,19 +382,6 @@ export interface RouterProbe {
   identified: boolean;
 }
 
-async function fetchWithTimeout(
-  options: ServerProbeOptions,
-  url: string,
-): Promise<import("./types.js").HttpResponse> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 1_500);
-  try {
-    return await options.fetch(url, { signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function isIdentifiedHealthPayload(parsed: unknown, ok: boolean): boolean {
   if (parsed && typeof parsed === "object" && typeof (parsed as { status?: unknown }).status === "string") {
     return true;
@@ -422,12 +397,12 @@ function isIdentifiedHealthPayload(parsed: unknown, ok: boolean): boolean {
  * risponde sulla porta viene segnalato, non sovrascritto.
  */
 export async function probeRouter(options: ServerProbeOptions): Promise<RouterProbe> {
-  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
+  const host = formatHttpHost(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
   const base = `http://${host}:${port}`;
   let listening = false;
   try {
-    const models = await fetchWithTimeout(options, `${base}/v1/models`);
+    const models = await fetchWithTimeout(options.fetch, `${base}/v1/models`, options.timeoutMs ?? 1_500);
     listening = true;
     if (models.ok) {
       const body = (await models.json().catch(() => null)) as
@@ -441,7 +416,7 @@ export async function probeRouter(options: ServerProbeOptions): Promise<RouterPr
     /* nessuna risposta su /v1/models: si prova /health */
   }
   try {
-    const health = await fetchWithTimeout(options, `${base}/health`);
+    const health = await fetchWithTimeout(options.fetch, `${base}/health`, options.timeoutMs ?? 1_500);
     listening = true;
     const rawText = await health.text().catch(() => "");
     const trimmed = rawText.trim();
@@ -567,12 +542,6 @@ export interface StopServerOptions extends ManagedRouterScope {
   llamaSwapConfigPath?: string;
 }
 
-function normalizePathForCompare(pathValue: string): string {
-  const slashed = pathValue.trim().replace(/[\\/]+/g, "/");
-  const trimmed = slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
-  return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
-}
-
 /** Tokenizza una command line gestendo argomenti quotati con apici doppi o singoli. */
 export function tokenizeCommandLine(commandLine: string): string[] {
   const tokens: string[] = [];
@@ -615,19 +584,6 @@ export function tokenizeCommandLine(commandLine: string): string[] {
 
 function hasCliFlag(args: string[], flag: string): boolean {
   return args.some((a) => a === flag || a.startsWith(`${flag}=`));
-}
-
-function getCliFlagValue(args: string[], flag: string): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === flag) {
-      return args[i + 1];
-    }
-    if (arg.startsWith(`${flag}=`)) {
-      return arg.slice(flag.length + 1);
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -871,10 +827,14 @@ export async function stopServer(options: StopServerOptions): Promise<boolean> {
 export async function getLoadedModels(
   options: ServerProbeOptions,
 ): Promise<string[]> {
-  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
+  const host = formatHttpHost(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
   try {
-    const res = await fetchWithTimeout(options, `http://${host}:${port}/v1/models`);
+    const res = await fetchWithTimeout(
+      options.fetch,
+      `http://${host}:${port}/v1/models`,
+      options.timeoutMs ?? 1_500,
+    );
     if (res.ok) {
       const body = (await res.json().catch(() => null)) as
         | { data?: Array<{ id?: string }> }
@@ -945,7 +905,7 @@ export async function restartServer(
     await options.sleep(500);
   }
   const startRes = await ensureServer(options);
-  const host = formatHttpHostLocal(options.host ?? ROUTER_HOST);
+  const host = formatHttpHost(options.host ?? ROUTER_HOST);
   const port = options.port ?? ROUTER_PORT;
   const health = await waitForHealth({
     url: `http://${host}:${port}/health`,
@@ -962,6 +922,38 @@ export async function restartServer(
     reason: startRes.reason,
     health,
     loadedModels,
+  };
+}
+
+async function restartAndSummarizeReload(
+  options: ReloadIfStaleOptions,
+  runningProcs: RouterProcessInfo[],
+  managed: RouterProcessInfo[],
+  label: string,
+  missingModels: string[],
+  staleModels: string[],
+): Promise<ReloadIfStaleResult> {
+  await stopMatchedRouterProcesses(
+    runningProcs,
+    managed,
+    options.exec,
+    options.platform ?? process.platform,
+  ).catch(() => false);
+  if (options.sleep) {
+    await options.sleep(500);
+  }
+  await ensureServer(options);
+  const parts: string[] = [];
+  if (missingModels.length > 0) parts.push(`${missingModels.length} mancanti (${missingModels.join(", ")})`);
+  if (staleModels.length > 0) parts.push(`${staleModels.length} rimossi (${staleModels.join(", ")})`);
+  return {
+    reloaded: true,
+    reason:
+      parts.length > 0
+        ? `${label} riavviato per riallineare modelli: ${parts.join("; ")}`
+        : `${label} riavviato per riallineare configurazione`,
+    missingModels,
+    staleModels,
   };
 }
 
@@ -1087,28 +1079,14 @@ export async function reloadServerIfStale(
       };
     }
 
-    await stopMatchedRouterProcesses(
+    return restartAndSummarizeReload(
+      options,
       runningProcs,
       managed,
-      options.exec,
-      options.platform ?? process.platform,
-    ).catch(() => false);
-    if (options.sleep) {
-      await options.sleep(500);
-    }
-    await ensureServer(options);
-    const parts: string[] = [];
-    if (missingModels.length > 0) parts.push(`${missingModels.length} mancanti (${missingModels.join(", ")})`);
-    if (staleModels.length > 0) parts.push(`${staleModels.length} rimossi (${staleModels.join(", ")})`);
-    return {
-      reloaded: true,
-      reason:
-        parts.length > 0
-          ? `llama-swap riavviato per riallineare modelli: ${parts.join("; ")}`
-          : "llama-swap riavviato per riallineare configurazione",
+      "llama-swap",
       missingModels,
       staleModels,
-    };
+    );
   }
 
   const scope: ManagedRouterScope = {
@@ -1134,30 +1112,14 @@ export async function reloadServerIfStale(
     };
   }
 
-  // Modelli aggiunti o rimossi su Router gestito: riavvio pulito scoped
-  await stopMatchedRouterProcesses(
+  return restartAndSummarizeReload(
+    options,
     runningProcs,
     managed,
-    options.exec,
-    options.platform ?? process.platform,
-  ).catch(() => false);
-  if (options.sleep) {
-    await options.sleep(500);
-  }
-
-  await ensureServer(options);
-  const parts: string[] = [];
-  if (missingModels.length > 0) parts.push(`${missingModels.length} mancanti (${missingModels.join(", ")})`);
-  if (staleModels.length > 0) parts.push(`${staleModels.length} rimossi (${staleModels.join(", ")})`);
-  return {
-    reloaded: true,
-    reason:
-      parts.length > 0
-        ? `llama-server riavviato per riallineare modelli: ${parts.join("; ")}`
-        : "llama-server riavviato per riallineare configurazione",
+    "llama-server",
     missingModels,
     staleModels,
-  };
+  );
 }
 
 /**

@@ -276,65 +276,20 @@ export async function checkRuntime(
   deps: SyncDeps,
   options?: CheckRuntimeOptions & { resolveFromPath?: boolean },
 ): Promise<RuntimeCheck> {
-  const resolvedGeniex = await resolveGeniexExecutable(paths, deps, options);
-  if (!resolvedGeniex.found) {
-    throw new Error(
-      `geniex.exe non trovato in ${paths.geniexExe}: installare GenieX CLI ` +
-        "prima di avviare il runtime Hexagon (il plugin non puo' allineare un vendor assente).",
-    );
-  }
-  const genie = await deps.exec(resolvedGeniex.geniexExe, ["--version", "--skip-update"], {
-    cwd: resolvedGeniex.geniexDir,
-    timeoutMs: 15_000,
+  const details = await inspectRuntimeStatus(paths, deps, {
+    ...options,
+    includeSignature: false,
+    throwOnGeniexFailure: true,
   });
-  if (genie.code !== 0) {
-    throw new Error(
-      `geniex.exe --version fallito (exit ${genie.code}): ` +
-        (genie.stderr.trim() || genie.stdout.trim() || "output vuoto"),
-    );
-  }
-  const geniexHash = extractGeniexHash(`${genie.stdout}\n${genie.stderr}`);
-
-  let llamaCommit: string | null = null;
-  if (await deps.exists(paths.llamaServerExe)) {
-    const llama = await deps.exec(paths.llamaServerExe, ["--version"], {
-      cwd: paths.runtimeDir,
-      env: { ...process.env, ADSP_LIBRARY_PATH: paths.runtimeDir },
-      timeoutMs: 15_000,
-    });
-    if (llama.code === 0) {
-      llamaCommit = extractLlamaCommit(`${llama.stdout}\n${llama.stderr}`);
-    }
-  }
-
-  const missingFiles = await checkRequiredRuntimeFiles(paths.runtimeDir, deps);
-  let commitAligned = sameCommit(geniexHash, llamaCommit);
-  const scriptRes = await runSyncCheckScript(
-    { ...paths, geniexExe: resolvedGeniex.geniexExe },
-    deps,
-    { ...options, geniexDir: resolvedGeniex.geniexDir },
-  );
-  if (typeof scriptRes.commitAligned === "boolean") {
-    commitAligned = scriptRes.commitAligned;
-  }
-  for (const f of scriptRes.missingFiles) {
-    if (!missingFiles.includes(f)) missingFiles.push(f);
-  }
-
-  const hasStale = Array.isArray(scriptRes.staleFiles) && scriptRes.staleFiles.length > 0;
   return {
-    geniexHash,
-    llamaCommit,
-    commitAligned,
-    missingFiles,
-    ...(scriptRes.staleFiles !== undefined ? { staleFiles: scriptRes.staleFiles } : {}),
-    ...(scriptRes.serverRunning !== undefined ? { serverRunning: scriptRes.serverRunning } : {}),
-    ...(scriptRes.scriptError ? { scriptError: scriptRes.scriptError } : {}),
-    needsSync:
-      !commitAligned ||
-      missingFiles.length > 0 ||
-      hasStale ||
-      scriptRes.scriptAligned === false,
+    geniexHash: details.geniexHash,
+    llamaCommit: details.llamaCommit,
+    commitAligned: details.commitAligned,
+    missingFiles: details.missingFiles,
+    ...(details.staleFiles !== undefined ? { staleFiles: details.staleFiles } : {}),
+    ...(details.serverRunning !== undefined ? { serverRunning: details.serverRunning } : {}),
+    ...(details.scriptError ? { scriptError: details.scriptError } : {}),
+    needsSync: details.needsSync,
   };
 }
 
@@ -346,13 +301,24 @@ export async function checkRuntime(
 export async function inspectRuntimeStatus(
   paths: RuntimePaths,
   deps: SyncDeps,
-  options?: CheckRuntimeOptions & { resolveFromPath?: boolean },
-): Promise<RuntimeDetails> {
+  options?: CheckRuntimeOptions & {
+    resolveFromPath?: boolean;
+    includeSignature?: boolean;
+    throwOnGeniexFailure?: boolean;
+  },
+): Promise<RuntimeDetails & { scriptError?: string }> {
   const {
     geniexExe,
     geniexDir,
     found: geniexInstalled,
   } = await resolveGeniexExecutable(paths, deps, options);
+
+  if (!geniexInstalled && options?.throwOnGeniexFailure) {
+    throw new Error(
+      `geniex.exe non trovato in ${paths.geniexExe}: installare GenieX CLI ` +
+        "prima di avviare il runtime Hexagon (il plugin non puo' allineare un vendor assente).",
+    );
+  }
 
   let geniexVersion = "Non rilevato";
   let qairtVersion = "N/A";
@@ -370,10 +336,14 @@ export async function inspectRuntimeStatus(
       qairtVersion = extractLabeledField(output, "QAIRT Runtime Version") ?? "N/A";
       geniexHash = extractGeniexHash(output);
     } else {
+      const errMsg =
+        `geniex.exe --version fallito (exit ${genie.code}): ` +
+        (genie.stderr.trim() || genie.stdout.trim() || "output vuoto");
+      if (options?.throwOnGeniexFailure) {
+        throw new Error(errMsg);
+      }
       geniexVersion = "Errore lettura";
-      errors.push(
-        `geniex.exe --version fallito (exit ${genie.code}): ${genie.stderr.trim() || genie.stdout.trim() || "output vuoto"}`,
-      );
+      errors.push(errMsg);
     }
   } else {
     errors.push(`geniex.exe non trovato in ${paths.geniexExe}`);
@@ -414,7 +384,8 @@ export async function inspectRuntimeStatus(
     errors.push(scriptRes.scriptError);
   }
 
-  const catalogSignature = await readCatalogSignature(paths.runtimeDir, deps);
+  const catalogSignature =
+    options?.includeSignature === false ? "N/D" : await readCatalogSignature(paths.runtimeDir, deps);
   const hasStale = Array.isArray(scriptRes.staleFiles) && scriptRes.staleFiles.length > 0;
   const needsSync =
     !geniexInstalled ||
@@ -445,6 +416,7 @@ export async function inspectRuntimeStatus(
     missingFiles,
     ...(scriptRes.staleFiles !== undefined ? { staleFiles: scriptRes.staleFiles } : {}),
     ...(scriptRes.serverRunning !== undefined ? { serverRunning: scriptRes.serverRunning } : {}),
+    ...(scriptRes.scriptError ? { scriptError: scriptRes.scriptError } : {}),
     needsSync,
     ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
   };

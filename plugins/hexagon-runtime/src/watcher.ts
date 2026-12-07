@@ -5,6 +5,7 @@
  * GGUF non testato, avvia la qualificazione empirica in background senza bloccare la sessione.
  */
 import {
+  needsHardRestart,
   scanModels,
   syncDiscoveredModelsToIni,
   type DiscoveredModel,
@@ -146,12 +147,7 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
           orchestrator: options.orchestrator,
           llamaSwapExe: options.llamaSwapExe,
           llamaSwapConfigPath: options.llamaSwapConfigPath,
-          ...(syncRes.updatedModels?.length ||
-          (syncRes.iniUpdated &&
-            syncRes.addedModels.length === 0 &&
-            syncRes.removedModels.length === 0)
-            ? { forceRestart: true }
-            : {}),
+          ...(needsHardRestart(syncRes) ? { forceRestart: true } : {}),
           exists: options.exists,
           env: options.env,
         });

@@ -6,7 +6,6 @@
  * @ai-sdk/openai-compatible, permessi sicuri su edit/write/bash).
  */
 import { dirname, join } from "node:path";
-import { stripJsonComments, stripTrailingCommas } from "./config.js";
 import { nodeExists, nodeIsDirectory, nodeListDir, nodeReadFile } from "./os.js";
 import {
   ORCHESTRATOR_KINDS,
@@ -16,6 +15,9 @@ import {
   type ListDirFn,
   type ReadFileFn,
 } from "./types.js";
+import { isLoopbackUrl, parseJsonc } from "./utils.js";
+
+export { isLoopbackUrl } from "./utils.js";
 
 export const VALID_PERMISSION_ACTIONS = new Set(["ask", "allow", "deny"]);
 export const VALID_AGENT_MODES = new Set(["primary", "subagent", "all"]);
@@ -69,19 +71,6 @@ export function isLocalFilesystemPath(rawPath: string): boolean {
     trimmed.startsWith("/") ||
     /^~(?:[\\/]|$)/.test(trimmed)
   );
-}
-
-/** Verifica che l'URL usi protocollo HTTP e punti rigorosamente a loopback. */
-export function isLoopbackUrl(rawUrl: string): boolean {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:") return false;
-    const host = parsed.hostname.toLowerCase();
-    return host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
-  } catch {
-    return false;
-  }
 }
 
 /** Valida la struttura PermissionConfig secondo lo schema Kilo e le regole offline. */
@@ -444,8 +433,7 @@ export async function validateKiloConfig(
   let parsed: unknown;
   try {
     raw = await readFile(configPath);
-    const noBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    parsed = JSON.parse(stripTrailingCommas(stripJsonComments(noBom)));
+    parsed = parseJsonc(raw);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { valid: false, configPath, issues: [`Errore parsing JSON: ${msg}`] };

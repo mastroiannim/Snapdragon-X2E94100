@@ -7,12 +7,8 @@
  * - `geniex-native`: endpoint OpenAI-compatible servito direttamente da GenieX (solo loopback)
  */
 import { homedir } from "node:os";
-import { join } from "node:path";
-import {
-  GLOBAL_CONFIG_NAME,
-  stripJsonComments,
-  stripTrailingCommas,
-} from "./config.js";
+import { basename, join } from "node:path";
+import { GLOBAL_CONFIG_NAME } from "./config.js";
 import {
   HEALTH_INTERVAL_MS,
   HEALTH_MAX_ATTEMPTS,
@@ -67,8 +63,16 @@ import {
   type SleepFn,
   type SpawnFn,
 } from "./types.js";
-import { isLoopbackUrl } from "./validate.js";
 import type { RuntimeTuningConfig } from "./tuning.js";
+import {
+  assertLoopbackHost,
+  formatHttpHost,
+  isLoopbackUrl,
+  parseJsonc,
+  resolveScopedValue,
+} from "./utils.js";
+
+export { assertLoopbackHost, formatHttpHost } from "./utils.js";
 
 export {
   DEFAULT_BACKEND_KIND,
@@ -256,29 +260,6 @@ export function parseBackendKind(raw: string, sourceLabel?: string): RuntimeBack
   );
 }
 
-/** Formattta un hostname per l'inserimento sicuro in URL HTTP (gestendo IPv6). */
-export function formatHttpHost(host: string): string {
-  const trimmed = host.trim();
-  if (trimmed.includes(":") && !trimmed.startsWith("[")) {
-    return `[${trimmed}]`;
-  }
-  return trimmed;
-}
-
-/** Verifica rigorosamente che l'endpoint HTTP punti a loopback (127.0.0.1, localhost, ::1). */
-export function assertLoopbackHost(
-  host: string,
-  port: number,
-  contextLabel = "hexagon",
-): void {
-  const url = `http://${formatHttpHost(host)}:${port}/v1`;
-  if (!isLoopbackUrl(url)) {
-    throw new Error(
-      `Endpoint non loopback rifiutato per ${contextLabel}: ${url} (consentiti solo 127.0.0.1, localhost, ::1).`,
-    );
-  }
-}
-
 function parseEndpointBaseUrl(rawUrl: unknown): { host: string; port: number } | undefined {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return undefined;
   try {
@@ -316,8 +297,7 @@ async function readHexagonProviderOptions(
   }
   if (!raw || !raw.trim()) return undefined;
   try {
-    const noBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    const parsed = JSON.parse(stripTrailingCommas(stripJsonComments(noBom))) as unknown;
+    const parsed = parseJsonc<unknown>(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
     const provider = (parsed as Record<string, unknown>).provider;
     if (!provider || typeof provider !== "object" || Array.isArray(provider)) return undefined;
@@ -340,31 +320,6 @@ async function findFirstProviderOptions(
     if (opts) return opts;
   }
   return undefined;
-}
-
-function resolveScopedValue<T>(
-  sources: {
-    option?: string;
-    env?: string;
-    workspace?: unknown;
-    global?: unknown;
-  },
-  labels: { option: string; env: string },
-  parse: (raw: string, sourceLabel: string) => T,
-): { value?: T; source?: ConfigValueSource } {
-  const entries: Array<{ raw: unknown; source: ConfigValueSource; label: string }> = [
-    { raw: sources.option, source: "option", label: labels.option },
-    { raw: sources.env, source: "env", label: labels.env },
-    { raw: sources.workspace, source: "workspace", label: "config workspace" },
-    { raw: sources.global, source: "global", label: "config globale" },
-  ];
-  for (const entry of entries) {
-    const trimmed = typeof entry.raw === "string" ? entry.raw.trim() : "";
-    if (trimmed) {
-      return { value: parse(trimmed, entry.label), source: entry.source };
-    }
-  }
-  return {};
 }
 
 /**
@@ -609,45 +564,28 @@ async function ensureLlamaServerReady(
   return { server, ...(health ? { health } : {}), reload };
 }
 
-/**
- * Adapter `geniex-graft` (default): preserva integralmente il flusso attuale
- * di allineamento binario GenieX <-> llama.cpp e gestione llama-server.exe.
- */
-export class GeniexGraftBackend implements RuntimeBackend {
-  readonly kind = "geniex-graft" as const;
+abstract class BaseLlamaBackend {
   readonly supportsLocalIniCatalog = true;
   readonly supportsBenchmarkQualification = true;
 
-  private readonly workspaceDir: string;
-  private readonly paths: RuntimePaths;
-  private readonly geniexDir: string;
-  private readonly defaultHost: string;
-  private readonly defaultPort: number;
-  private readonly modelsMax?: number;
-  private readonly resolveFromPath?: boolean;
-  private readonly tuning?: RuntimeTuningConfig;
-  private readonly orchestrator: OrchestratorKind;
-  private readonly llamaSwapExe?: string;
-  private readonly llamaSwapConfigPath: string;
-  private readonly watchConfig?: boolean;
-  private readonly env?: NodeJS.ProcessEnv;
-  private readonly platform?: NodeJS.Platform;
-  private readonly deps: BackendDeps;
+  protected readonly workspaceDir: string;
+  protected readonly defaultHost: string;
+  protected readonly defaultPort: number;
+  protected readonly modelsMax?: number;
+  protected readonly tuning?: RuntimeTuningConfig;
+  protected readonly orchestrator: OrchestratorKind;
+  protected readonly llamaSwapExe?: string;
+  protected readonly llamaSwapConfigPath: string;
+  protected readonly watchConfig?: boolean;
+  protected readonly env?: NodeJS.ProcessEnv;
+  protected readonly platform: NodeJS.Platform;
+  protected readonly deps: BackendDeps;
 
   constructor(options: CreateRuntimeBackendOptions) {
-    const defaults = defaultPaths(options.workspaceDir);
-    const runtimeDir = options.runtimeDir ?? options.binPath ?? defaults.binPath;
     this.workspaceDir = options.workspaceDir;
-    this.geniexDir = options.geniexDir ?? defaults.geniexDir;
-    this.paths = {
-      geniexExe: options.geniexExe ?? defaults.geniexExe,
-      llamaServerExe: options.serverExe ?? join(runtimeDir, "llama-server.exe"),
-      runtimeDir,
-    };
     this.defaultHost = options.host ?? ROUTER_HOST;
     this.defaultPort = options.port ?? ROUTER_PORT;
     this.modelsMax = options.modelsMax;
-    this.resolveFromPath = options.resolveFromPath;
     this.tuning = options.tuning;
     this.orchestrator = resolveOrchestratorConfig({
       orchestrator: options.orchestrator,
@@ -658,8 +596,97 @@ export class GeniexGraftBackend implements RuntimeBackend {
       options.llamaSwapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: options.workspaceDir });
     this.watchConfig = options.watchConfig;
     this.env = options.env;
-    this.platform = options.platform;
+    this.platform = options.platform ?? process.platform;
     this.deps = options.deps;
+  }
+
+  protected ensureLlamaReady(
+    runtimeDir: string,
+    serverExe: string,
+    ctx: BackendReadyContext,
+    verifyBeforeSpawn?: () => Promise<void>,
+  ): Promise<BackendReadyResult> {
+    return ensureLlamaServerReady({
+      deps: this.deps,
+      runtimeDir,
+      serverExe,
+      host: ctx.host ?? this.defaultHost,
+      port: ctx.port ?? this.defaultPort,
+      modelsDir: ctx.modelsDir,
+      iniPath: ctx.iniPath,
+      logFile: ctx.logFile,
+      modelsMax: ctx.modelsMax ?? this.modelsMax,
+      forceRestart: ctx.forceRestart,
+      ignoreServerErrors: ctx.ignoreServerErrors,
+      tuning: ctx.tuning ?? this.tuning,
+      orchestrator: ctx.orchestrator ?? this.orchestrator,
+      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
+      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
+      watchConfig: ctx.watchConfig ?? this.watchConfig,
+      env: ctx.env ?? this.env,
+      platform: this.platform,
+      verifyBeforeSpawn,
+    });
+  }
+
+  protected restartLlamaServer(
+    runtimeDir: string,
+    serverExe: string,
+    ctx: BackendRestartContext,
+    missingSpawnMsg: string,
+  ): Promise<RestartServerResult> {
+    if (!this.deps.spawn) {
+      throw new Error(missingSpawnMsg);
+    }
+    return restartServer({
+      fetch: this.deps.fetch,
+      spawn: this.deps.spawn,
+      exec: this.deps.exec,
+      sleep: this.deps.sleep,
+      now: this.deps.now,
+      runtimeDir,
+      serverExe,
+      iniPath: ctx.iniPath,
+      modelsDir: ctx.modelsDir,
+      host: ctx.host ?? this.defaultHost,
+      port: ctx.port ?? this.defaultPort,
+      modelsMax: ctx.modelsMax ?? this.modelsMax,
+      logFile: ctx.logFile ?? defaultServerLogPath(),
+      mkdir: this.deps.mkdir,
+      platform: ctx.platform ?? this.platform,
+      tuning: ctx.tuning ?? this.tuning,
+      orchestrator: ctx.orchestrator ?? this.orchestrator,
+      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
+      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
+      watchConfig: ctx.watchConfig ?? this.watchConfig,
+      exists: this.deps.exists,
+      env: ctx.env ?? this.env,
+    });
+  }
+}
+
+/**
+ * Adapter `geniex-graft` (default): preserva integralmente il flusso attuale
+ * di allineamento binario GenieX <-> llama.cpp e gestione llama-server.exe.
+ */
+export class GeniexGraftBackend extends BaseLlamaBackend implements RuntimeBackend {
+  readonly kind = "geniex-graft" as const;
+
+  private readonly paths: RuntimePaths;
+  private readonly geniexDir: string;
+  private readonly resolveFromPath?: boolean;
+
+  constructor(options: CreateRuntimeBackendOptions) {
+    super(options);
+    const defaults = defaultPaths(options.workspaceDir);
+    const runtimeDir = options.runtimeDir ?? options.binPath ?? defaults.binPath;
+    this.geniexDir = options.geniexDir ?? defaults.geniexDir;
+    this.paths = {
+      geniexExe: options.geniexExe ?? defaults.geniexExe,
+      llamaServerExe: options.serverExe ?? join(runtimeDir, "llama-server.exe"),
+      runtimeDir,
+    };
+    this.resolveFromPath = options.resolveFromPath;
   }
 
   async checkRuntime(): Promise<RuntimeCheck> {
@@ -704,56 +731,16 @@ export class GeniexGraftBackend implements RuntimeBackend {
   }
 
   async ensureReady(ctx: BackendReadyContext): Promise<BackendReadyResult> {
-    return ensureLlamaServerReady({
-      deps: this.deps,
-      runtimeDir: this.paths.runtimeDir,
-      serverExe: this.paths.llamaServerExe,
-      host: ctx.host ?? this.defaultHost,
-      port: ctx.port ?? this.defaultPort,
-      modelsDir: ctx.modelsDir,
-      iniPath: ctx.iniPath,
-      logFile: ctx.logFile,
-      modelsMax: ctx.modelsMax ?? this.modelsMax,
-      forceRestart: ctx.forceRestart,
-      ignoreServerErrors: ctx.ignoreServerErrors,
-      tuning: ctx.tuning ?? this.tuning,
-      orchestrator: ctx.orchestrator ?? this.orchestrator,
-      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
-      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
-      watchConfig: ctx.watchConfig ?? this.watchConfig,
-      env: ctx.env ?? this.env,
-      platform: this.platform,
-    });
+    return this.ensureLlamaReady(this.paths.runtimeDir, this.paths.llamaServerExe, ctx);
   }
 
   async restart(ctx: BackendRestartContext): Promise<RestartServerResult> {
-    if (!this.deps.spawn) {
-      throw new Error("spawn non configurato per il riavvio del router llama-server");
-    }
-    return restartServer({
-      fetch: this.deps.fetch,
-      spawn: this.deps.spawn,
-      exec: this.deps.exec,
-      sleep: this.deps.sleep,
-      now: this.deps.now,
-      runtimeDir: this.paths.runtimeDir,
-      serverExe: this.paths.llamaServerExe,
-      iniPath: ctx.iniPath,
-      modelsDir: ctx.modelsDir,
-      host: ctx.host ?? this.defaultHost,
-      port: ctx.port ?? this.defaultPort,
-      modelsMax: ctx.modelsMax ?? this.modelsMax,
-      logFile: ctx.logFile ?? defaultServerLogPath(),
-      mkdir: this.deps.mkdir,
-      platform: ctx.platform ?? this.platform,
-      tuning: ctx.tuning ?? this.tuning,
-      orchestrator: ctx.orchestrator ?? this.orchestrator,
-      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
-      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
-      watchConfig: ctx.watchConfig ?? this.watchConfig,
-      exists: this.deps.exists,
-      env: ctx.env ?? this.env,
-    });
+    return this.restartLlamaServer(
+      this.paths.runtimeDir,
+      this.paths.llamaServerExe,
+      ctx,
+      "spawn non configurato per il riavvio del router llama-server",
+    );
   }
 }
 
@@ -772,46 +759,19 @@ export function parseLlamaDevicesOutput(output: string): string[] {
  * Adapter `llamacpp-native`: usa un'installazione standalone di `llama-server.exe`
  * e `llama-bench.exe` senza dipendere da `geniex.exe` ne' invocare `sync-geniex.ps1`.
  */
-export class LlamaCppNativeBackend implements RuntimeBackend {
+export class LlamaCppNativeBackend extends BaseLlamaBackend implements RuntimeBackend {
   readonly kind = "llamacpp-native" as const;
-  readonly supportsLocalIniCatalog = true;
-  readonly supportsBenchmarkQualification = true;
 
   private readonly binPath: string;
   private readonly serverExe: string;
   private readonly benchExe: string;
-  private readonly defaultHost: string;
-  private readonly defaultPort: number;
-  private readonly modelsMax?: number;
-  private readonly platform: NodeJS.Platform;
-  private readonly tuning?: RuntimeTuningConfig;
-  private readonly orchestrator: OrchestratorKind;
-  private readonly llamaSwapExe?: string;
-  private readonly llamaSwapConfigPath: string;
-  private readonly watchConfig?: boolean;
-  private readonly env?: NodeJS.ProcessEnv;
-  private readonly deps: BackendDeps;
 
   constructor(options: CreateRuntimeBackendOptions) {
+    super(options);
     const defaults = defaultPaths(options.workspaceDir);
     this.binPath = options.binPath ?? options.runtimeDir ?? defaults.binPath;
     this.serverExe = options.serverExe ?? join(this.binPath, "llama-server.exe");
     this.benchExe = options.benchExe ?? join(this.binPath, "llama-bench.exe");
-    this.defaultHost = options.host ?? ROUTER_HOST;
-    this.defaultPort = options.port ?? ROUTER_PORT;
-    this.modelsMax = options.modelsMax;
-    this.platform = options.platform ?? process.platform;
-    this.tuning = options.tuning;
-    this.orchestrator = resolveOrchestratorConfig({
-      orchestrator: options.orchestrator,
-      env: options.env,
-    });
-    this.llamaSwapExe = options.llamaSwapExe;
-    this.llamaSwapConfigPath =
-      options.llamaSwapConfigPath ?? resolveLlamaSwapConfigPath({ workspaceDir: options.workspaceDir });
-    this.watchConfig = options.watchConfig;
-    this.env = options.env;
-    this.deps = options.deps;
   }
 
   private async resolveBinary(
@@ -925,64 +885,23 @@ export class LlamaCppNativeBackend implements RuntimeBackend {
 
   async ensureReady(ctx: BackendReadyContext): Promise<BackendReadyResult> {
     const serverBin = await this.resolveBinary(this.serverExe, "llama-server");
-    return ensureLlamaServerReady({
-      deps: this.deps,
-      runtimeDir: this.binPath,
-      serverExe: serverBin.path,
-      host: ctx.host ?? this.defaultHost,
-      port: ctx.port ?? this.defaultPort,
-      modelsDir: ctx.modelsDir,
-      iniPath: ctx.iniPath,
-      logFile: ctx.logFile,
-      modelsMax: ctx.modelsMax ?? this.modelsMax,
-      forceRestart: ctx.forceRestart,
-      ignoreServerErrors: ctx.ignoreServerErrors,
-      tuning: ctx.tuning ?? this.tuning,
-      orchestrator: ctx.orchestrator ?? this.orchestrator,
-      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
-      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
-      watchConfig: ctx.watchConfig ?? this.watchConfig,
-      env: ctx.env ?? this.env,
-      platform: this.platform,
-      verifyBeforeSpawn: async () => {
-        if (!serverBin.found) {
-          throw new Error(
-            `llama-server.exe non trovato in ${this.binPath}: configurare --bin-path o HEXAGON_BIN_PATH.`,
-          );
-        }
-      },
+    return this.ensureLlamaReady(this.binPath, serverBin.path, ctx, async () => {
+      if (!serverBin.found) {
+        throw new Error(
+          `llama-server.exe non trovato in ${this.binPath}: configurare --bin-path o HEXAGON_BIN_PATH.`,
+        );
+      }
     });
   }
 
   async restart(ctx: BackendRestartContext): Promise<RestartServerResult> {
-    if (!this.deps.spawn) {
-      throw new Error("spawn non configurato per il riavvio di llama-server");
-    }
     const serverBin = await this.resolveBinary(this.serverExe, "llama-server");
-    return restartServer({
-      fetch: this.deps.fetch,
-      spawn: this.deps.spawn,
-      exec: this.deps.exec,
-      sleep: this.deps.sleep,
-      now: this.deps.now,
-      runtimeDir: this.binPath,
-      serverExe: serverBin.path,
-      iniPath: ctx.iniPath,
-      modelsDir: ctx.modelsDir,
-      host: ctx.host ?? this.defaultHost,
-      port: ctx.port ?? this.defaultPort,
-      modelsMax: ctx.modelsMax ?? this.modelsMax,
-      logFile: ctx.logFile ?? defaultServerLogPath(),
-      mkdir: this.deps.mkdir,
-      platform: ctx.platform ?? this.platform,
-      tuning: ctx.tuning ?? this.tuning,
-      orchestrator: ctx.orchestrator ?? this.orchestrator,
-      llamaSwapExe: ctx.llamaSwapExe ?? this.llamaSwapExe,
-      llamaSwapConfigPath: ctx.llamaSwapConfigPath ?? this.llamaSwapConfigPath,
-      watchConfig: ctx.watchConfig ?? this.watchConfig,
-      exists: this.deps.exists,
-      env: ctx.env ?? this.env,
-    });
+    return this.restartLlamaServer(
+      this.binPath,
+      serverBin.path,
+      ctx,
+      "spawn non configurato per il riavvio di llama-server",
+    );
   }
 }
 
@@ -1374,4 +1293,59 @@ export function createRuntimeBackend(
     case "geniex-native":
       return new GeniexNativeBackend(options);
   }
+}
+
+export interface CreateResolvedBackendContextOptions extends ResolveBackendConfigOptions {
+  runtimeDir?: string;
+  geniexDir?: string;
+  geniexExe?: string;
+  serverExe?: string;
+  modelsMax?: number;
+  resolveFromPath?: boolean;
+  tuning?: RuntimeTuningConfig;
+  llamaSwapConfigPath?: string;
+  watchConfig?: boolean;
+  platform?: NodeJS.Platform;
+  backendDeps: BackendDeps;
+}
+
+export interface ResolvedBackendContext {
+  resolved: ResolvedBackendConfig;
+  backend: RuntimeBackend;
+}
+
+/** Resolve backend config and instantiate the matching `RuntimeBackend` in one step. */
+export async function createResolvedBackendContext(
+  options: CreateResolvedBackendContextOptions,
+): Promise<ResolvedBackendContext> {
+  const resolved = await resolveBackendConfig(options);
+  const defaults = defaultPaths(options.workspaceDir);
+  const effectiveBinPath =
+    options.binPath ?? resolved.configuredBinPath ?? options.runtimeDir ?? resolved.binPath;
+  const effectiveServerExe =
+    options.serverExe && options.runtimeDir && effectiveBinPath !== options.runtimeDir
+      ? join(effectiveBinPath, basename(options.serverExe))
+      : (options.serverExe ?? join(effectiveBinPath, "llama-server.exe"));
+  const backend = createRuntimeBackend({
+    kind: resolved.kind,
+    workspaceDir: options.workspaceDir ?? defaults.workspaceDir,
+    binPath: effectiveBinPath,
+    runtimeDir: effectiveBinPath,
+    geniexDir: options.geniexDir,
+    geniexExe: options.geniexExe,
+    serverExe: effectiveServerExe,
+    host: resolved.host,
+    port: resolved.port,
+    modelsMax: options.modelsMax,
+    resolveFromPath: options.resolveFromPath,
+    tuning: options.tuning,
+    orchestrator: resolved.orchestrator,
+    llamaSwapExe: resolved.llamaSwapExe,
+    llamaSwapConfigPath: options.llamaSwapConfigPath,
+    watchConfig: options.watchConfig,
+    env: options.env,
+    platform: options.platform,
+    deps: options.backendDeps,
+  });
+  return { resolved, backend };
 }

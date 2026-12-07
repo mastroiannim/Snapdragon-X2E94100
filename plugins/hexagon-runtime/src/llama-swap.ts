@@ -9,11 +9,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { stat as fsStat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import {
-  estimateSizeGbFromId,
-  stripJsonComments,
-  stripTrailingCommas,
-} from "./config.js";
+import { estimateSizeGbFromId } from "./config.js";
 import { scanModels, type DiscoveredModel, type ScanDeps } from "./discovery.js";
 import { nodeListDir, nodeWriteFile } from "./os.js";
 import {
@@ -40,7 +36,14 @@ import {
   type ReadFileFn,
   type WriteFileFn,
 } from "./types.js";
-import { isLoopbackUrl } from "./validate.js";
+import {
+  formatHttpHost,
+  getCliFlagValue,
+  isLoopbackUrl,
+  normalizePathForCompare,
+  readKiloConfigChain,
+  resolveScopedValue,
+} from "./utils.js";
 
 export { DEFAULT_ORCHESTRATOR_KIND, ORCHESTRATOR_KINDS, type OrchestratorKind };
 
@@ -145,29 +148,18 @@ export function resolveOrchestratorConfig(options: {
   workspaceOptions?: Record<string, unknown>;
   globalOptions?: Record<string, unknown>;
 } = {}): OrchestratorKind {
-  const explicit = options.orchestrator?.trim();
-  if (explicit) {
-    return parseOrchestratorKind(explicit, "opzione/--orchestrator");
-  }
-  const envVal = (options.env ?? process.env).HEXAGON_ORCHESTRATOR?.trim();
-  if (envVal) {
-    return parseOrchestratorKind(envVal, "HEXAGON_ORCHESTRATOR");
-  }
-  const wsVal =
-    typeof options.workspaceOptions?.orchestrator === "string"
-      ? options.workspaceOptions.orchestrator.trim()
-      : "";
-  if (wsVal) {
-    return parseOrchestratorKind(wsVal, "config workspace");
-  }
-  const globalVal =
-    typeof options.globalOptions?.orchestrator === "string"
-      ? options.globalOptions.orchestrator.trim()
-      : "";
-  if (globalVal) {
-    return parseOrchestratorKind(globalVal, "config globale");
-  }
-  return DEFAULT_ORCHESTRATOR_KIND;
+  return (
+    resolveScopedValue(
+      {
+        option: options.orchestrator,
+        env: (options.env ?? process.env).HEXAGON_ORCHESTRATOR,
+        workspace: options.workspaceOptions?.orchestrator,
+        global: options.globalOptions?.orchestrator,
+      },
+      { option: "opzione/--orchestrator", env: "HEXAGON_ORCHESTRATOR" },
+      parseOrchestratorKind,
+    ).value ?? DEFAULT_ORCHESTRATOR_KIND
+  );
 }
 
 /**
@@ -195,13 +187,7 @@ export function resolveLlamaSwapConfigPath(
 }
 
 /** Formattta un host per `--listen` gestendo IPv6 con parentesi quadre. */
-export function formatListenHost(host: string): string {
-  const trimmed = host.trim();
-  if (trimmed.includes(":") && !trimmed.startsWith("[")) {
-    return `[${trimmed}]`;
-  }
-  return trimmed;
-}
+export const formatListenHost = formatHttpHost;
 
 /** Verifica rigorosamente che l'endpoint di ascolto punti solo a loopback. */
 export function assertLlamaSwapLoopback(host: string, port: number): void {
@@ -312,25 +298,6 @@ export async function resolveLlamaSwapExecutable(
       "(nessun download automatico consentito). Installare llama-swap manualmente " +
       "e impostare HEXAGON_LLAMA_SWAP_EXE oppure aggiungerlo al PATH.",
   };
-}
-
-function normalizePathForCompare(pathValue: string): string {
-  const slashed = pathValue.trim().replace(/[\\/]+/g, "/");
-  const trimmed = slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
-  return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
-}
-
-function getCliFlagValue(args: string[], flag: string): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === flag) {
-      return args[i + 1];
-    }
-    if (arg.startsWith(`${flag}=`)) {
-      return arg.slice(flag.length + 1);
-    }
-  }
-  return undefined;
 }
 
 function parseListenEndpoint(rawListen: string): { host: string; port: string } | null {
@@ -897,26 +864,16 @@ export async function resolveConfiguredSmallModel(options: {
   if (options.explicitSmallModel?.trim()) {
     return options.explicitSmallModel.trim();
   }
-  const globalBase = options.configDir ?? join(homedir(), ".config", "kilo");
-  const candidates = [
-    join(options.workspaceDir, "kilo.json"),
-    join(options.workspaceDir, "kilo.jsonc"),
-    join(globalBase, "kilo.jsonc"),
-    join(globalBase, "kilo.json"),
-  ];
-  for (const cfgPath of candidates) {
-    try {
-      if (!(await options.exists(cfgPath))) continue;
-      const raw = await options.readFile(cfgPath);
-      const noBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-      const parsed = JSON.parse(stripTrailingCommas(stripJsonComments(noBom))) as {
-        small_model?: unknown;
-      };
-      if (typeof parsed?.small_model === "string" && parsed.small_model.trim()) {
-        return parsed.small_model.trim();
-      }
-    } catch {
-      /* ignora file config illeggibile o malformato */
+  const chain = await readKiloConfigChain({
+    workspaceDir: options.workspaceDir,
+    configDir: options.configDir,
+    exists: options.exists,
+    readFile: options.readFile,
+  });
+  for (const entry of chain) {
+    const smallModel = entry.data.small_model;
+    if (typeof smallModel === "string" && smallModel.trim()) {
+      return smallModel.trim();
     }
   }
   return undefined;

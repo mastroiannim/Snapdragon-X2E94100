@@ -319,6 +319,19 @@ describe("serverEnv e resolveRuntimeTuningConfig", () => {
     ).toBe("balanced");
     expect(resolveRuntimeTuningConfig().htpOpBatch).toBe(512);
     expect(resolveRuntimeTuningConfig().qwen4Mode).toBe("efficiency");
+    expect(
+      resolveRuntimeTuningConfig(undefined, {
+        HEXAGON_KV_CACHE_TYPE: "q8_0",
+        HEXAGON_KV_CACHE_TYPE_K: "q4_0",
+      }),
+    ).toMatchObject({ cacheTypeK: "q4_0", cacheTypeV: "q8_0" });
+    expect(resolveRuntimeTuningConfig({ threads: 16 }).cpuRange).toBeUndefined();
+    expect(
+      resolveRuntimeTuningConfig(
+        { threads: 12, threadsBatch: 12 },
+        { HEXAGON_LOAD_MODE: "   ", HEXAGON_OPBATCH: "256", HEXAGON_VTCM_SIZE: "16M", HEXAGON_CPU_RANGE: "6-17", HEXAGON_CPU_STRICT: "0" },
+      ),
+    ).toMatchObject({ htpOpBatch: 256, htpVtcmSize: "16M", cpuRange: "6-17", cpuStrict: false });
   });
 
   it("supporta cpuRange/cpuStrict e n-gpu-layers per modello in INI e buildDirectArgs", () => {

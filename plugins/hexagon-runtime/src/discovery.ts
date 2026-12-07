@@ -38,6 +38,7 @@ import type {
   RuntimeBackendKind,
   WriteFileFn,
 } from "./types.js";
+import { ensureParentDir, normalizePathForCompare } from "./utils.js";
 
 export type {
   GgufMetadata,
@@ -100,8 +101,6 @@ export interface ScanDeps {
 
 export interface InspectOptions {
   parseGguf?: ParseGgufFn;
-  exec?: ExecFn;
-  scriptPath?: string;
 }
 
 export { isNonPrimarySplitFile };
@@ -415,39 +414,34 @@ export function calculateOptimalConfig(
   };
 }
 
-/** Estrae i metadati GGUF tramite parser binario nativo TS (o script PowerShell se esplicitamente richiesto). */
+/** Estrae i metadati GGUF tramite parser binario nativo TS. */
 export async function inspectGguf(
   filePath: string,
   options: InspectOptions = {},
 ): Promise<GgufMetadata> {
-  if (options.scriptPath) {
-    if (!options.exec) {
-      throw new Error(
-        `Ispezione GGUF tramite script '${options.scriptPath}' richiede options.exec`,
-      );
-    }
-    const script = options.scriptPath;
-    const result = await options.exec(
-      "powershell",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Path", filePath, "-Json"],
-      { cwd: dirname(script), timeoutMs: 30_000 },
-    );
-    if (result.code !== 0) {
-      throw new Error(
-        `Ispezione GGUF fallita su ${basename(filePath)} (exit ${result.code}): ` +
-        (result.stderr.trim() || result.stdout.trim() || "errore sconosciuto"),
-      );
-    }
-    const lines = result.stdout.trim().split(/\r?\n/).filter(Boolean);
-    const lastLine = lines[lines.length - 1] ?? "{}";
-    const parsed = JSON.parse(lastLine) as GgufMetadata & { Error?: string };
-    if (typeof parsed.Error === "string") {
-      throw new Error(`Errore GGUF: ${parsed.Error}`);
-    }
-    return parsed;
-  }
   const parser = options.parseGguf ?? parseGgufMetadata;
   return parser(filePath);
+}
+
+function buildFallbackOptimalConfig(
+  isCertified: boolean,
+  contextReason: string,
+  strategy: string,
+  resolvedTuning: ResolvedRuntimeTuningConfig,
+): OptimalConfig {
+  return {
+    device: "HTP0",
+    contextSize: isCertified ? 65_536 : 32_768,
+    contextReason,
+    strategy,
+    isMoE: false,
+    activeParamsEst: "100% dense",
+    sizeGb: 0,
+    threads: resolvedTuning.threads,
+    threadsBatch: resolvedTuning.threadsBatch,
+    batchSize: resolvedTuning.batchSize,
+    ubatchSize: resolvedTuning.ubatchSize,
+  };
 }
 
 export interface ScanOptions {
@@ -637,41 +631,23 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
 
     if (!options.skipInspection) {
       try {
-        meta = await inspectGguf(info.filePath, {
-          parseGguf: deps.parseGguf,
-          exec: deps.exec,
-          scriptPath: options.inspectScript,
-        });
+        meta = await inspectGguf(info.filePath, { parseGguf: deps.parseGguf });
         config = calculateOptimalConfig(meta, options.tuning);
       } catch {
-        config = {
-          device: "HTP0",
-          contextSize: isCertified ? 65_536 : 32_768,
-          contextReason: "Fallback: ispezione non riuscita",
-          strategy: "Fallback: ispezione non riuscita, parametri conservativi",
-          isMoE: false,
-          activeParamsEst: "100% dense",
-          sizeGb: 0,
-          threads: resolvedTuning.threads,
-          threadsBatch: resolvedTuning.threadsBatch,
-          batchSize: resolvedTuning.batchSize,
-          ubatchSize: resolvedTuning.ubatchSize,
-        };
+        config = buildFallbackOptimalConfig(
+          isCertified,
+          "Fallback: ispezione non riuscita",
+          "Fallback: ispezione non riuscita, parametri conservativi",
+          resolvedTuning,
+        );
       }
     } else {
-      config = {
-        device: "HTP0",
-        contextSize: isCertified ? 65_536 : 32_768,
-        contextReason: "Discovery veloce (ispezione saltata)",
-        strategy: "Discovery veloce (ispezione saltata)",
-        isMoE: false,
-        activeParamsEst: "100% dense",
-        sizeGb: 0,
-        threads: resolvedTuning.threads,
-        threadsBatch: resolvedTuning.threadsBatch,
-        batchSize: resolvedTuning.batchSize,
-        ubatchSize: resolvedTuning.ubatchSize,
-      };
+      config = buildFallbackOptimalConfig(
+        isCertified,
+        "Discovery veloce (ispezione saltata)",
+        "Discovery veloce (ispezione saltata)",
+        resolvedTuning,
+      );
     }
 
     const isSecondarySplit = typeof meta?.split_no === "number" && meta.split_no > 0;
@@ -955,10 +931,6 @@ function splitIniBlocks(iniText: string): {
   return { preamble, blocks };
 }
 
-function normalizePathForCompare(p: string | undefined): string {
-  return (p ?? "").replace(/[\\/]+/g, "/");
-}
-
 function hasModelMetadataChanged(
   cfg: {
     model?: string;
@@ -1199,17 +1171,19 @@ export async function syncDiscoveredModelsToIni(
       ? baseContent + "\n\n" + newSections.join("\n")
       : baseContent + "\n";
 
-  const ensureParentDir = async (targetPath: string): Promise<void> => {
+  const ensureIniParent = async (targetPath: string): Promise<void> => {
     const dir = dirname(targetPath);
     if (await deps.exists(dir)) return;
-    if (deps.mkdir) {
-      await deps.mkdir(dir);
-    } else if (deps.writeFile === nodeWriteFile) {
-      mkdirSync(dir, { recursive: true });
-    }
+    await ensureParentDir(targetPath, async (d) => {
+      if (deps.mkdir) {
+        await deps.mkdir(d);
+      } else if (deps.writeFile === nodeWriteFile) {
+        mkdirSync(d, { recursive: true });
+      }
+    });
   };
 
-  await ensureParentDir(iniPath);
+  await ensureIniParent(iniPath);
   await deps.writeFile(iniPath, updatedIniText);
 
   // Sincronizza anche %LOCALAPPDATA%/Hexagon/hexagon-models.ini se disponibile
@@ -1217,7 +1191,7 @@ export async function syncDiscoveredModelsToIni(
   if (localAppData) {
     const userIni = join(localAppData, "Hexagon", "hexagon-models.ini");
     if (userIni.toLowerCase() !== iniPath.toLowerCase()) {
-      await ensureParentDir(userIni).catch(() => { });
+      await ensureIniParent(userIni).catch(() => { });
       await deps.writeFile(userIni, updatedIniText).catch(() => { });
     }
   }
@@ -1262,4 +1236,22 @@ export async function syncDiscoveredModelsToIni(
     totalModels: remainingKeys.size + added.length,
     iniUpdated: true,
   };
+}
+
+/**
+ * True when an INI sync modified existing models or global tuning without
+ * adding/removing model IDs, requiring a hard server restart.
+ */
+export function needsHardRestart(syncRes: {
+  iniUpdated: boolean;
+  addedModels: readonly unknown[];
+  removedModels: readonly unknown[];
+  updatedModels?: readonly unknown[];
+}): boolean {
+  return Boolean(
+    syncRes.updatedModels?.length ||
+      (syncRes.iniUpdated &&
+        syncRes.addedModels.length === 0 &&
+        syncRes.removedModels.length === 0),
+  );
 }

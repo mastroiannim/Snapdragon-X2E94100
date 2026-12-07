@@ -169,31 +169,34 @@ function nonEmptyEnv(env: NodeJS.ProcessEnv, key: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function pickExplicit<T>(
-  explicitVal: unknown,
-  envKey: string,
-  env: NodeJS.ProcessEnv,
-  fieldName: string,
-  parser: (raw: unknown, sourceLabel: string) => T,
-): T | undefined {
-  if (explicitVal !== undefined) {
-    return parser(explicitVal, `opzione tuning.${fieldName}`);
-  }
-  const envVal = nonEmptyEnv(env, envKey);
-  return envVal !== undefined ? parser(envVal, envKey) : undefined;
+const parseLoadMode = (raw: unknown, src: string): LoadMode =>
+  parseEnumChoice(raw, LOAD_MODES, "loadMode", src);
+const parseKvField = (field: string) => (raw: unknown, src: string): KvCacheType =>
+  parseEnumChoice(raw, KV_CACHE_TYPES, field, src);
+const parseIntField = (field: string) => (raw: unknown, src: string): number =>
+  parsePositiveIntValue(raw, field, src);
+
+interface TuningFieldSpec<K extends keyof RuntimeTuningConfig = keyof RuntimeTuningConfig> {
+  key: K;
+  envKey: string;
+  iniKey?: string;
+  parse: (raw: unknown, sourceLabel: string) => NonNullable<RuntimeTuningConfig[K]>;
 }
 
-function pickWithIni<T>(
-  overrideVal: T | undefined,
-  iniGlobals: Record<string, string> | undefined,
-  iniKey: string,
-  parser: (raw: unknown, sourceLabel: string) => T,
-  fallback: T,
-): T {
-  if (overrideVal !== undefined) return overrideVal;
-  const rawIni = iniGlobals?.[iniKey]?.trim();
-  return rawIni ? parser(rawIni, `INI [*] ${iniKey}`) : fallback;
-}
+const TUNING_FIELD_SPECS: readonly TuningFieldSpec[] = [
+  { key: "loadMode", envKey: "HEXAGON_LOAD_MODE", iniKey: "load-mode", parse: parseLoadMode },
+  { key: "threads", envKey: "HEXAGON_THREADS", iniKey: "threads", parse: parseIntField("threads") },
+  { key: "threadsBatch", envKey: "HEXAGON_THREADS_BATCH", iniKey: "threads-batch", parse: parseIntField("threadsBatch") },
+  { key: "batchSize", envKey: "HEXAGON_BATCH_SIZE", iniKey: "batch-size", parse: parseIntField("batchSize") },
+  { key: "ubatchSize", envKey: "HEXAGON_UBATCH_SIZE", iniKey: "ubatch-size", parse: parseIntField("ubatchSize") },
+  { key: "cacheTypeK", envKey: "HEXAGON_KV_CACHE_TYPE_K", iniKey: "cache-type-k", parse: parseKvField("cacheTypeK") },
+  { key: "cacheTypeV", envKey: "HEXAGON_KV_CACHE_TYPE_V", iniKey: "cache-type-v", parse: parseKvField("cacheTypeV") },
+  { key: "htpOpBatch", envKey: "HEXAGON_OPBATCH", parse: parseIntField("htpOpBatch") },
+  { key: "htpVtcmSize", envKey: "HEXAGON_VTCM_SIZE", parse: parseVtcmSize },
+  { key: "cpuRange", envKey: "HEXAGON_CPU_RANGE", iniKey: "cpu-range", parse: parseCpuRangeValue },
+  { key: "cpuStrict", envKey: "HEXAGON_CPU_STRICT", iniKey: "cpu-strict", parse: parseCpuStrictValue },
+  { key: "qwen4Mode", envKey: "HEXAGON_QWEN4_MODE", parse: parseQwen4ModeValue },
+];
 
 /**
  * Estrae e valida esclusivamente gli override espliciti provenienti da `tuning`
@@ -205,117 +208,42 @@ export function extractExplicitTuningOverrides(
   env: NodeJS.ProcessEnv = process.env,
 ): RuntimeTuningConfig {
   const out: RuntimeTuningConfig = {};
-  const parseLm = (raw: unknown, src: string) => parseEnumChoice(raw, LOAD_MODES, "loadMode", src);
-  const parseKv = (field: string) => (raw: unknown, src: string) =>
-    parseEnumChoice(raw, KV_CACHE_TYPES, field, src);
-  const parseIntField = (field: string) => (raw: unknown, src: string) =>
-    parsePositiveIntValue(raw, field, src);
-
-  const loadMode = pickExplicit(tuning?.loadMode, "HEXAGON_LOAD_MODE", env, "loadMode", parseLm);
-  if (loadMode !== undefined) out.loadMode = loadMode;
-
-  const threads = pickExplicit(tuning?.threads, "HEXAGON_THREADS", env, "threads", parseIntField("threads"));
-  if (threads !== undefined) out.threads = threads;
-
-  const threadsBatch = pickExplicit(
-    tuning?.threadsBatch,
-    "HEXAGON_THREADS_BATCH",
-    env,
-    "threadsBatch",
-    parseIntField("threadsBatch"),
-  );
-  if (threadsBatch !== undefined) out.threadsBatch = threadsBatch;
-
-  const batchSize = pickExplicit(
-    tuning?.batchSize,
-    "HEXAGON_BATCH_SIZE",
-    env,
-    "batchSize",
-    parseIntField("batchSize"),
-  );
-  if (batchSize !== undefined) out.batchSize = batchSize;
-
-  const ubatchSize = pickExplicit(
-    tuning?.ubatchSize,
-    "HEXAGON_UBATCH_SIZE",
-    env,
-    "ubatchSize",
-    parseIntField("ubatchSize"),
-  );
-  if (ubatchSize !== undefined) out.ubatchSize = ubatchSize;
+  const outRec = out as Record<string, unknown>;
+  for (const spec of TUNING_FIELD_SPECS) {
+    const explicitVal = tuning?.[spec.key];
+    if (explicitVal !== undefined) {
+      outRec[spec.key] = spec.parse(explicitVal, `opzione tuning.${spec.key}`);
+      continue;
+    }
+    const envVal = nonEmptyEnv(env, spec.envKey);
+    if (envVal !== undefined) {
+      outRec[spec.key] = spec.parse(envVal, spec.envKey);
+    }
+  }
 
   const sharedEnvKv = nonEmptyEnv(env, "HEXAGON_KV_CACHE_TYPE");
-  const parsedSharedKv =
-    sharedEnvKv !== undefined
-      ? parseEnumChoice(sharedEnvKv, KV_CACHE_TYPES, "cacheType", "HEXAGON_KV_CACHE_TYPE")
-      : undefined;
-
-  const cacheTypeK =
-    pickExplicit(
-      tuning?.cacheTypeK,
-      "HEXAGON_KV_CACHE_TYPE_K",
-      env,
-      "cacheTypeK",
-      parseKv("cacheTypeK"),
-    ) ?? parsedSharedKv;
-  if (cacheTypeK !== undefined) out.cacheTypeK = cacheTypeK;
-
-  const cacheTypeV =
-    pickExplicit(
-      tuning?.cacheTypeV,
-      "HEXAGON_KV_CACHE_TYPE_V",
-      env,
-      "cacheTypeV",
-      parseKv("cacheTypeV"),
-    ) ?? parsedSharedKv;
-  if (cacheTypeV !== undefined) out.cacheTypeV = cacheTypeV;
-
-  const htpOpBatch = pickExplicit(
-    tuning?.htpOpBatch,
-    "HEXAGON_OPBATCH",
-    env,
-    "htpOpBatch",
-    parseIntField("htpOpBatch"),
-  );
-  if (htpOpBatch !== undefined) out.htpOpBatch = htpOpBatch;
-
-  const htpVtcmSize = pickExplicit(
-    tuning?.htpVtcmSize,
-    "HEXAGON_VTCM_SIZE",
-    env,
-    "htpVtcmSize",
-    parseVtcmSize,
-  );
-  if (htpVtcmSize !== undefined) out.htpVtcmSize = htpVtcmSize;
-
-  const cpuRange = pickExplicit(
-    tuning?.cpuRange,
-    "HEXAGON_CPU_RANGE",
-    env,
-    "cpuRange",
-    parseCpuRangeValue,
-  );
-  if (cpuRange !== undefined) out.cpuRange = cpuRange;
-
-  const cpuStrict = pickExplicit(
-    tuning?.cpuStrict,
-    "HEXAGON_CPU_STRICT",
-    env,
-    "cpuStrict",
-    parseCpuStrictValue,
-  );
-  if (cpuStrict !== undefined) out.cpuStrict = cpuStrict;
-
-  const qwen4Mode = pickExplicit(
-    tuning?.qwen4Mode,
-    "HEXAGON_QWEN4_MODE",
-    env,
-    "qwen4Mode",
-    parseQwen4ModeValue,
-  );
-  if (qwen4Mode !== undefined) out.qwen4Mode = qwen4Mode;
+  if (sharedEnvKv !== undefined) {
+    const parsedSharedKv = parseEnumChoice(sharedEnvKv, KV_CACHE_TYPES, "cacheType", "HEXAGON_KV_CACHE_TYPE");
+    if (out.cacheTypeK === undefined) out.cacheTypeK = parsedSharedKv;
+    if (out.cacheTypeV === undefined) out.cacheTypeV = parsedSharedKv;
+  }
 
   return out;
+}
+
+const TUNING_SPEC_BY_KEY = new Map<keyof RuntimeTuningConfig, TuningFieldSpec>(
+  TUNING_FIELD_SPECS.map((s) => [s.key, s]),
+);
+
+function resolveWithIni<K extends keyof RuntimeTuningConfig>(
+  overrides: RuntimeTuningConfig,
+  iniGlobals: Record<string, string> | undefined,
+  key: K,
+): RuntimeTuningConfig[K] | undefined {
+  if (overrides[key] !== undefined) return overrides[key];
+  const spec = TUNING_SPEC_BY_KEY.get(key)!;
+  const rawIni = iniGlobals?.[spec.iniKey!]?.trim();
+  return rawIni ? (spec.parse(rawIni, `INI [*] ${spec.iniKey}`) as RuntimeTuningConfig[K]) : undefined;
 }
 
 /**
@@ -328,77 +256,21 @@ export function resolveRuntimeTuningConfig(
   iniGlobals?: Record<string, string>,
 ): ResolvedRuntimeTuningConfig {
   const overrides = extractExplicitTuningOverrides(tuning, env);
-  const parseLm = (raw: unknown, src: string) => parseEnumChoice(raw, LOAD_MODES, "loadMode", src);
-  const parseKv = (field: string) => (raw: unknown, src: string) =>
-    parseEnumChoice(raw, KV_CACHE_TYPES, field, src);
-  const parseIntField = (field: string) => (raw: unknown, src: string) =>
-    parsePositiveIntValue(raw, field, src);
+  const loadMode = resolveWithIni(overrides, iniGlobals, "loadMode") ?? DEFAULT_RUNTIME_TUNING.loadMode;
+  const threads = resolveWithIni(overrides, iniGlobals, "threads") ?? DEFAULT_RUNTIME_TUNING.threads;
+  const threadsBatch = resolveWithIni(overrides, iniGlobals, "threadsBatch") ?? DEFAULT_RUNTIME_TUNING.threadsBatch;
+  const batchSize = resolveWithIni(overrides, iniGlobals, "batchSize") ?? DEFAULT_RUNTIME_TUNING.batchSize;
+  const ubatchSize = resolveWithIni(overrides, iniGlobals, "ubatchSize") ?? DEFAULT_RUNTIME_TUNING.ubatchSize;
+  const cacheTypeK = resolveWithIni(overrides, iniGlobals, "cacheTypeK");
+  const cacheTypeV = resolveWithIni(overrides, iniGlobals, "cacheTypeV");
 
-  const loadMode = pickWithIni(
-    overrides.loadMode,
-    iniGlobals,
-    "load-mode",
-    parseLm,
-    DEFAULT_RUNTIME_TUNING.loadMode,
-  );
-  const threads = pickWithIni(
-    overrides.threads,
-    iniGlobals,
-    "threads",
-    parseIntField("threads"),
-    DEFAULT_RUNTIME_TUNING.threads,
-  );
-  const threadsBatch = pickWithIni(
-    overrides.threadsBatch,
-    iniGlobals,
-    "threads-batch",
-    parseIntField("threadsBatch"),
-    DEFAULT_RUNTIME_TUNING.threadsBatch,
-  );
-  const batchSize = pickWithIni(
-    overrides.batchSize,
-    iniGlobals,
-    "batch-size",
-    parseIntField("batchSize"),
-    DEFAULT_RUNTIME_TUNING.batchSize,
-  );
-  const ubatchSize = pickWithIni(
-    overrides.ubatchSize,
-    iniGlobals,
-    "ubatch-size",
-    parseIntField("ubatchSize"),
-    DEFAULT_RUNTIME_TUNING.ubatchSize,
-  );
-  const cacheTypeK = pickWithIni<KvCacheType | undefined>(
-    overrides.cacheTypeK,
-    iniGlobals,
-    "cache-type-k",
-    parseKv("cacheTypeK"),
-    undefined,
-  );
-  const cacheTypeV = pickWithIni<KvCacheType | undefined>(
-    overrides.cacheTypeV,
-    iniGlobals,
-    "cache-type-v",
-    parseKv("cacheTypeV"),
-    undefined,
-  );
-
-  const rawCpuRange = pickWithIni<string | undefined>(
-    overrides.cpuRange,
-    iniGlobals,
-    "cpu-range",
-    parseCpuRangeValue,
-    threads <= 12 && threadsBatch <= 12 ? detectDefaultPrimeCpuRange() : undefined,
-  );
+  const rawCpuRange =
+    resolveWithIni(overrides, iniGlobals, "cpuRange") ??
+    (threads <= 12 && threadsBatch <= 12 ? detectDefaultPrimeCpuRange() : undefined);
   const cpuRange = rawCpuRange === "none" ? undefined : rawCpuRange;
-  const cpuStrict = pickWithIni<boolean | undefined>(
-    overrides.cpuStrict,
-    iniGlobals,
-    "cpu-strict",
-    parseCpuStrictValue,
-    cpuRange !== undefined ? true : undefined,
-  );
+  const cpuStrict =
+    resolveWithIni(overrides, iniGlobals, "cpuStrict") ??
+    (cpuRange !== undefined ? true : undefined);
 
   return {
     loadMode,

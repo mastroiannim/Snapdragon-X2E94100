@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { tool } from "@kilocode/plugin";
 import {
-  createRuntimeBackend,
+  createResolvedBackendContext,
   pickScopedBackendOverrides,
   resolveBackendConfig,
   type ConfigValueSource,
@@ -130,20 +130,18 @@ export function createHexagonTools(deps: HexagonToolDeps) {
     const paths = defaultPaths(deps.workspaceDir);
     const exists = deps.exists ?? nodeExists;
     const spawn = options.defaultSpawn ? (deps.spawn ?? nodeSpawn) : deps.spawn;
-    const resolved = await resolveBackendConfig({
-      backend: typeof deps.backend === "string" ? deps.backend : undefined,
-      binPath: deps.binPath,
-      host: deps.host,
-      port: deps.port,
-      orchestrator: deps.orchestrator,
-      llamaSwapExe: deps.llamaSwapExe,
-      env: deps.env,
-      workspaceDir: deps.workspaceDir,
-      configDir: deps.configDir,
-      deps: { exists, readFile: deps.readFile },
-    });
-
     if (deps.backend && typeof deps.backend === "object") {
+      const resolved = await resolveBackendConfig({
+        binPath: deps.binPath,
+        host: deps.host,
+        port: deps.port,
+        orchestrator: deps.orchestrator,
+        llamaSwapExe: deps.llamaSwapExe,
+        env: deps.env,
+        workspaceDir: deps.workspaceDir,
+        configDir: deps.configDir,
+        deps: { exists, readFile: deps.readFile },
+      });
       return {
         backend: deps.backend,
         host: deps.host ?? ROUTER_HOST,
@@ -162,20 +160,21 @@ export function createHexagonTools(deps: HexagonToolDeps) {
       };
     }
 
-    const backend = createRuntimeBackend({
-      kind: resolved.kind,
+    const { resolved, backend } = await createResolvedBackendContext({
+      backend: typeof deps.backend === "string" ? deps.backend : undefined,
+      binPath: deps.binPath,
+      host: deps.host,
+      port: deps.port,
+      orchestrator: deps.orchestrator,
+      llamaSwapExe: deps.llamaSwapExe,
+      env: deps.env,
       workspaceDir: deps.workspaceDir,
-      binPath: resolved.binPath,
-      runtimeDir: resolved.binPath,
+      configDir: deps.configDir,
+      deps: { exists, readFile: deps.readFile },
       geniexDir: paths.geniexDir,
       geniexExe: paths.geniexExe,
-      host: resolved.host,
-      port: resolved.port,
-      orchestrator: resolved.orchestrator,
-      llamaSwapExe: resolved.llamaSwapExe,
       llamaSwapConfigPath: deps.llamaSwapConfigPath,
-      env: deps.env,
-      deps: {
+      backendDeps: {
         exec: deps.exec,
         fetch: deps.fetch,
         spawn,

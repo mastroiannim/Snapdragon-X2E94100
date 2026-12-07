@@ -1187,4 +1187,51 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     expect(result.metrics?.genTokPerSec).toBe(22.2);
     expect(result.candidates?.[1].nGpuLayers).toBe(8);
   });
+
+  it("aggrega errori di tutti i candidati inclusi nGpuLayers quando autoTune fallisce", async () => {
+    const exec = vi.fn(async () => ({ code: 1, stdout: "", stderr: "boom" }));
+    const profile = await qualifyModel({
+      model: {
+        id: "sample-heavy-moe",
+        fileName: "sample-heavy-moe.gguf",
+        filePath: "/virtual/sample-heavy-moe.gguf",
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: "95,5",
+        poll: 100,
+        contextWindow: 65_536,
+        status: "untested",
+        strategy: "heavy moe",
+        sizeGb: 26,
+        isMoE: true,
+        metadata: {
+          architecture: "qwen4exp",
+          model_name: "sample-heavy-moe",
+          context_length: 65_536,
+          embedding_length: 4096,
+          block_count: 32,
+          head_count: 32,
+          head_count_kv: 8,
+          expert_count: 16,
+          expert_used_count: 2,
+          sliding_window: 0,
+          file_type: 2,
+          file_size_bytes: 26 * 1024 ** 3,
+          size_gb: 26,
+          quant_name: "Q4_0",
+          is_moe: true,
+        },
+      },
+      workspaceDir: "/virtual/ws",
+      exec,
+      readFile: async () => "{}",
+      writeFile: async () => {},
+      exists: async () => true,
+      mkdir: async () => {},
+      registryPath: "/virtual/registry.json",
+      autoTune: true,
+    });
+    expect(profile.status).toBe("incompatible");
+    expect(profile.error).toContain("(-ngl 8)");
+    expect(profile.error).toContain("(95,5)");
+  });
 });

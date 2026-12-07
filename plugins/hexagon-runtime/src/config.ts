@@ -38,6 +38,9 @@ import type {
   RuntimeBackendKind,
   WriteFileFn,
 } from "./types.js";
+import { normalizePathForCompare, parseJsonc } from "./utils.js";
+
+export { stripJsonComments, stripTrailingCommas } from "./utils.js";
 
 export const DEFAULT_MODEL_ID = "default";
 export const LEGACY_DEFAULT_MODEL_IDS: ReadonlySet<string> = new Set([
@@ -474,116 +477,12 @@ export interface SetupResult {
   orchestrator?: OrchestratorKind;
 }
 
-/**
- * Rimuove commenti // o /* da file JSONC prima del parsing standard JSON,
- * preservando integralmente stringhe quotate (es. URL "https://...") ed escape.
- */
-export function stripJsonComments(text: string): string {
-  let out = "";
-  let inString = false;
-  const len = text.length;
-
-  for (let i = 0; i < len; i++) {
-    const ch = text[i];
-    if (inString) {
-      out += ch;
-      if (ch === "\\") {
-        if (i + 1 < len) {
-          out += text[++i];
-        }
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-
-    const next = text[i + 1];
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < len && text[i] !== "\r" && text[i] !== "\n") {
-        i++;
-      }
-      i--;
-      continue;
-    }
-
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < len && !(text[i] === "*" && text[i + 1] === "/")) {
-        i++;
-      }
-      i++;
-      continue;
-    }
-
-    out += ch;
-  }
-
-  return out;
-}
-
-/**
- * Rimuove le trailing commas prima di `}` o `]` in JSON/JSONC,
- * preservando integralmente le stringhe quotate.
- */
-export function stripTrailingCommas(text: string): string {
-  let out = "";
-  let inString = false;
-  const len = text.length;
-
-  for (let i = 0; i < len; i++) {
-    const ch = text[i];
-    if (inString) {
-      out += ch;
-      if (ch === "\\") {
-        if (i + 1 < len) {
-          out += text[++i];
-        }
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-
-    if (ch === ",") {
-      let j = i + 1;
-      while (j < len && /\s/.test(text[j])) {
-        j++;
-      }
-      if (j < len && (text[j] === "}" || text[j] === "]")) {
-        continue;
-      }
-    }
-
-    out += ch;
-  }
-
-  return out;
-}
-
 function formatBackupTimestamp(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return (
     `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
     `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
   );
-}
-
-function normalizePathForCompare(p: string): string {
-  const normalized = resolve(p).replace(/[\\/]+/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
 /** Verifica se `binPath` coincide con il percorso predefinito (`%USERPROFILE%/llama-cpp/llama-bin-win-cpu-arm64`). */
@@ -688,11 +587,9 @@ export async function installProviderConfig(
   }
 
   if (fileExisted) {
-    const raw = originalRaw ?? "";
-    const noBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(stripTrailingCommas(stripJsonComments(noBom)));
+      parsed = parseJsonc(originalRaw ?? "");
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       throw new Error(
@@ -841,60 +738,27 @@ export async function installProviderConfig(
     options.discoveredModels !== undefined ||
     (resolvedBackend === "geniex-native" && options.liveModels !== undefined);
 
-  const resolveModelField = (
-    existingValue: string | undefined,
-    explicitOverride: string | undefined,
-    discoveredId: string,
-  ): string =>
-    resolveConfiguredModelRef({
-      existingValue,
-      explicitOverride,
-      discoveredId,
-      hasRealDiscovery,
-      pruneMissingHexagonRef,
-      candidateMap,
-    });
-
-  const resolvedMainRef = resolveModelField(
-    existing.model,
-    options.mainModel,
-    mainModel,
-  );
-  const resolvedSmallRef = resolveModelField(
-    existing.small_model,
-    options.smallModel,
-    smallModel,
-  );
-
-  const existingAgents = existing.agent ?? {};
-  const mergedAgents: NonNullable<KiloConfig["agent"]> = {
-    ...existingAgents,
-    explore: {
-      ...existingAgents.explore,
-      model: resolveModelField(
-        existingAgents.explore?.model,
-        options.smallModel,
-        smallModel,
-      ),
-    },
-    ask: {
-      ...existingAgents.ask,
-      model: resolveModelField(
-        existingAgents.ask?.model,
-        options.smallModel,
-        smallModel,
-      ),
-    },
-  };
+  const assignments = resolveModelAssignments({
+    existingModel: existing.model,
+    existingSmallModel: existing.small_model,
+    existingAgents: existing.agent,
+    explicitMainModel: options.mainModel,
+    explicitSmallModel: options.smallModel,
+    selectedMainModel: mainModel,
+    selectedSmallModel: smallModel,
+    hasRealDiscovery,
+    pruneMissingHexagonRef,
+    candidateMap,
+  });
 
   const mergedConfig: KiloConfig = {
     $schema: existing.$schema ?? "https://app.kilo.ai/config.json",
     ...existing,
     plugin: mergedPlugins,
     provider: mergedProviders,
-    model: resolvedMainRef,
-    small_model: resolvedSmallRef,
-    agent: mergedAgents,
+    model: assignments.model,
+    small_model: assignments.small_model,
+    agent: assignments.agent,
     ...(existing.permission === undefined
       ? {
           permission: {
@@ -949,5 +813,65 @@ export async function installProviderConfig(
     smallModel,
     ...(resolvedBackend ? { backend: resolvedBackend } : {}),
     ...(resolvedOrchestrator ? { orchestrator: resolvedOrchestrator } : {}),
+  };
+}
+
+export function resolveModelAssignments(options: {
+  existingModel?: string;
+  existingSmallModel?: string;
+  existingAgents?: Record<string, { model?: string; [key: string]: unknown } | undefined>;
+  explicitMainModel?: string;
+  explicitSmallModel?: string;
+  selectedMainModel: string;
+  selectedSmallModel: string;
+  hasRealDiscovery: boolean;
+  pruneMissingHexagonRef: boolean;
+  candidateMap: Map<string, ModelCandidateInfo>;
+}): {
+  model: string;
+  small_model: string;
+  agent: NonNullable<KiloConfig["agent"]>;
+} {
+  const resolveField = (
+    existingValue: string | undefined,
+    explicitOverride: string | undefined,
+    discoveredId: string,
+  ): string =>
+    resolveConfiguredModelRef({
+      existingValue,
+      explicitOverride,
+      discoveredId,
+      hasRealDiscovery: options.hasRealDiscovery,
+      pruneMissingHexagonRef: options.pruneMissingHexagonRef,
+      candidateMap: options.candidateMap,
+    });
+
+  const existingAgents = options.existingAgents ?? {};
+  return {
+    model: resolveField(options.existingModel, options.explicitMainModel, options.selectedMainModel),
+    small_model: resolveField(
+      options.existingSmallModel,
+      options.explicitSmallModel,
+      options.selectedSmallModel,
+    ),
+    agent: {
+      ...existingAgents,
+      explore: {
+        ...existingAgents.explore,
+        model: resolveField(
+          existingAgents.explore?.model,
+          options.explicitSmallModel,
+          options.selectedSmallModel,
+        ),
+      },
+      ask: {
+        ...existingAgents.ask,
+        model: resolveField(
+          existingAgents.ask?.model,
+          options.explicitSmallModel,
+          options.selectedSmallModel,
+        ),
+      },
+    },
   };
 }
