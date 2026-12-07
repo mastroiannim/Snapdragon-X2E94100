@@ -58,30 +58,26 @@ jobs:
       - name: Verify setup-kilo.ps1 and launch-kilo.ps1 without Python in PATH
         shell: powershell
         run: .\tests\kilo-cli-no-python.ps1
-      - name: Check duplicate script parity (root vs plugin assets)
+      - name: Check canonical plugin asset scripts
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $pairs = @(
+          $canonical = @(
             'benchmark-hexagon.ps1',
+            'hexagon-common.psm1',
             'runtime-update.psm1',
             'sync-geniex.ps1'
           )
-          foreach ($name in $pairs) {
-            $rootFile = Join-Path '.' $name
+          foreach ($name in $canonical) {
             $assetFile = Join-Path 'plugins\hexagon-runtime\assets\scripts' $name
-            if (-not (Test-Path -LiteralPath $rootFile -PathType Leaf)) {
-              throw "Missing root script: $rootFile"
-            }
             if (-not (Test-Path -LiteralPath $assetFile -PathType Leaf)) {
-              throw "Missing plugin asset script: $assetFile"
+              throw "Missing canonical plugin asset script: $assetFile"
             }
-            $rootHash = (Get-FileHash -LiteralPath $rootFile -Algorithm SHA256).Hash
-            $assetHash = (Get-FileHash -LiteralPath $assetFile -Algorithm SHA256).Hash
-            if ($rootHash -ne $assetHash) {
-              throw "Duplicate script parity mismatch for '$name': root ($rootHash) != plugin asset ($assetHash)"
-            }
-            Write-Host "OK parity: $name ($rootHash)"
+            Write-Host "OK canonical asset: $assetFile"
+          }
+          $policyFile = 'plugins\hexagon-runtime\assets\hardware-policy.json'
+          if (-not (Test-Path -LiteralPath $policyFile -PathType Leaf)) {
+            throw "Missing hardware policy file: $policyFile"
           }
           $inspectAsset = 'plugins\hexagon-runtime\assets\scripts\inspect-gguf.ps1'
           if (-not (Test-Path -LiteralPath $inspectAsset -PathType Leaf)) {
@@ -91,4 +87,4 @@ jobs:
           if ($launcherRaw -match 'public\s+class\s+GgufModelMeta') {
             throw 'launch-hexagon.ps1 must load inspect-gguf.ps1 instead of duplicating GgufModelMeta'
           }
-          Write-Host 'OK shared GGUF parser parity verified.'
+          Write-Host 'OK canonical plugin assets verified.'

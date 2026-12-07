@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('hexagon-update-tests-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
-$modulePath = Join-Path (Split-Path $PSScriptRoot -Parent) 'runtime-update.psm1'
+$modulePath = Join-Path (Split-Path $PSScriptRoot -Parent) 'plugins\hexagon-runtime\assets\scripts\runtime-update.psm1'
 $script:passed = 0
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem

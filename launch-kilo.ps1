@@ -74,36 +74,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PluginCli = Join-Path $ScriptDir "plugins\hexagon-runtime\dist\cli.js"
-
-function Invoke-CliCaptured([string]$NodePath, [string[]]$CliArgs) {
-    $prevEAP = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $output = & $NodePath $PluginCli @CliArgs 2>&1 | ForEach-Object { "$_" }
-        return @{
-            Code = $LASTEXITCODE
-            Lines = @($output)
-            Text = ($output -join "`n")
-        }
-    } finally {
-        $ErrorActionPreference = $prevEAP
-    }
-}
-
-# Rimuove i path moduli di PowerShell 7 (pwsh) prima di lanciare powershell.exe 5.1,
-# evitando lo shadowing di Microsoft.PowerShell.Utility (Get-FileHash) e Security.
-function Get-WindowsPowerShellModulePath([string]$ModulePath) {
-    if ([string]::IsNullOrWhiteSpace($ModulePath)) { return $ModulePath }
-    $ps7Pattern = '(?i)(?:^|[\\/])PowerShell[\\/](?:Modules|\d[^\\/]*[\\/]Modules)(?:[\\/]|$)|(?:^|[\\/])Microsoft\.PowerShell(?:Preview)?_[^\\/]*[\\/]Modules(?:[\\/]|$)'
-    $entries = @($ModulePath -split ';')
-    if (-not ($entries | Where-Object { $_ -match $ps7Pattern })) { return $ModulePath }
-    $kept = @($entries | Where-Object { $_ -and $_ -notmatch $ps7Pattern })
-    if ($kept.Count -eq 0 -and $env:SystemRoot) {
-        $sysModules = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
-        if (Test-Path -LiteralPath $sysModules -PathType Container) { $kept = @($sysModules) }
-    }
-    return ($kept -join ';')
-}
+Import-Module (Join-Path $ScriptDir "plugins\hexagon-runtime\assets\scripts\hexagon-common.psm1") -Force
 
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host " HEXAGON LOCAL CODING AGENT (Kilo Code + Hexagon GGUF)" -ForegroundColor Cyan
@@ -161,7 +132,7 @@ $statusCliArgs = @("status", "--check-runtime") + $sharedScopeArgs
 if ($GenerateConfigOnly) {
     Write-Host " * Endpoint Router:   $BaseUrl" -ForegroundColor Green
     Write-Host " * Sincronizzazione:  Aggiornamento kilo.json via plugin TS..." -ForegroundColor Gray
-    $setupRes = Invoke-CliCaptured $NodeCmd.Source $setupArgs
+    $setupRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $setupArgs
     if ($setupRes.Code -ne 0) {
         Write-Error "cli.js setup fallito (exit $($setupRes.Code)): $($setupRes.Text)"
         exit 1
@@ -190,7 +161,7 @@ $resolvedOrchestrator = if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { 
 $resolvedBinPath = if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $BinPath.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) { $env:HEXAGON_BIN_PATH.Trim() } else { "" }
 
 if (-not $CheckOnly) {
-    $preStatusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
+    $preStatusRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $statusCliArgs
     if ($preStatusRes.Code -eq 0 -and $preStatusRes.Text.Trim()) {
         try {
             $preStatusObj = $preStatusRes.Text | ConvertFrom-Json
@@ -206,7 +177,7 @@ if (-not $CheckOnly) {
 if ($IsOnline -and -not $CheckOnly -and -not $NoAutoStart -and $resolvedBackend -ne "geniex-native") {
     $syncArgs = @("sync") + $sharedScopeArgs
     if ($EffectiveModelsDir -ne "") { $syncArgs += @("--models-dir", $EffectiveModelsDir) }
-    $syncRes = Invoke-CliCaptured $NodeCmd.Source $syncArgs
+    $syncRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $syncArgs
     if ($syncRes.Code -ne 0) {
         Write-Warning "Sincronizzazione catalogo router non riuscita (exit $($syncRes.Code)): $($syncRes.Text)"
     } else {
@@ -223,28 +194,19 @@ if ($IsOnline -and -not $CheckOnly -and -not $NoAutoStart -and $resolvedBackend 
 if (-not $IsOnline) {
     if ($CheckOnly) {
         Write-Host " * Stato Router:      Offline" -ForegroundColor Yellow
-        $valRes = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
+        $valRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli @("validate", "--workspace", $ScriptDir)
         if ($valRes.Code -eq 0) {
             Write-Host " * Stato kilo.json:   Valido (offline/loopback)" -ForegroundColor Green
         } else {
             Write-Host " * Stato kilo.json:   Non valido" -ForegroundColor Red
             $valRes.Lines | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
         }
-        $statusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
+        $statusRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $statusCliArgs
         if ($statusRes.Code -eq 0 -and $statusRes.Text.Trim()) {
             try {
                 $statusObj = $statusRes.Text | ConvertFrom-Json
-                if ($statusObj.runtime) {
-                    $rt = $statusObj.runtime
-                    $rtBackend = if ($statusObj.backend) { [string]$statusObj.backend } elseif ($rt.backend) { [string]$rt.backend } else { "geniex-graft" }
-                    if ($rtBackend -eq "llamacpp-native") {
-                        Write-Host " * Runtime llama.cpp: $(if ($rt.llamaServerInstalled) { "Pronto" } else { "Assente" }) ($($rt.binPath))" -ForegroundColor $(if ($rt.llamaServerInstalled) { "Green" } else { "Yellow" })
-                    } elseif ($rtBackend -eq "geniex-native") {
-                        Write-Host " * Runtime GenieX:    Backend geniex-native ($(if ($rt.geniexInstalled) { "CLI presente" } else { "CLI assente" }))" -ForegroundColor $(if ($rt.geniexInstalled) { "Green" } else { "Yellow" })
-                    } else {
-                        Write-Host " * Runtime GenieX:    $(if ($rt.commitAligned) { "Allineato" } else { "Disallineato" }) (GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit))" -ForegroundColor $(if ($rt.commitAligned) { "Green" } else { "Yellow" })
-                    }
-                }
+                $rtLine = Format-RuntimeStatusLine $statusObj
+                if ($rtLine) { Write-Host $rtLine.Text -ForegroundColor $rtLine.Color }
             } catch { }
         }
         Write-Host "Verifica completata: Router Hexagon non in esecuzione su $BaseUrl."
@@ -265,7 +227,7 @@ if (-not $IsOnline) {
     if ($resolvedOrchestrator -eq "llama-swap") {
         $syncArgs = @("sync") + $sharedScopeArgs
         if ($EffectiveModelsDir -ne "") { $syncArgs += @("--models-dir", $EffectiveModelsDir) }
-        $syncRes = Invoke-CliCaptured $NodeCmd.Source $syncArgs
+        $syncRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $syncArgs
         if ($syncRes.Code -ne 0) {
             Write-Error "Avvio orchestratore llama-swap fallito (exit $($syncRes.Code)): $($syncRes.Text)"
             exit 1
@@ -334,7 +296,7 @@ if (-not $CheckOnly) {
         -not (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf)
     )
     if (-not $needsWorkspaceSetup) {
-        $existingVal = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
+        $existingVal = Invoke-CliCaptured $NodeCmd.Source $PluginCli @("validate", "--workspace", $ScriptDir)
         if ($existingVal.Code -ne 0) {
             $needsWorkspaceSetup = $true
         } elseif ($Port -ne 18803 -or $BindHost -ne "127.0.0.1") {
@@ -352,13 +314,13 @@ if (-not $CheckOnly) {
 
     if ($needsWorkspaceSetup) {
         Write-Host " * Sincronizzazione:  Aggiornamento kilo.json via plugin TS..." -ForegroundColor Gray
-        $setupRes = Invoke-CliCaptured $NodeCmd.Source $setupArgs
+        $setupRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $setupArgs
         if ($setupRes.Code -ne 0) {
             if (-not (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf)) {
                 Write-Error "cli.js setup fallito (exit $($setupRes.Code)) e kilo.json assente: $($setupRes.Text)"
                 exit 1
             }
-            $valCheck = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
+            $valCheck = Invoke-CliCaptured $NodeCmd.Source $PluginCli @("validate", "--workspace", $ScriptDir)
             if ($valCheck.Code -ne 0) {
                 Write-Error "cli.js setup fallito (exit $($setupRes.Code)) e kilo.json non valido: $($setupRes.Text)"
                 exit 1
@@ -396,14 +358,14 @@ if (($DisplayModel -eq "" -or $SmallModel -eq "") -and (Test-Path -LiteralPath $
 }
 
 if ($CheckOnly) {
-    $valRes = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
+    $valRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli @("validate", "--workspace", $ScriptDir)
     if ($valRes.Code -ne 0) {
         Write-Host "`nErrori di validazione rilevati in kilo.json:" -ForegroundColor Red
         $valRes.Lines | ForEach-Object { Write-Host " $_" -ForegroundColor Red }
         exit 1
     }
 
-    $statusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
+    $statusRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $statusCliArgs
     if ($statusRes.Code -ne 0) {
         Write-Error "cli.js status --check-runtime ha restituito codice $($statusRes.Code): $($statusRes.Text)"
         exit 1
@@ -414,18 +376,8 @@ if ($CheckOnly) {
     Write-Host " * Stato kilo.json:   Valido (offline/loopback)" -ForegroundColor Green
     $routerState = if ($statusObj.router.ready) { "Pronto" } elseif ($statusObj.router.active) { "Warm-up" } else { "Offline" }
     Write-Host " * Router live:       $routerState ($($statusObj.loadedModels.Count) modelli, latenza $($statusObj.latencyMs) ms)" -ForegroundColor Green
-    if ($statusObj.runtime) {
-        $rt = $statusObj.runtime
-        $rtBackend = if ($statusObj.backend) { [string]$statusObj.backend } elseif ($rt.backend) { [string]$rt.backend } else { "geniex-graft" }
-        if ($rtBackend -eq "llamacpp-native") {
-            Write-Host " * Runtime llama.cpp: $(if ($rt.llamaServerInstalled) { "Pronto" } else { "Assente" }) ($($rt.binPath))" -ForegroundColor $(if ($rt.llamaServerInstalled) { "Green" } else { "Yellow" })
-        } elseif ($rtBackend -eq "geniex-native") {
-            Write-Host " * Runtime GenieX:    Backend geniex-native ($(if ($rt.endpointReady) { "endpoint pronto" } else { "endpoint non pronto" }))" -ForegroundColor $(if ($rt.endpointReady) { "Green" } else { "Yellow" })
-        } else {
-            $rtOk = [bool]$rt.commitAligned -and [bool]$rt.allFilesAligned
-            Write-Host " * Runtime GenieX:    $(if ($rtOk) { "Allineato" } else { "Disallineato" }) (GenieX=$($rt.geniexHash), llama=$($rt.llamaCommit), firma=$($rt.catalogSignature))" -ForegroundColor $(if ($rtOk) { "Green" } else { "Yellow" })
-        }
-    }
+    $rtLine = Format-RuntimeStatusLine $statusObj
+    if ($rtLine) { Write-Host $rtLine.Text -ForegroundColor $rtLine.Color }
     $KiloJsonPath = Join-Path $ScriptDir "kilo.json"
     if (Test-Path -LiteralPath $KiloJsonPath -PathType Leaf) {
         $cfgObj = Get-Content -LiteralPath $KiloJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -444,77 +396,51 @@ if ($Agent) {
 }
 Write-Host "========================================================`n" -ForegroundColor Cyan
 
+$kiloArgs = @()
 if ($Message -ne "") {
-    Write-Host "Esecuzione prompt singolo non interattivo..." -ForegroundColor Cyan
-    $runArgs = @("run", $Message)
-    if ($ExplicitModel -ne "") {
-        $runArgs += @("-m", $ExplicitModel)
-    }
-    if ($Agent) {
-        $runArgs += @("--agent", $Agent)
-    }
-    if ($Pure) {
-        $runArgs += "--pure"
-    }
-    $prevHexModelsDir = $env:HEXAGON_MODELS_DIR
-    try {
-        if ($EffectiveModelsDir -ne "") {
-            $env:HEXAGON_MODELS_DIR = $EffectiveModelsDir
-        }
-        & $KiloCmd.Source @runArgs
-        exit $LASTEXITCODE
-    } finally {
-        if ($EffectiveModelsDir -ne "") {
-            if ($null -eq $prevHexModelsDir) {
-                Remove-Item Env:HEXAGON_MODELS_DIR -ErrorAction SilentlyContinue
-            } else {
-                $env:HEXAGON_MODELS_DIR = $prevHexModelsDir
-            }
-        }
-    }
-} else {
-    $startArgs = @()
-    if ($ExplicitModel -ne "") {
-        $startArgs += @("-m", $ExplicitModel)
-    }
-    if ($Agent) {
-        $startArgs += @("--agent", $Agent)
-    }
-    if ($Pure) {
-        $startArgs += "--pure"
-    }
-    $prevTitle = $null
-    try {
-        $prevTitle = $Host.UI.RawUI.WindowTitle
-        $Host.UI.RawUI.WindowTitle = "Hexagon / Kilo Code - Caricamento in corso..."
-    } catch { }
-    Write-Host "Avvio TUI Kilo Code (caricamento plugin e indice progetto, attendere qualche secondo)..." -ForegroundColor Cyan
+    $kiloArgs += @("run", $Message)
+}
+if ($ExplicitModel -ne "") { $kiloArgs += @("-m", $ExplicitModel) }
+if ($Agent) { $kiloArgs += @("--agent", $Agent) }
+if ($Pure) { $kiloArgs += "--pure" }
 
-    # kilo.cmd esegue `title %COMSPEC%` prima di lanciare node, azzerando il titolo finestra.
-    # Se disponibile, invochiamo direttamente l'entrypoint Node di @kilocode/cli.
-    $kiloEntry = Join-Path (Split-Path -Parent $KiloCmd.Source) "node_modules\@kilocode\cli\bin\kilo"
-    $prevHexModelsDir = $env:HEXAGON_MODELS_DIR
-    try {
-        if ($EffectiveModelsDir -ne "") {
-            $env:HEXAGON_MODELS_DIR = $EffectiveModelsDir
-        }
+$prevHexModelsDir = $env:HEXAGON_MODELS_DIR
+$prevTitle = $null
+$kiloExit = 0
+try {
+    if ($EffectiveModelsDir -ne "") {
+        $env:HEXAGON_MODELS_DIR = $EffectiveModelsDir
+    }
+    if ($Message -ne "") {
+        Write-Host "Esecuzione prompt singolo non interattivo..." -ForegroundColor Cyan
+        & $KiloCmd.Source @kiloArgs
+        $kiloExit = $LASTEXITCODE
+    } else {
+        try {
+            $prevTitle = $Host.UI.RawUI.WindowTitle
+            $Host.UI.RawUI.WindowTitle = "Hexagon / Kilo Code - Caricamento in corso..."
+        } catch { }
+        Write-Host "Avvio TUI Kilo Code (caricamento plugin e indice progetto, attendere qualche secondo)..." -ForegroundColor Cyan
+        # kilo.cmd esegue `title %COMSPEC%` prima di lanciare node, azzerando il titolo finestra.
+        # Se disponibile, invochiamo direttamente l'entrypoint Node di @kilocode/cli.
+        $kiloEntry = Join-Path (Split-Path -Parent $KiloCmd.Source) "node_modules\@kilocode\cli\bin\kilo"
         if ($NodeCmd -and (Test-Path -LiteralPath $kiloEntry -PathType Leaf)) {
-            & $NodeCmd.Source $kiloEntry @startArgs
+            & $NodeCmd.Source $kiloEntry @kiloArgs
         } else {
-            & $KiloCmd.Source @startArgs
+            & $KiloCmd.Source @kiloArgs
         }
         $kiloExit = $LASTEXITCODE
-    } finally {
-        if ($EffectiveModelsDir -ne "") {
-            if ($null -eq $prevHexModelsDir) {
-                Remove-Item Env:HEXAGON_MODELS_DIR -ErrorAction SilentlyContinue
-            } else {
-                $env:HEXAGON_MODELS_DIR = $prevHexModelsDir
-            }
-        }
-        if ($null -ne $prevTitle) {
-            try { $Host.UI.RawUI.WindowTitle = $prevTitle } catch { }
+    }
+} finally {
+    if ($EffectiveModelsDir -ne "") {
+        if ($null -eq $prevHexModelsDir) {
+            Remove-Item Env:HEXAGON_MODELS_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:HEXAGON_MODELS_DIR = $prevHexModelsDir
         }
     }
-    exit $kiloExit
+    if ($null -ne $prevTitle) {
+        try { $Host.UI.RawUI.WindowTitle = $prevTitle } catch { }
+    }
 }
+exit $kiloExit

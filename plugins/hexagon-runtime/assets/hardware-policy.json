@@ -1,0 +1,35 @@
+{
+  "memoryBandsGb": {
+    "denseCompactMax": 6.0,
+    "openclGuardMax": 13.5,
+    "moeGpuMax": 22.5,
+    "heavyMoeMax": 31.0
+  },
+  "primeCpuRange": {
+    "minCores": 18,
+    "arch": "arm64",
+    "range": "6-17"
+  },
+  "quirks": {
+    "noHybridSplitArchs": ["lfm2moe", "lfm3"],
+    "preTokenizerOverrides": {
+      "qwen4": "tokenizer.ggml.pre=str:qwen35"
+    }
+  },
+  "heavyMoeProfiles": {
+    "efficiency": {
+      "devices": "HTP0,GPUOpenCL",
+      "tensorSplit": "95,5",
+      "poll": 100
+    },
+    "balanced": {
+      "devices": "HTP0",
+      "nGpuLayers": 8,
+      "poll": 100
+    },
+    "throughput": {
+      "devices": "none",
+      "nGpuLayers": 0
+    }
+  }
+}

@@ -261,9 +261,11 @@ public class HexagonCliFixture {
     $portableWs = Join-Path $root 'portable-ws'
     [void][IO.Directory]::CreateDirectory((Join-Path $portableWs '.kilo\agents'))
     [void][IO.Directory]::CreateDirectory((Join-Path $portableWs 'plugins\hexagon-runtime\dist'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $portableWs 'plugins\hexagon-runtime\assets\scripts'))
     Copy-Item -LiteralPath (Join-Path $repo 'launch-kilo.ps1') -Destination (Join-Path $portableWs 'launch-kilo.ps1')
     Copy-Item -Path (Join-Path $repo '.kilo\agents\*.md') -Destination (Join-Path $portableWs '.kilo\agents')
     Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\dist\*') -Destination (Join-Path $portableWs 'plugins\hexagon-runtime\dist') -Recurse -Force
+    Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\assets\scripts\*') -Destination (Join-Path $portableWs 'plugins\hexagon-runtime\assets\scripts') -Recurse -Force
     $portableCfgObj = [ordered]@{
         '$schema'   = 'https://app.kilo.ai/config.json'
         plugin      = @('./plugins/hexagon-runtime')

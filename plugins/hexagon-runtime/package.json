@@ -10,6 +10,7 @@
   },
   "files": [
     "dist",
+    "assets/hardware-policy.json",
     "assets/scripts/*.ps1",
     "assets/scripts/*.psm1"
   ],

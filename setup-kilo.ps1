@@ -50,6 +50,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PluginCli = Join-Path $ScriptDir "plugins\hexagon-runtime\dist\cli.js"
+Import-Module (Join-Path $ScriptDir "plugins\hexagon-runtime\assets\scripts\hexagon-common.psm1") -Force
 
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host " SETUP E VERIFICA PREREQUISITI: HEXAGON LOCAL CODING AGENT" -ForegroundColor Cyan
@@ -72,21 +73,6 @@ function Report-Check([string]$Name, [bool]$Ok, [string]$Details = "") {
 function Report-Warn([string]$Name, [string]$Details = "") {
     Write-Host " [ATTENZ]  $Name $(if ($Details) { "($Details)" })" -ForegroundColor Yellow
     $script:Warnings++
-}
-
-function Invoke-CliCaptured([string]$NodePath, [string[]]$CliArgs) {
-    $prevEAP = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $output = & $NodePath $PluginCli @CliArgs 2>&1 | ForEach-Object { "$_" }
-        return @{
-            Code = $LASTEXITCODE
-            Lines = @($output)
-            Text = ($output -join "`n")
-        }
-    } finally {
-        $ErrorActionPreference = $prevEAP
-    }
 }
 
 # 1. Piattaforma e Architettura
@@ -115,7 +101,7 @@ if ($HasPluginCli) {
     if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $statusCliArgs += @("--bin-path", $BinPath.Trim()) }
     if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $statusCliArgs += @("--orchestrator", $Orchestrator.Trim()) }
     if (-not [string]::IsNullOrWhiteSpace($LlamaSwapExe)) { $statusCliArgs += @("--llama-swap-exe", $LlamaSwapExe.Trim()) }
-    $statusRes = Invoke-CliCaptured $NodeCmd.Source $statusCliArgs
+    $statusRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $statusCliArgs
     if ($statusRes.Code -eq 0 -and $statusRes.Text.Trim()) {
         try {
             $statusObj = $statusRes.Text | ConvertFrom-Json
@@ -204,10 +190,7 @@ $ModelsExist = Test-Path -LiteralPath $EffectiveModelsDir -PathType Container
 $GgufCount = 0
 if ($ModelsExist) {
     $GgufCount = @(Get-ChildItem -LiteralPath $EffectiveModelsDir -Filter "*.gguf" -File -Recurse -ErrorAction SilentlyContinue |
-        Where-Object {
-            $_.Name -notmatch '(?i)(?:^mmproj|-mmproj)' -and
-            -not ($_.Name -match '-(\d+)-of-(\d+)\.gguf$' -and [int]$Matches[1] -gt 1)
-        }).Count
+        Where-Object { -not (Test-AuxiliaryGguf $_.Name) }).Count
 }
 if ($EffectiveBackend -eq "geniex-native" -and $statusObj -and $statusObj.loadedModels -and @($statusObj.loadedModels).Count -gt 0) {
     $exposedCount = @($statusObj.loadedModels).Count
@@ -225,7 +208,7 @@ if (-not (Test-Path $KiloJsonPath) -and -not $CheckOnly) {
         if (-not [string]::IsNullOrWhiteSpace($BinPath)) { $setupCliArgs += @("--bin-path", $BinPath.Trim()) }
         if (-not [string]::IsNullOrWhiteSpace($Orchestrator)) { $setupCliArgs += @("--orchestrator", $Orchestrator.Trim()) }
         if (-not [string]::IsNullOrWhiteSpace($LlamaSwapExe)) { $setupCliArgs += @("--llama-swap-exe", $LlamaSwapExe.Trim()) }
-        $setupRes = Invoke-CliCaptured $NodeCmd.Source $setupCliArgs
+        $setupRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli $setupCliArgs
         if ($setupRes.Code -ne 0) {
             Report-Warn "Generazione kilo.json" $setupRes.Text
         }
@@ -238,7 +221,7 @@ Report-Check "File configurazione kilo.json" $KiloJsonExists "Percorso: $KiloJso
 $OfflineValid = $false
 $OfflineIssues = @()
 if ($KiloJsonExists -and $HasPluginCli) {
-    $valRes = Invoke-CliCaptured $NodeCmd.Source @("validate", "--workspace", $ScriptDir)
+    $valRes = Invoke-CliCaptured $NodeCmd.Source $PluginCli @("validate", "--workspace", $ScriptDir)
     if ($valRes.Code -eq 0) {
         $OfflineValid = $true
     } else {
@@ -248,23 +231,6 @@ if ($KiloJsonExists -and $HasPluginCli) {
     $OfflineIssues += "kilo.json mancante"
 } else {
     $OfflineIssues += "cli.js non disponibile"
-}
-if ($VerifyOffline -and $OfflineValid -and $KiloJsonExists) {
-    try {
-        $cfgJson = Get-Content -LiteralPath $KiloJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($cfgJson.provider) {
-            foreach ($prop in $cfgJson.provider.PSObject.Properties) {
-                $baseUrl = [string]$prop.Value.options.baseURL
-                if ($baseUrl -and $baseUrl -notmatch '^https?://(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(/|$)') {
-                    $OfflineValid = $false
-                    $OfflineIssues += "Endpoint non-loopback per provider '$($prop.Name)': $baseUrl"
-                }
-            }
-        }
-    } catch {
-        $OfflineValid = $false
-        $OfflineIssues += "Impossibile analizzare kilo.json per verifica offline: $($_.Exception.Message)"
-    }
 }
 $OfflineDetail = if ($OfflineValid -and $VerifyOffline) {
     "Verifica rigorosa offline/loopback superata"
