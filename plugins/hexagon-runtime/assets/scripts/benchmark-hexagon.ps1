@@ -23,6 +23,7 @@
 )
 
 $ErrorActionPreference = "Stop"
+Import-Module (Join-Path $PSScriptRoot "hexagon-common.psm1") -Force
 if ($Depth -lt 0) {
     throw "Valore -Depth non valido: '$Depth' (atteso intero >= 0)."
 }
@@ -45,46 +46,9 @@ function Resolve-LoadMode([string]$RequestedLoadMode) {
 }
 $resolvedLoadMode = Resolve-LoadMode $LoadMode
 
-function Resolve-BenchmarkPrimeCpuAffinity([string]$RequestedRange, [string]$RequestedStrict) {
-    $rawRange = if (-not [string]::IsNullOrWhiteSpace($RequestedRange)) {
-        $RequestedRange
-    } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_CPU_RANGE)) {
-        $env:HEXAGON_CPU_RANGE
-    } else {
-        ""
-    }
-    $cleanRange = $rawRange.Trim().ToLowerInvariant()
-    if ($cleanRange -in @("none", "off")) {
-        return [PSCustomObject]@{ CpuRange = ""; CpuStrict = "" }
-    }
-    if (-not $cleanRange) {
-        $arch = $env:PROCESSOR_ARCHITECTURE
-        $cores = [Environment]::ProcessorCount
-        if ($cores -ge 18 -and $arch -match '(?i)arm64|aarch64') {
-            $cleanRange = "6-17"
-        }
-    }
-    $rawStrict = if (-not [string]::IsNullOrWhiteSpace($RequestedStrict)) {
-        $RequestedStrict
-    } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_CPU_STRICT)) {
-        $env:HEXAGON_CPU_STRICT
-    } else {
-        ""
-    }
-    $cleanStrict = if ($cleanRange) {
-        $normStrict = if ($rawStrict) { $rawStrict.Trim().ToLowerInvariant() } else { "1" }
-        if ($normStrict -in @("1", "true", "on")) { "1" }
-        elseif ($normStrict -in @("0", "false", "off")) { "0" }
-        else { throw "Valore -CpuStrict non valido '$rawStrict': atteso 0 o 1." }
-    } else { "" }
-    return [PSCustomObject]@{
-        CpuRange  = $cleanRange
-        CpuStrict = $cleanStrict
-    }
-}
-$resolvedBenchAffinity = Resolve-BenchmarkPrimeCpuAffinity $CpuRange $CpuStrict
-$EffectiveCpuRange = $resolvedBenchAffinity.CpuRange
-$EffectiveCpuStrict = $resolvedBenchAffinity.CpuStrict
+$resolvedBenchAffinity = Resolve-PrimeCpuAffinity $CpuRange $CpuStrict
+$EffectiveCpuRange = if ($resolvedBenchAffinity.CpuRange) { $resolvedBenchAffinity.CpuRange } else { "" }
+$EffectiveCpuStrict = if ($resolvedBenchAffinity.CpuStrict) { $resolvedBenchAffinity.CpuStrict } else { "" }
 
 $env:ADSP_LIBRARY_PATH = $BinPath
 if (-not $env:GGML_HEXAGON_OPBATCH) {
@@ -193,11 +157,9 @@ function Get-FallbackOverrideKvFromStderr([string]$StderrText) {
     $preMatch = [regex]::Match($StderrText, "unknown pre-tokenizer type:\s*'([^']+)'", [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     if (-not $preMatch.Success) { return $null }
     $unknownPre = $preMatch.Groups[1].Value.Trim().ToLowerInvariant()
-    $knownPreOverrides = @{
-        "qwen4" = "tokenizer.ggml.pre=str:qwen35"
-    }
-    if ($knownPreOverrides.ContainsKey($unknownPre)) {
-        return $knownPreOverrides[$unknownPre]
+    $overrides = (Get-HexagonHardwarePolicy).quirks.preTokenizerOverrides
+    if ($overrides -and $overrides.PSObject.Properties[$unknownPre]) {
+        return [string]$overrides.PSObject.Properties[$unknownPre].Value
     }
     return $null
 }
@@ -472,159 +434,6 @@ function Invoke-CapturedProcessWithPmic {
     }
 }
 
-function Normalize-BackendLabel([string]$Raw) {
-    $clean = $Raw.Trim()
-    $upper = $clean.ToUpperInvariant()
-    if ($upper.StartsWith("HTP")) { return $upper }
-    if ($upper -eq "OPENCL" -or $upper -eq "GPUOPENCL") { return "GPUOpenCL" }
-    if ($upper.StartsWith("CPU")) { return "CPU" }
-    return $clean
-}
-
-function Parse-LlamaBenchStderr([string]$StderrText, [double]$BenchWallMs, $EvalTotalMs, [string]$SourceName) {
-    $layersByDevice = [ordered]@{}
-    $seenLayers = New-Object 'System.Collections.Generic.HashSet[int]'
-    $modelBuffers = [ordered]@{}
-    $kvBuffers = [ordered]@{}
-    $computeBuffers = [ordered]@{}
-    $layersOffloaded = $null
-    $layersTotal = $null
-    $htpArch = $null
-    $dma64 = $null
-    $loadTimeMs = $null
-
-    foreach ($line in ($StderrText -split "\r?\n")) {
-        $t = $line.Trim()
-        if (-not $t) { continue }
-
-        if ($t -match 'Hexagon backend.*?arch=([A-Za-z0-9._-]+)') {
-            $htpArch = $Matches[1]
-            $dma64 = ($t -match 'dma64=1')
-        } elseif ($t -match 'ggml-hex:\s*Hexagon Arch version\s+([A-Za-z0-9._-]+)(?:,\s*DMA64\s+(enabled|disabled))?') {
-            $htpArch = $Matches[1]
-            if ($Matches[2]) {
-                $dma64 = ($Matches[2] -ieq 'enabled')
-            }
-        }
-        if ($t -match 'layer\s+(\d+)\s+assigned to device\s+([A-Za-z0-9_-]+)') {
-            $idx = [int]$Matches[1]
-            if ($seenLayers.Add($idx)) {
-                $dev = Normalize-BackendLabel $Matches[2]
-                $prev = if ($layersByDevice.Contains($dev)) { [int]$layersByDevice[$dev] } else { 0 }
-                $layersByDevice[$dev] = $prev + 1
-            }
-            continue
-        }
-        if ($t -match 'load_tensors:\s+offloaded\s+(\d+)/(\d+)\s+layers') {
-            $layersOffloaded = [int]$Matches[1]
-            $layersTotal = [int]$Matches[2]
-            continue
-        }
-        if ($t -match 'load_tensors:\s+([A-Za-z0-9_-]+)\s+model buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*MiB') {
-            $dev = Normalize-BackendLabel $Matches[1]
-            $val = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
-            $prev = if ($modelBuffers.Contains($dev)) { [double]$modelBuffers[$dev] } else { 0.0 }
-            $modelBuffers[$dev] = [math]::Round(($prev + $val), 2)
-            continue
-        }
-        if ($t -match 'llama_kv_cache:\s+([A-Za-z0-9_-]+)\s+KV buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*MiB') {
-            $dev = Normalize-BackendLabel $Matches[1]
-            $val = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
-            if (-not $kvBuffers.Contains($dev) -or $val -gt [double]$kvBuffers[$dev]) {
-                $kvBuffers[$dev] = [math]::Round($val, 2)
-            }
-            continue
-        }
-        if ($t -match 'sched_reserve:\s+([A-Za-z0-9_-]+)\s+compute buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*MiB') {
-            $dev = Normalize-BackendLabel $Matches[1]
-            $val = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
-            if (-not $computeBuffers.Contains($dev) -or $val -gt [double]$computeBuffers[$dev]) {
-                $computeBuffers[$dev] = [math]::Round($val, 2)
-            }
-            continue
-        }
-        if ($t -match 'load time\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*ms') {
-            $loadTimeMs = [math]::Round([double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture), 2)
-        }
-    }
-
-    if ($null -eq $layersTotal -and $layersByDevice.Count -gt 0) {
-        $sumAll = 0
-        $cpuCount = if ($layersByDevice.Contains("CPU")) { [int]$layersByDevice["CPU"] } else { 0 }
-        foreach ($v in $layersByDevice.Values) { $sumAll += [int]$v }
-        $layersTotal = $sumAll
-        $layersOffloaded = $sumAll - $cpuCount
-    }
-
-    $offloadPercent = if ($null -ne $layersTotal -and $layersTotal -gt 0 -and $null -ne $layersOffloaded) {
-        [math]::Round(($layersOffloaded * 100.0) / $layersTotal, 2)
-    } else { $null }
-
-    $cpuCountVal = if ($layersByDevice.Contains("CPU")) { [int]$layersByDevice["CPU"] } else { 0 }
-    $hasHtpHostBuffer = $false
-    foreach ($bufKey in $modelBuffers.Keys) {
-        if ($bufKey -imatch '^HTP\d+-HOST$') {
-            $hasHtpHostBuffer = $true
-            break
-        }
-    }
-    $cpuModelMiB = if ($modelBuffers.Contains("CPU")) { [double]$modelBuffers["CPU"] } else { 0.0 }
-    $hasCpuTensorSpill = $hasHtpHostBuffer -and ($cpuModelMiB -gt 0.0)
-    $cpuSpillMiB = if ($hasCpuTensorSpill) { [math]::Round($cpuModelMiB, 2) } else { $null }
-
-    $totalModelMiB = 0.0
-    foreach ($val in $modelBuffers.Values) { $totalModelMiB += [double]$val }
-    $accelModelMiB = [math]::Max(0.0, $totalModelMiB - $cpuModelMiB)
-    $cpuOnlyModelBuffer = ($totalModelMiB -gt 0.0) -and ($cpuModelMiB -gt 0.0) -and ($accelModelMiB -eq 0.0)
-    $cpuOnlyComputeBuffer = $computeBuffers.Contains("CPU") -and ($computeBuffers.Count -eq 1)
-
-    $cpuFallback = ($cpuCountVal -gt 0) -or
-        ($null -ne $layersTotal -and $layersTotal -gt 0 -and $null -ne $layersOffloaded -and $layersOffloaded -lt $layersTotal) -or
-        $hasCpuTensorSpill -or
-        $cpuOnlyModelBuffer -or
-        $cpuOnlyComputeBuffer
-
-    $warmUpMs = if ($null -ne $loadTimeMs) {
-        $loadTimeMs
-    } elseif ($null -ne $EvalTotalMs -and $BenchWallMs -gt $EvalTotalMs) {
-        [math]::Round([math]::Max(0.0, $BenchWallMs - [double]$EvalTotalMs), 2)
-    } else {
-        $null
-    }
-
-    $hasOffload = ($layersByDevice.Count -gt 0) -or ($null -ne $layersOffloaded) -or ($modelBuffers.Count -gt 0) -or ($null -ne $htpArch)
-    $offloadObj = if ($hasOffload) {
-        [ordered]@{
-            layersOffloaded   = $layersOffloaded
-            layersTotal       = $layersTotal
-            offloadPercent    = $offloadPercent
-            layersByDevice    = $layersByDevice
-            modelBuffersMiB   = $modelBuffers
-            kvBuffersMiB      = $kvBuffers
-            computeBuffersMiB = $computeBuffers
-            cpuFallback       = $cpuFallback
-            cpuSpillMiB       = $cpuSpillMiB
-            htpArch           = $htpArch
-            dma64             = $dma64
-            source            = $SourceName
-        }
-    } else { $null }
-
-    return [PSCustomObject]@{
-        LoadTimeMs = $loadTimeMs
-        WarmUpMs   = $warmUpMs
-        Offload    = $offloadObj
-    }
-}
-
-function Test-BenchmarkAuxiliaryGguf([string]$FileName) {
-    if ($FileName -match '(?i)(?:^mmproj|-mmproj)') { return $true }
-    if ($FileName -match '-(\d+)-of-(\d+)\.gguf$') {
-        return ([int]$Matches[1] -gt 1)
-    }
-    return $false
-}
-
 function Get-DiscoveredBenchmarkModels([string]$Directory) {
     if ([string]::IsNullOrWhiteSpace($Directory) -or -not (Test-Path -LiteralPath $Directory -PathType Container)) {
         return @()
@@ -634,7 +443,7 @@ function Get-DiscoveredBenchmarkModels([string]$Directory) {
     $seenNames = @{}
     $discovered = New-Object 'System.Collections.Generic.List[string]'
     $files = @(Get-ChildItem -LiteralPath $rootFull -Filter "*.gguf" -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { -not (Test-BenchmarkAuxiliaryGguf $_.Name) } |
+        Where-Object { -not (Test-AuxiliaryGguf $_.Name) } |
         Sort-Object @{ Expression = { $_.DirectoryName -ne $rootFull } }, FullName)
     foreach ($file in $files) {
         $key = $file.Name.ToLowerInvariant()
@@ -670,13 +479,13 @@ function Resolve-ModelPath([string]$ModelRef) {
 
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         $leaf = [IO.Path]::GetFileName($candidate)
-        if (Test-BenchmarkAuxiliaryGguf $leaf) { return $null }
+        if (Test-AuxiliaryGguf $leaf) { return $null }
         return $candidate
     }
 
     if (-not ($ModelRef -match '[\\/]')) {
         $found = Get-ChildItem -LiteralPath $modelsRootFull -Filter $ModelRef -File -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { -not (Test-BenchmarkAuxiliaryGguf $_.Name) } |
+            Where-Object { -not (Test-AuxiliaryGguf $_.Name) } |
             Select-Object -First 1
         if ($found) {
             return $found.FullName
@@ -854,16 +663,6 @@ function Invoke-BenchWithPower {
         $evalTotalMs = [math]::Round(([double]$result.avg_ns * [double]$Repetitions) / 1e6, 2)
     }
 
-    $stderrText = ""
-    if (Test-Path -LiteralPath $errFile -PathType Leaf) {
-        try {
-            $stderrText = Get-Content -LiteralPath $errFile -Raw -ErrorAction Stop
-        } catch {
-            $stderrText = ""
-        }
-    }
-    $parsedTelemetry = Parse-LlamaBenchStderr -StderrText $stderrText -BenchWallMs $benchWallMs -EvalTotalMs $evalTotalMs -SourceName ([IO.Path]::GetFileName($errFile))
-
     return [PSCustomObject]@{
         Model       = $ModelFile
         Profile     = $ProfileName
@@ -879,10 +678,9 @@ function Invoke-BenchWithPower {
         SYS_W       = $avgSYS
         J_per_Tok   = $jPerTok
         Tok_per_J   = $tokPerJ
-        LoadTimeMs  = $parsedTelemetry.LoadTimeMs
-        WarmUpMs    = $parsedTelemetry.WarmUpMs
+        StderrFile  = $errFile
         BenchWallMs = $benchWallMs
-        Offload     = $parsedTelemetry.Offload
+        EvalTotalMs = $evalTotalMs
     }
 }
 
@@ -992,30 +790,38 @@ function Resolve-BenchmarkProfilesForMetadata {
     $isIQQuant = ($quantName -eq "IQ-Quants" -or $quantName -match '^IQ\d' -or ($fileType -ge 19 -and $fileType -le 31 -and $fileType -ne 21))
     $isSplitMultiShard = ($Meta.SplitCount -gt 1 -or $Meta.SplitNo -gt 0)
 
-    if ($archLower -in @("lfm2moe", "lfm3")) {
+    $policy = Get-HexagonHardwarePolicy
+    $noHybridArchs = @($policy.quirks.noHybridSplitArchs)
+    if ($archLower -in $noHybridArchs) {
         Write-Host "  [i] Architettura $($Meta.Architecture): split ibridi HTP0/GPUOpenCL esclusi dallo sweep automatico (crash noto 0xC0000005)." -ForegroundColor Yellow
         return @($BaseProfiles | Where-Object { $_.Args -notmatch 'HTP0/GPUOpenCL' })
     }
 
-    if ($isMoE -and $archLower -eq "qwen4exp" -and (-not $isIQQuant -or $isIQ4NL) -and (-not $isSplitMultiShard) -and $sizeGB -gt 22.5 -and $sizeGB -le 31.0) {
+    $moeGpuMax = [double]$policy.memoryBandsGb.moeGpuMax
+    $heavyMoeMax = [double]$policy.memoryBandsGb.heavyMoeMax
+    if ($isMoE -and (-not $isIQQuant -or $isIQ4NL) -and (-not $isSplitMultiShard) -and $sizeGB -gt $moeGpuMax -and $sizeGB -le $heavyMoeMax) {
         $alreadyHas95 = @($BaseProfiles | Where-Object { $_.Args -match '-ts\s+95/5(?:\s|$)' }).Count -gt 0
         $alreadyHasL08 = @($BaseProfiles | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('GpuLayers') -and $_.GpuLayers -eq 8 -and $_.Args -ceq '-dev HTP0' }).Count -gt 0
         if ($alreadyHas95 -and $alreadyHasL08) {
             return @($BaseProfiles)
         }
+        $eff = $policy.heavyMoeProfiles.efficiency
+        $bal = $policy.heavyMoeProfiles.balanced
+        $effDevArg = ($eff.devices -replace ',', '/')
+        $effSplitArg = ($eff.tensorSplit -replace ',', '/')
         $outProfiles = New-Object 'System.Collections.Generic.List[object]'
-        $insertedQwen4 = $false
-        $heuristicB1 = @{ Name = "HTP0/GPUOpenCL (95/5)"; Args = "-dev HTP0/GPUOpenCL -ts 95/5"; Poll = 100 }
-        $heuristicL08 = @{ Name = "HTP0 (-ngl 8)"; Args = "-dev HTP0"; GpuLayers = 8; Poll = 100 }
+        $insertedHeavyMoe = $false
+        $heuristicB1 = @{ Name = "HTP0/GPUOpenCL (95/5)"; Args = "-dev $effDevArg -ts $effSplitArg"; Poll = [int]$eff.poll }
+        $heuristicL08 = @{ Name = "HTP0 (-ngl $($bal.nGpuLayers))"; Args = "-dev $($bal.devices)"; GpuLayers = [int]$bal.nGpuLayers; Poll = [int]$bal.poll }
         foreach ($bp in $BaseProfiles) {
             $outProfiles.Add($bp)
-            if (-not $insertedQwen4 -and $bp.Args -ceq "-dev HTP0") {
+            if (-not $insertedHeavyMoe -and $bp.Args -ceq "-dev HTP0") {
                 if (-not $alreadyHas95) { $outProfiles.Add($heuristicB1) }
                 if (-not $alreadyHasL08) { $outProfiles.Add($heuristicL08) }
-                $insertedQwen4 = $true
+                $insertedHeavyMoe = $true
             }
         }
-        if (-not $insertedQwen4) {
+        if (-not $insertedHeavyMoe) {
             if (-not $alreadyHas95) { $outProfiles.Add($heuristicB1) }
             if (-not $alreadyHasL08) { $outProfiles.Add($heuristicL08) }
         }
@@ -1108,10 +914,16 @@ if (-not $SkipReportWrite -and $allResults.Count -gt 0) {
                 test        = $row.Test
                 tokPerSec   = $row.TokPerSec
                 stdDev      = $row.StdDev
-                loadTimeMs  = $row.LoadTimeMs
-                warmUpMs    = $row.WarmUpMs
+                stderrFile  = $row.StderrFile
                 benchWallMs = $row.BenchWallMs
-                offload     = $row.Offload
+                evalTotalMs = $row.EvalTotalMs
+                npuW        = $row.NPU_W
+                gpuW        = $row.GPU_W
+                cpuW        = $row.CPU_W
+                memW        = $row.MEM_W
+                infraW      = $row.INFRA_W
+                socW        = $row.SOC_W
+                sysW        = $row.SYS_W
             }
         }
     )

@@ -19,10 +19,11 @@ import {
 import {
   DEFAULT_RUNTIME_TUNING,
   extractExplicitTuningOverrides,
+  getHardwarePolicy,
   resolveRuntimeTuningConfig,
+  type HeavyMoePolicy,
   type KvCacheType,
   type LoadMode,
-  type Qwen4Mode,
   type ResolvedRuntimeTuningConfig,
   type RuntimeTuningConfig,
 } from "./tuning.js";
@@ -42,10 +43,10 @@ import { ensureParentDir, normalizePathForCompare } from "./utils.js";
 
 export type {
   GgufMetadata,
+  HeavyMoePolicy,
   KvCacheType,
   LoadMode,
   ParseGgufFn,
-  Qwen4Mode,
   ResolvedRuntimeTuningConfig,
   RuntimeTuningConfig,
 };
@@ -196,20 +197,20 @@ export function classifyGgufModel(meta: GgufMetadata): GgufClassification {
   };
 }
 
-/** Identifica i modelli `qwen4exp` non-split 22.5-31 GB idonei ai preset `efficiency`/`B1`, `balanced`/`L08`, `throughput`. */
-export function isQwen4PresetTarget(meta?: GgufMetadata): boolean {
+/** Identify non-split MoE models in the heavy-MoE memory band eligible for policy presets. */
+export function isHeavyMoeTarget(meta?: GgufMetadata): boolean {
   if (!meta || typeof meta.architecture !== "string") return false;
   const cls = classifyGgufModel(meta);
   const splitCount = typeof meta.split_count === "number" ? meta.split_count : 0;
   const splitNo = typeof meta.split_no === "number" ? meta.split_no : 0;
   const isSplitMultiShard = splitCount > 1 || splitNo > 0;
+  const { moeGpuMax, heavyMoeMax } = getHardwarePolicy().memoryBandsGb;
   return (
     cls.isMoE &&
-    cls.archLower === "qwen4exp" &&
     (!cls.isIQQuant || cls.isIQ4NL) &&
     !isSplitMultiShard &&
-    cls.sizeGb > 22.5 &&
-    cls.sizeGb <= 31.0
+    cls.sizeGb > moeGpuMax &&
+    cls.sizeGb <= heavyMoeMax
   );
 }
 
@@ -270,6 +271,9 @@ export function calculateOptimalConfig(
   let contextReason = "";
   const quantLabel = quantName || `Type_${fileType}`;
 
+  const policy = getHardwarePolicy();
+  const { denseCompactMax, openclGuardMax, moeGpuMax } = policy.memoryBandsGb;
+
   // Regola 1: Selezione Dispositivo e Split Vettoriale
   if (isIQQuant && !isIQ4NL) {
     // ggml-opencl.dll implementa kernel nativi IQ1..IQ4; libggml-htp-v81.so supporta solo IQ4_NL
@@ -277,75 +281,72 @@ export function calculateOptimalConfig(
     strategy =
       `IQ-Quants (${quantLabel}): 100% GPUOpenCL — kernel IQ nativi su Adreno senza fallback CPU HTP0`;
   } else if (isMoE) {
-    if (archLower === "lfm2moe") {
-      // L'ibrido HTP0+GPUOpenCL va in access violation (0xC0000005) su lfm2moe;
+    if (policy.quirks.noHybridSplitArchs.includes(archLower)) {
+      // L'ibrido HTP0+GPUOpenCL va in access violation (0xC0000005) su queste architetture MoE;
       // GPUOpenCL puro carica senza crash e batte HTP0 su prefill, decode e loadTimeMs.
       device = "GPUOpenCL";
       strategy =
-        "MoE lfm2moe: 100% GPUOpenCL (nessun crash su GPU pura; load piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)";
-    } else if (isQwen4PresetTarget(meta)) {
-      if (resolvedTuning.qwen4Mode === "throughput") {
-        device = "none";
-        nGpuLayers = 0;
+        `MoE ${archLower}: 100% GPUOpenCL (nessun crash su GPU pura; load piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)`;
+    } else if (isHeavyMoeTarget(meta)) {
+      const moeProfile = policy.heavyMoeProfiles[resolvedTuning.heavyMoePolicy];
+      device = moeProfile.devices;
+      if (resolvedTuning.heavyMoePolicy === "throughput") {
+        nGpuLayers = policy.heavyMoeProfiles.throughput.nGpuLayers;
         strategy =
-          `MoE qwen4exp throughput (${quantLabel} ${sizeGb}GB): CPU pura (none, -ngl 0, repack attivo; massimo tg128 e load ~10s, consumo CPU maggiore)`;
-      } else if (resolvedTuning.qwen4Mode === "balanced") {
-        device = "HTP0";
-        nGpuLayers = 8;
-        poll = 100;
+          `MoE heavy throughput (${quantLabel} ${sizeGb}GB): CPU pura (none, -ngl ${nGpuLayers}, repack attivo; massimo tg128 e load ~10s, consumo CPU maggiore)`;
+      } else if (resolvedTuning.heavyMoePolicy === "balanced") {
+        nGpuLayers = policy.heavyMoeProfiles.balanced.nGpuLayers;
+        poll = policy.heavyMoeProfiles.balanced.poll;
         strategy =
-          `MoE qwen4exp L08/balanced (${quantLabel} ${sizeGb}GB): ibrido contiguo HTP0 -ngl 8 (splits 2/4, carico ~19s, alternativa prestazionale short-session; picchi/temp CPU piu' alti)`;
+          `MoE heavy balanced (${quantLabel} ${sizeGb}GB): ibrido contiguo HTP0 -ngl ${nGpuLayers} (alternativa prestazionale short-session; picchi/temp CPU piu' alti)`;
       } else {
-        // Default "efficiency" (B1): qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB):
-        // 95,5 + OPBATCH=512 + pinning Prime 6-17 massimizza tok/W ed e' sostenuto fino a 64k.
-        device = "HTP0,GPUOpenCL";
-        tensorSplit = "95,5";
-        poll = 100;
+        tensorSplit = policy.heavyMoeProfiles.efficiency.tensorSplit;
+        poll = policy.heavyMoeProfiles.efficiency.poll;
         strategy =
-          `MoE qwen4exp B1/95-5 (${quantLabel} ${sizeGb}GB): HTP0 + coda output su GPUOpenCL (~0.4-0.5 GiB, 3 splits, OPBATCH=512, riferimento sostenuto tok/W fino a 64k)`;
+          `MoE heavy efficiency (${quantLabel} ${sizeGb}GB): HTP0 + coda output su GPUOpenCL (${tensorSplit}, OPBATCH=512, riferimento sostenuto tok/W fino a 64k)`;
       }
-    } else if ((isKQuant || isType36PlusOther) && sizeGb > 13.5) {
+    } else if ((isKQuant || isType36PlusOther) && sizeGb > openclGuardMax) {
       // K-Quants e Type_36+ non-MXFP4 > 13.5 GB possono superare il limite OpenCL 2 GiB su output.weight BF16/FP16
       device = "HTP0";
       strategy = isType36PlusOther
-        ? `MoE ${quantLabel} (>13.5GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB per output.weight BF16/FP16 e kernel sub-byte)`
-        : "MoE K-Quants (>13.5GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB su output.weight BF16/FP16)";
-    } else if (sizeGb <= 13.5) {
+        ? `MoE ${quantLabel} (>${openclGuardMax}GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB per output.weight BF16/FP16 e kernel sub-byte)`
+        : `MoE K-Quants (>${openclGuardMax}GB): 100% NPU HTP0 (guardia buffer OpenCL 2GB su output.weight BF16/FP16)`;
+    } else if (sizeGb <= openclGuardMax) {
       device = "GPUOpenCL";
       strategy =
-        `MoE <=13.5GB (${quantLabel}): 100% GPUOpenCL (evita split ibridi 80/20, carico ~2x piu' rapido e nessuno spill CPU HTP0)`;
-    } else if (sizeGb <= 22.5) {
+        `MoE <=${openclGuardMax}GB (${quantLabel}): 100% GPUOpenCL (evita split ibridi 80/20, carico ~2x piu' rapido e nessuno spill CPU HTP0)`;
+    } else if (sizeGb <= moeGpuMax) {
       device = "GPUOpenCL";
       strategy =
-        `MoE ${quantLabel} (13.5-22.5GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e rientra nel budget Adreno OpenCL)`;
+        `MoE ${quantLabel} (${openclGuardMax}-${moeGpuMax}GB): 100% GPUOpenCL (evita spill CPU per-tensore su HTP0 e rientra nel budget Adreno OpenCL)`;
     } else {
       // Oltre ~22.5 GiB (budget OpenCL ~23.3 GiB) GPUOpenCL genera commit privato elevato e cala in decode
       device = "HTP0";
       strategy =
-        `MoE ${quantLabel} (>22.5GB): 100% NPU HTP0 (evita saturazione commit OpenCL >22.5GB e massimizza efficienza/decode)`;
+        `MoE ${quantLabel} (>${moeGpuMax}GB): 100% NPU HTP0 (evita saturazione commit OpenCL >${moeGpuMax}GB e massimizza efficienza/decode)`;
     }
   } else {
     // Modelli Densi (Full Self-Attention)
-    if (sizeGb <= 6.0) {
+    if (sizeGb <= denseCompactMax) {
       device = "HTP0";
       strategy = isSubByteCompact
-        ? `Dense Compatto ${quantLabel} (<=6GB): 100% NPU HTP0`
-        : "Dense Compatto (<=6GB): 100% NPU HTP0 (prefill >2.3x vs GPU, circa meta' potenza rail)";
-    } else if (sizeGb <= 13.5) {
+        ? `Dense Compatto ${quantLabel} (<=${denseCompactMax}GB): 100% NPU HTP0`
+        : `Dense Compatto (<=${denseCompactMax}GB): 100% NPU HTP0 (prefill >2.3x vs GPU, circa meta' potenza rail)`;
+    } else if (sizeGb <= openclGuardMax) {
       device = "HTP0";
       strategy = isType36PlusOther
-        ? `Dense Medio ${quantLabel} (6-13.5GB): 100% NPU HTP0 (prefill >2.2x e meta' consumo rail rispetto a GPU/ibridi; ctx prudente 32k)`
-        : `Dense Medio ${quantLabel} (6-13.5GB): 100% NPU HTP0 (prefill >2.2x e ~50% potenza rail rispetto a GPU/ibridi)`;
+        ? `Dense Medio ${quantLabel} (${denseCompactMax}-${openclGuardMax}GB): 100% NPU HTP0 (prefill >2.2x e meta' consumo rail rispetto a GPU/ibridi; ctx prudente 32k)`
+        : `Dense Medio ${quantLabel} (${denseCompactMax}-${openclGuardMax}GB): 100% NPU HTP0 (prefill >2.2x e ~50% potenza rail rispetto a GPU/ibridi)`;
     } else if (isKQuant || isType36PlusOther) {
       // K-Quants e Type_36+ non-MXFP4 mantengono output.weight in BF16/FP16 (>2 GiB OpenCL buffer limit)
       device = "HTP0";
       strategy = isType36PlusOther
-        ? `Dense Enorme ${quantLabel} (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB)`
-        : "Dense Enorme K-Quants (>13.5GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB per output.weight BF16)";
+        ? `Dense Enorme ${quantLabel} (>${openclGuardMax}GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB)`
+        : `Dense Enorme K-Quants (>${openclGuardMax}GB): 100% NPU HTP0 (evita overflow buffer OpenCL 2GB per output.weight BF16)`;
     } else {
       device = "HTP0";
       strategy =
-        `Dense Enorme ${quantLabel} (>13.5GB): 100% NPU HTP0 (+67.3% pp512 vs 50/50 a d=0; confermare a contesto lungo -d 16384; qualify mantiene 50,50 / GPUOpenCL come fallback FastRPC)`;
+        `Dense Enorme ${quantLabel} (>${openclGuardMax}GB): 100% NPU HTP0 (+67.3% pp512 vs 50/50 a d=0; confermare a contesto lungo -d 16384; qualify mantiene 50,50 / GPUOpenCL come fallback FastRPC)`;
     }
   }
 
@@ -393,7 +394,7 @@ export function calculateOptimalConfig(
   }
 
   const tokPre = (meta.tokenizer_pre ?? "").trim().toLowerCase();
-  const overrideKv = tokPre === "qwen4" ? "tokenizer.ggml.pre=str:qwen35" : undefined;
+  const overrideKv = tokPre ? policy.quirks.preTokenizerOverrides[tokPre] : undefined;
 
   return {
     device,
@@ -666,8 +667,8 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
           ? `Incompatibile: ${registryEntry?.error ?? "marcato INCOMPATIBLE in models-registry.json"}`
           : config.strategy;
 
-    const forceQwen4Mode = explicitTuning.qwen4Mode !== undefined && isQwen4PresetTarget(meta);
-    const useRegistryBinding = isRegistryCertified && Boolean(registryEntry?.device) && !forceQwen4Mode;
+    const forceHeavyMoePolicy = explicitTuning.heavyMoePolicy !== undefined && isHeavyMoeTarget(meta);
+    const useRegistryBinding = isRegistryCertified && Boolean(registryEntry?.device) && !forceHeavyMoePolicy;
 
     const device = useRegistryBinding ? registryEntry!.device : config.device;
     const tensorSplit = useRegistryBinding ? registryEntry!.tensorSplit : config.tensorSplit;

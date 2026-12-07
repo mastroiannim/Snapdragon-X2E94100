@@ -10,7 +10,50 @@
  * come alternativa prestazionale short-session, `throughput` (`none -ngl 0`) per decode CPU puro.
  */
 
+import { readFileSync } from "node:fs";
 import os from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export interface HardwarePolicy {
+  memoryBandsGb: {
+    denseCompactMax: number;
+    openclGuardMax: number;
+    moeGpuMax: number;
+    heavyMoeMax: number;
+  };
+  primeCpuRange: {
+    minCores: number;
+    arch: string;
+    range: string;
+  };
+  quirks: {
+    noHybridSplitArchs: string[];
+    preTokenizerOverrides: Record<string, string>;
+  };
+  heavyMoeProfiles: {
+    efficiency: { devices: string; tensorSplit: string; poll: number };
+    balanced: { devices: string; nGpuLayers: number; poll: number };
+    throughput: { devices: string; nGpuLayers: number };
+  };
+}
+
+const POLICY_PATH = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "assets",
+  "hardware-policy.json",
+);
+
+let cachedPolicy: HardwarePolicy | undefined;
+
+/** Load and cache the declarative hardware policy from `assets/hardware-policy.json`. */
+export function getHardwarePolicy(): HardwarePolicy {
+  if (!cachedPolicy) {
+    cachedPolicy = JSON.parse(readFileSync(POLICY_PATH, "utf8")) as HardwarePolicy;
+  }
+  return cachedPolicy;
+}
 
 export const LOAD_MODES = ["mlock", "mmap"] as const;
 export type LoadMode = (typeof LOAD_MODES)[number];
@@ -18,8 +61,8 @@ export type LoadMode = (typeof LOAD_MODES)[number];
 export const KV_CACHE_TYPES = ["f16", "q8_0", "q4_0"] as const;
 export type KvCacheType = (typeof KV_CACHE_TYPES)[number];
 
-export const QWEN4_MODES = ["efficiency", "balanced", "throughput"] as const;
-export type Qwen4Mode = (typeof QWEN4_MODES)[number];
+export const HEAVY_MOE_POLICIES = ["efficiency", "balanced", "throughput"] as const;
+export type HeavyMoePolicy = (typeof HEAVY_MOE_POLICIES)[number];
 
 export interface RuntimeTuningConfig {
   /** Modalita' caricamento pesi: "mmap" (default, evita saturazione RAM su modelli grandi/split) oppure "mlock". */
@@ -36,8 +79,8 @@ export interface RuntimeTuningConfig {
   cpuRange?: string;
   /** Pinning stretto CPU (--cpu-strict 1/0). */
   cpuStrict?: boolean;
-  /** Strategia qwen4exp (22.5-31 GB): "efficiency" / "b1" (95/5 tok/W + OPBATCH=512, default), "balanced" / "l08" (HTP0 -ngl 8), "throughput" (CPU none -ngl 0). */
-  qwen4Mode?: Qwen4Mode;
+  /** Heavy MoE policy (22.5-31 GB): "efficiency" (95/5 + OPBATCH=512, default), "balanced" (HTP0 -ngl 8), "throughput" (CPU none -ngl 0). */
+  heavyMoePolicy?: HeavyMoePolicy;
 }
 
 export interface ResolvedRuntimeTuningConfig {
@@ -52,7 +95,7 @@ export interface ResolvedRuntimeTuningConfig {
   htpVtcmSize: string;
   cpuRange?: string;
   cpuStrict?: boolean;
-  qwen4Mode: Qwen4Mode;
+  heavyMoePolicy: HeavyMoePolicy;
 }
 
 /**
@@ -60,8 +103,9 @@ export interface ResolvedRuntimeTuningConfig {
  * (Snapdragon X2 Elite Extreme X2E94100: core 0-5 a 3.61 GHz, core 6-17 a 4.45 GHz).
  */
 export function detectDefaultPrimeCpuRange(): string | undefined {
-  if (process.arch === "arm64" && os.cpus().length >= 18) {
-    return "6-17";
+  const { arch, minCores, range } = getHardwarePolicy().primeCpuRange;
+  if (process.arch === arch && os.cpus().length >= minCores) {
+    return range;
   }
   return undefined;
 }
@@ -79,18 +123,18 @@ export const DEFAULT_RUNTIME_TUNING: Readonly<ResolvedRuntimeTuningConfig> = {
   ubatchSize: 512,
   htpOpBatch: 512,
   htpVtcmSize: "8M",
-  qwen4Mode: "efficiency",
+  heavyMoePolicy: "efficiency",
 };
 
-function parseQwen4ModeValue(raw: unknown, sourceLabel: string): Qwen4Mode {
+function parseHeavyMoePolicyValue(raw: unknown, sourceLabel: string): HeavyMoePolicy {
   const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   if (normalized === "b1") return "efficiency";
   if (normalized === "l08") return "balanced";
-  if ((QWEN4_MODES as readonly string[]).includes(normalized)) {
-    return normalized as Qwen4Mode;
+  if ((HEAVY_MOE_POLICIES as readonly string[]).includes(normalized)) {
+    return normalized as HeavyMoePolicy;
   }
   throw new Error(
-    `Valore qwen4Mode non valido '${String(raw)}' (${sourceLabel}): valori ammessi: ${QWEN4_MODES.join(", ")} (alias: b1, l08).`,
+    `Valore heavyMoePolicy non valido '${String(raw)}' (${sourceLabel}): valori ammessi: ${HEAVY_MOE_POLICIES.join(", ")}.`,
   );
 }
 
@@ -195,7 +239,7 @@ const TUNING_FIELD_SPECS: readonly TuningFieldSpec[] = [
   { key: "htpVtcmSize", envKey: "HEXAGON_VTCM_SIZE", parse: parseVtcmSize },
   { key: "cpuRange", envKey: "HEXAGON_CPU_RANGE", iniKey: "cpu-range", parse: parseCpuRangeValue },
   { key: "cpuStrict", envKey: "HEXAGON_CPU_STRICT", iniKey: "cpu-strict", parse: parseCpuStrictValue },
-  { key: "qwen4Mode", envKey: "HEXAGON_QWEN4_MODE", parse: parseQwen4ModeValue },
+  { key: "heavyMoePolicy", envKey: "HEXAGON_HEAVY_MOE_POLICY", parse: parseHeavyMoePolicyValue },
 ];
 
 /**
@@ -226,6 +270,13 @@ export function extractExplicitTuningOverrides(
     const parsedSharedKv = parseEnumChoice(sharedEnvKv, KV_CACHE_TYPES, "cacheType", "HEXAGON_KV_CACHE_TYPE");
     if (out.cacheTypeK === undefined) out.cacheTypeK = parsedSharedKv;
     if (out.cacheTypeV === undefined) out.cacheTypeV = parsedSharedKv;
+  }
+
+  if (out.heavyMoePolicy === undefined) {
+    const legacyPolicy = nonEmptyEnv(env, "HEXAGON_QWEN4_MODE");
+    if (legacyPolicy !== undefined) {
+      out.heavyMoePolicy = parseHeavyMoePolicyValue(legacyPolicy, "HEXAGON_QWEN4_MODE");
+    }
   }
 
   return out;
@@ -284,6 +335,6 @@ export function resolveRuntimeTuningConfig(
     htpVtcmSize: overrides.htpVtcmSize ?? DEFAULT_RUNTIME_TUNING.htpVtcmSize,
     ...(cpuRange !== undefined ? { cpuRange } : {}),
     ...(cpuRange !== undefined && cpuStrict !== undefined ? { cpuStrict } : {}),
-    qwen4Mode: overrides.qwen4Mode ?? DEFAULT_RUNTIME_TUNING.qwen4Mode,
+    heavyMoePolicy: overrides.heavyMoePolicy ?? DEFAULT_RUNTIME_TUNING.heavyMoePolicy,
   };
 }

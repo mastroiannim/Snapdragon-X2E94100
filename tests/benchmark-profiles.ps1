@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$source = Join-Path (Split-Path $PSScriptRoot -Parent) 'benchmark-hexagon.ps1'
+$source = Join-Path (Split-Path $PSScriptRoot -Parent) 'plugins\hexagon-runtime\assets\scripts\benchmark-hexagon.ps1'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('hexagon-profile-tests-' + [guid]::NewGuid().ToString('N'))
 $savedAdsp = $env:ADSP_LIBRARY_PATH
 New-Item -ItemType Directory -Path $testRoot | Out-Null
@@ -32,10 +32,7 @@ function New-Result([string]$DevArgs, [int]$Prompt = 512, [int]$Gen = 0, [int]$D
 }
 
 try {
-    $testSource = Join-Path $testRoot 'benchmark-hexagon.ps1'
-    Copy-Item -LiteralPath $source -Destination $testSource
-    $source = $testSource
-    # Load the real entry point with no models; never execute the placeholder binary.
+    # Load the canonical entry point with no models; never execute the placeholder binary.
     Set-Content -LiteralPath (Join-Path $testRoot 'llama-bench.exe') -Value ''
     Set-Content -LiteralPath (Join-Path $testRoot 'fixture.gguf') -Value ''
     . $source -BinPath $testRoot -ModelsDir $testRoot -Models @() -SkipReportWrite
@@ -142,8 +139,9 @@ try {
     Assert-True (Test-Path -LiteralPath $telemetryPath) 'Missing sidecar telemetry JSON report'
     $telemetryJson = Get-Content -LiteralPath $telemetryPath -Raw | ConvertFrom-Json
     Assert-True (@($telemetryJson.results).Count -eq 10) 'Sidecar telemetry results count mismatch'
-    Assert-True ($telemetryJson.results[0].loadTimeMs -eq 842.5 -and $telemetryJson.results[0].warmUpMs -eq 842.5) 'Warm-up time missing from sidecar telemetry'
-    Assert-True ($telemetryJson.results[0].offload.layersOffloaded -eq 24 -and $telemetryJson.results[0].offload.offloadPercent -eq 100) 'Offload layer telemetry missing from sidecar'
+    Assert-True (-not [string]::IsNullOrWhiteSpace($telemetryJson.results[0].stderrFile) -and (Test-Path -LiteralPath $telemetryJson.results[0].stderrFile)) 'stderrFile missing from sidecar telemetry'
+    $stderrRaw = Get-Content -LiteralPath $telemetryJson.results[0].stderrFile -Raw
+    Assert-True ($stderrRaw -match 'load time = 842\.50 ms' -and $stderrRaw -match 'offloaded 24/24 layers') 'Expected raw stderr telemetry lines missing'
 
     # A successful process returning several variants must not publish a misleading report.
     $script:multipleResults = $true
@@ -232,39 +230,6 @@ try {
     Assert-True ($depthText.Contains('`pp512@d16384`') -and $depthText.Contains('`tg128@d16384`')) 'Report missing @d16384 test suffix'
     $depthTelemetry = Get-Content -LiteralPath "$depthReport.telemetry.json" -Raw | ConvertFrom-Json
     Assert-True ($depthTelemetry.results[0].test -eq 'pp512@d16384' -and $depthTelemetry.results[1].test -eq 'tg128@d16384') 'Sidecar telemetry missing @d16384 test label'
-
-    # Verifica Parse-LlamaBenchStderr su due fixture reali (HTP0 spill vs GPUOpenCL embedding)
-    $htpSpillLog = @(
-        'ggml-hex: Hexagon Arch version v81, DMA64 enabled',
-        'load_tensors: offloaded 42/42 layers to GPU',
-        'load_tensors:        CPU model buffer size =    41.25 MiB',
-        'load_tensors:       HTP0 model buffer size = 18720.11 MiB',
-        'load_tensors:  HTP0-HOST model buffer size =   272.81 MiB',
-        'llama_kv_cache:     HTP0 KV buffer size =     5.00 MiB',
-        'sched_reserve:      HTP0 compute buffer size =   124.25 MiB',
-        'sched_reserve: HTP0-HOST compute buffer size =     3.07 MiB',
-        'llama_perf_context_print: load time = 30205.49 ms'
-    ) -join "`r`n"
-    $parsedSpill = Parse-LlamaBenchStderr -StderrText $htpSpillLog -BenchWallMs 69714.01 -EvalTotalMs 30000 -SourceName 'htp_spill.txt'
-    Assert-True ($parsedSpill.Offload.offloadPercent -eq 100) 'Expected 100% layer offload on HTP0 spill fixture'
-    Assert-True ($parsedSpill.Offload.cpuFallback -eq $true) 'HTP0 + HTP0-HOST + CPU 41.25 MiB must flag cpuFallback = $true'
-    Assert-True ($parsedSpill.Offload.cpuSpillMiB -eq 41.25) "Expected cpuSpillMiB = 41.25, got $($parsedSpill.Offload.cpuSpillMiB)"
-
-    $gpuEmbdLog = @(
-        'ggml-hex: Hexagon Arch version v81, DMA64 enabled',
-        'load_tensors: layer 0 assigned to device GPUOpenCL',
-        'load_tensors: offloaded 42/42 layers to GPU',
-        'load_tensors:        CPU model buffer size =   272.81 MiB',
-        'load_tensors:  GPUOpenCL model buffer size = 18731.52 MiB',
-        'llama_kv_cache: GPUOpenCL KV buffer size =     5.00 MiB',
-        'sched_reserve: GPUOpenCL compute buffer size =   125.32 MiB',
-        'sched_reserve:       CPU compute buffer size =     4.07 MiB',
-        'llama_perf_context_print: load time = 16582.23 ms'
-    ) -join "`r`n"
-    $parsedGpu = Parse-LlamaBenchStderr -StderrText $gpuEmbdLog -BenchWallMs 37845.6 -EvalTotalMs 20000 -SourceName 'gpu_embd.txt'
-    Assert-True ($parsedGpu.Offload.offloadPercent -eq 100) 'Expected 100% layer offload on GPUOpenCL fixture'
-    Assert-True ($parsedGpu.Offload.cpuFallback -eq $false) 'Pure GPUOpenCL with CPU embedding table (no HTP*-HOST) must NOT flag cpuFallback'
-    Assert-True ($null -eq $parsedGpu.Offload.cpuSpillMiB) "Expected cpuSpillMiB = `$null on pure GPUOpenCL, got $($parsedGpu.Offload.cpuSpillMiB)"
 
     # Verifica helper fallback --override-kv e parsing llama-batched-bench JSONL
     Assert-True ((Get-FallbackOverrideKvFromStderr "llama_model_load: error loading model vocabulary: unknown pre-tokenizer type: 'qwen4'") -eq 'tokenizer.ggml.pre=str:qwen35') 'Expected qwen4 pre-tokenizer fallback override'

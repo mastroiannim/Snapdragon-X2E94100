@@ -230,22 +230,22 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfgSplit.tensorSplit).toBeUndefined();
     expect(cfgSplit.poll).toBeUndefined();
 
-    const cfgBal = calculateOptimalConfig(q40Meta, { qwen4Mode: "balanced" });
+    const cfgBal = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "balanced" });
     expect(cfgBal.device).toBe("HTP0");
     expect(cfgBal.nGpuLayers).toBe(8);
     expect(cfgBal.poll).toBe(100);
 
-    const cfgB1Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "b1" as never });
+    const cfgB1Alias = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "b1" as never });
     expect(cfgB1Alias.device).toBe("HTP0,GPUOpenCL");
     expect(cfgB1Alias.tensorSplit).toBe("95,5");
     expect(cfgB1Alias.poll).toBe(100);
 
-    const cfgL08Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "l08" as never });
+    const cfgL08Alias = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "l08" as never });
     expect(cfgL08Alias.device).toBe("HTP0");
     expect(cfgL08Alias.nGpuLayers).toBe(8);
     expect(cfgL08Alias.poll).toBe(100);
 
-    const cfgThru = calculateOptimalConfig(q40Meta, { qwen4Mode: "throughput" });
+    const cfgThru = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "throughput" });
     expect(cfgThru.device).toBe("none");
     expect(cfgThru.nGpuLayers).toBe(0);
     expect(cfgThru.tensorSplit).toBeUndefined();
@@ -323,22 +323,22 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfgSplit.tensorSplit).toBeUndefined();
     expect(cfgSplit.poll).toBeUndefined();
 
-    const cfgBal = calculateOptimalConfig(q40Meta, { qwen4Mode: "balanced" });
+    const cfgBal = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "balanced" });
     expect(cfgBal.device).toBe("HTP0");
     expect(cfgBal.nGpuLayers).toBe(8);
     expect(cfgBal.poll).toBe(100);
 
-    const cfgB1Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "b1" as never });
+    const cfgB1Alias = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "b1" as never });
     expect(cfgB1Alias.device).toBe("HTP0,GPUOpenCL");
     expect(cfgB1Alias.tensorSplit).toBe("95,5");
     expect(cfgB1Alias.poll).toBe(100);
 
-    const cfgL08Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "l08" as never });
+    const cfgL08Alias = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "l08" as never });
     expect(cfgL08Alias.device).toBe("HTP0");
     expect(cfgL08Alias.nGpuLayers).toBe(8);
     expect(cfgL08Alias.poll).toBe(100);
 
-    const cfgThru = calculateOptimalConfig(q40Meta, { qwen4Mode: "throughput" });
+    const cfgThru = calculateOptimalConfig(q40Meta, { heavyMoePolicy: "throughput" });
     expect(cfgThru.device).toBe("none");
     expect(cfgThru.nGpuLayers).toBe(0);
     expect(cfgThru.tensorSplit).toBeUndefined();
@@ -357,8 +357,8 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
       expert_used_count: 6,
       sliding_window: 513,
       file_type: 15,
-      file_size_bytes: 25_000_000_000,
-      size_gb: 23.3,
+      file_size_bytes: 19_327_352_832,
+      size_gb: 18.0,
       quant_name: "K-Quants",
       is_moe: true,
     };
@@ -1622,7 +1622,7 @@ ctx-size = 32768
       modelsDir: "/virtual/models",
       iniPath,
       registry: {},
-      tuning: { qwen4Mode: "efficiency" },
+      tuning: { heavyMoePolicy: "efficiency" },
       deps,
     });
     expect(storage.get(iniPath)).toContain("device = HTP0,GPUOpenCL");
@@ -1633,7 +1633,7 @@ ctx-size = 32768
       modelsDir: "/virtual/models",
       iniPath,
       registry: {},
-      tuning: { qwen4Mode: "balanced" },
+      tuning: { heavyMoePolicy: "balanced" },
       deps,
     });
     expect(switchRes.updatedModels).toEqual(["Qwen4-35B-A3B-Q4_0"]);
@@ -1660,10 +1660,10 @@ ctx-size = 32768
     expect(scannedCertL08[0].nGpuLayers).toBe(8);
     expect(scannedCertL08[0].poll).toBe(100);
 
-    // Un preset esplicito HEXAGON_QWEN4_MODE / tuning.qwen4Mode prevale sul vincitore certificato nel registry
+    // Un preset esplicito HEXAGON_HEAVY_MOE_POLICY / tuning.heavyMoePolicy prevale sul vincitore certificato nel registry
     const forcedL08 = await scanModels({
       modelsDir: "/virtual/models",
-      tuning: { qwen4Mode: "l08" as never },
+      tuning: { heavyMoePolicy: "l08" as never },
       registry: {
         "Qwen4-35B-A3B-Q4_0": {
           modelId: "Qwen4-35B-A3B-Q4_0",

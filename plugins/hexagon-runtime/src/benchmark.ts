@@ -6,7 +6,7 @@
  */
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { BUNDLED_BENCH_SCRIPT } from "./process.js";
 import { parseLlamaLogs, type RealOffloadTelemetry } from "./telemetry.js";
 import type { ExecFn, ReadFileFn } from "./types.js";
@@ -239,6 +239,9 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
             model?: string;
             profile?: string;
             test?: string;
+            stderrFile?: string;
+            benchWallMs?: number | null;
+            evalTotalMs?: number | null;
             warmUpMs?: number | null;
             loadTimeMs?: number | null;
             offload?: RealOffloadTelemetry | null;
@@ -246,8 +249,39 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
         };
         if (Array.isArray(parsedSidecar?.results)) {
           hasTelemetrySidecar = true;
+          const parsedEntries = await Promise.all(
+            parsedSidecar.results.map(async (entry) => {
+              let offload = entry.offload ?? undefined;
+              let loadTimeMs = entry.loadTimeMs;
+              let warmUpMs = entry.warmUpMs;
+              if (!offload && entry.stderrFile) {
+                try {
+                  const stderrText = await options.readFile(entry.stderrFile);
+                  if (stderrText.trim()) {
+                    const parsed = parseLlamaLogs(stderrText, basename(entry.stderrFile));
+                    if (parsed.offload) offload = parsed.offload;
+                    if (loadTimeMs === undefined && parsed.warmUp.loadTimeMs !== null) {
+                      loadTimeMs = parsed.warmUp.loadTimeMs;
+                    }
+                    if (warmUpMs === undefined) {
+                      warmUpMs =
+                        parsed.warmUp.loadTimeMs ??
+                        (typeof entry.evalTotalMs === "number" &&
+                        typeof entry.benchWallMs === "number" &&
+                        entry.benchWallMs > entry.evalTotalMs
+                          ? Math.round((entry.benchWallMs - entry.evalTotalMs) * 100) / 100
+                          : null);
+                    }
+                  }
+                } catch {
+                  /* stderr log file missing or unreadable */
+                }
+              }
+              return { ...entry, offload, loadTimeMs, warmUpMs };
+            }),
+          );
           for (const row of results) {
-            const match = parsedSidecar.results.find(
+            const match = parsedEntries.find(
               (entry) =>
                 entry.test === row.test &&
                 (!entry.profile || entry.profile === row.profile) &&
@@ -273,17 +307,17 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
             }
           }
           if (!reportOffload) {
-            const firstWithOffload = parsedSidecar.results.find((r) => Boolean(r.offload));
+            const firstWithOffload = parsedEntries.find((r) => Boolean(r.offload));
             if (firstWithOffload?.offload) {
               reportOffload = normalizeOffloadTelemetry(firstWithOffload.offload);
             }
           }
           if (reportWarmUpMs === undefined || reportWarmUpMs === null) {
-            const firstWarm = parsedSidecar.results.find((r) => typeof r.warmUpMs === "number");
+            const firstWarm = parsedEntries.find((r) => typeof r.warmUpMs === "number");
             if (firstWarm) reportWarmUpMs = firstWarm.warmUpMs ?? null;
           }
           if (reportLoadTimeMs === undefined || reportLoadTimeMs === null) {
-            const firstLoad = parsedSidecar.results.find((r) => typeof r.loadTimeMs === "number");
+            const firstLoad = parsedEntries.find((r) => typeof r.loadTimeMs === "number");
             if (firstLoad) reportLoadTimeMs = firstLoad.loadTimeMs ?? null;
           }
         }

@@ -10,12 +10,13 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import {
   calculateOptimalConfig,
   classifyGgufModel,
-  isQwen4PresetTarget,
+  isHeavyMoeTarget,
   type DiscoveredModel,
 } from "./discovery.js";
 import { BUNDLED_BENCH_SCRIPT } from "./process.js";
 import { runBenchmark, type BenchReport } from "./benchmark.js";
 import type { RealOffloadTelemetry } from "./telemetry.js";
+import { getHardwarePolicy } from "./tuning.js";
 import type { ExecFn, ExistsFn, MkdirFn, ReadFileFn, WriteFileFn } from "./types.js";
 
 export type QualifyObjective = "balanced" | "decode" | "prefill";
@@ -230,23 +231,25 @@ function pushUniqueCandidate(list: CandidateProfile[], candidate: CandidateProfi
  */
 export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile[] {
   const meta = model.metadata;
+  const policy = getHardwarePolicy();
+  const { openclGuardMax } = policy.memoryBandsGb;
 
   if (meta && typeof meta.architecture === "string" && meta.architecture.trim().length > 0) {
     const cls = classifyGgufModel(meta);
     const heuristic = calculateOptimalConfig(meta);
     const effectiveSizeGb = cls.sizeGb > 0 ? cls.sizeGb : model.sizeGb;
 
-    if (cls.archLower === "lfm2moe") {
+    if (policy.quirks.noHybridSplitArchs.includes(cls.archLower)) {
       return [
         {
           device: "GPUOpenCL",
           reason:
-            "MoE lfm2moe: GPUOpenCL primario (nessun crash su GPU pura; l'ibrido HTP0,GPUOpenCL causa 0xC0000005)",
+            `MoE ${cls.archLower}: GPUOpenCL primario (nessun crash su GPU pura; l'ibrido HTP0,GPUOpenCL causa 0xC0000005)`,
         },
         {
           device: "HTP0",
           reason:
-            "Alternativa eco 100% NPU HTP0 per lfm2moe (split ibridi vietati per crash 0xC0000005)",
+            `Alternativa eco 100% NPU HTP0 per ${cls.archLower} (split ibridi vietati per crash 0xC0000005)`,
         },
       ];
     }
@@ -261,12 +264,12 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
       ];
     }
 
-    if (!cls.isMoE && (cls.isKQuant || cls.isType36PlusOther) && effectiveSizeGb > 13.5) {
+    if (!cls.isMoE && (cls.isKQuant || cls.isType36PlusOther) && effectiveSizeGb > openclGuardMax) {
       return [
         {
           device: "HTP0",
           reason:
-            "Invariante Dense K-Quants/Type_36+ > 13.5 GB: solo HTP0 (evita overflow buffer OpenCL 2 GB)",
+            `Invariante Dense K-Quants/Type_36+ > ${openclGuardMax} GB: solo HTP0 (evita overflow buffer OpenCL 2 GB)`,
         },
       ];
     }
@@ -281,24 +284,26 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
     });
 
     if (cls.isMoE) {
-      if (isQwen4PresetTarget(meta)) {
+      if (isHeavyMoeTarget(meta)) {
+        const eff = policy.heavyMoeProfiles.efficiency;
+        const bal = policy.heavyMoeProfiles.balanced;
         pushUniqueCandidate(candidates, {
-          device: "HTP0,GPUOpenCL",
-          tensorSplit: "95,5",
-          poll: 100,
+          device: eff.devices,
+          tensorSplit: eff.tensorSplit,
+          poll: eff.poll,
           reason:
-            "Riferimento qwen4exp B1 (HTP0,GPUOpenCL 95,5 --poll 100, OPBATCH=512): massimo tok/W sostenuto fino a 64k",
+            `Heavy MoE efficiency (${eff.devices} ${eff.tensorSplit} --poll ${eff.poll}, OPBATCH=512): massimo tok/W sostenuto fino a 64k`,
+        });
+        pushUniqueCandidate(candidates, {
+          device: bal.devices,
+          nGpuLayers: bal.nGpuLayers,
+          poll: bal.poll,
+          reason:
+            `Heavy MoE balanced (${bal.devices} -ngl ${bal.nGpuLayers} --poll ${bal.poll}): tg128 e load piu' rapidi per sessioni brevi`,
         });
         pushUniqueCandidate(candidates, {
           device: "HTP0",
-          nGpuLayers: 8,
-          poll: 100,
-          reason:
-            "Alternativa prestazionale qwen4exp L08 (HTP0 -ngl 8 --poll 100): tg128 e load piu' rapidi per sessioni brevi",
-        });
-        pushUniqueCandidate(candidates, {
-          device: "HTP0",
-          reason: "Alternativa 100% NPU HTP0 baseline per qwen4exp",
+          reason: "Alternativa 100% NPU HTP0 baseline per heavy MoE",
         });
         return candidates;
       }
@@ -314,7 +319,7 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
       return candidates;
     }
 
-    if (effectiveSizeGb <= 13.5) {
+    if (effectiveSizeGb <= openclGuardMax) {
       pushUniqueCandidate(candidates, {
         device: "GPUOpenCL",
         reason: "Alternativa 100% GPUOpenCL per confronto empirico (evita split ibridi superflui)",
@@ -327,38 +332,36 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
       pushUniqueCandidate(candidates, {
         device: "HTP0,GPUOpenCL",
         tensorSplit: "50,50",
-        reason: "Paracadute ibrido 50/50 per Dense > 13.5 GB in caso di OOM/FastRPC su HTP0",
+        reason: `Paracadute ibrido 50/50 per Dense > ${openclGuardMax} GB in caso di OOM/FastRPC su HTP0`,
       });
     }
 
     return candidates;
   }
 
-  // Fallback quando GgufMetadata non e' disponibile su DiscoveredModel
-  if (/lfm2moe/i.test(model.strategy) || /lfm2moe/i.test(model.id)) {
+  // Fallback quando GgufMetadata non e' disponibile su DiscoveredModel (solo campi strutturali)
+  const strategyLower = model.strategy.toLowerCase();
+  if (policy.quirks.noHybridSplitArchs.some((arch) => strategyLower.includes(arch))) {
     return [
       {
         device: "GPUOpenCL",
-        reason: "Invariante conservativa lfm2moe (metadati assenti): GPUOpenCL primario, mai split ibrido",
+        reason: "Invariante conservativa no-hybrid-split (metadati assenti): GPUOpenCL primario, mai split ibrido",
       },
       {
         device: "HTP0",
-        reason: "Alternativa eco 100% NPU HTP0 per lfm2moe (split ibridi vietati)",
+        reason: "Alternativa eco 100% NPU HTP0 (split ibridi vietati)",
       },
     ];
   }
-  if (
-    (model.device === "GPUOpenCL" && !model.tensorSplit && !/\bmoe\b/i.test(model.strategy)) ||
-    /\bIQ[1-3](?:_|\b)|\bIQ4_XS\b/i.test(model.id)
-  ) {
+  if (model.device === "GPUOpenCL" && !model.tensorSplit && !/\bmoe\b/i.test(model.strategy)) {
     return [
       {
         device: "GPUOpenCL",
-        reason: "Invariante conservativa IQ-Quants/GPUOpenCL (metadati assenti): solo GPUOpenCL",
+        reason: "Invariante conservativa GPUOpenCL (metadati assenti): solo GPUOpenCL",
       },
     ];
   }
-  if (model.sizeGb > 13.5 && model.device === "HTP0") {
+  if (model.sizeGb > openclGuardMax && model.device === "HTP0") {
     return [
       {
         device: "HTP0",

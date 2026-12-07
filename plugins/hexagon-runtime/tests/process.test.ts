@@ -309,16 +309,16 @@ describe("serverEnv e resolveRuntimeTuningConfig", () => {
       resolveRuntimeTuningConfig(undefined, { HEXAGON_CPU_STRICT: "maybe" }),
     ).toThrow(/HEXAGON_CPU_STRICT/);
     expect(() =>
-      resolveRuntimeTuningConfig(undefined, { HEXAGON_QWEN4_MODE: "turbo" }),
-    ).toThrow(/HEXAGON_QWEN4_MODE/);
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_HEAVY_MOE_POLICY: "turbo" }),
+    ).toThrow(/HEXAGON_HEAVY_MOE_POLICY/);
     expect(
-      resolveRuntimeTuningConfig(undefined, { HEXAGON_QWEN4_MODE: "b1" }).qwen4Mode,
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_QWEN4_MODE: "b1" }).heavyMoePolicy,
     ).toBe("efficiency");
     expect(
-      resolveRuntimeTuningConfig(undefined, { HEXAGON_QWEN4_MODE: "l08" }).qwen4Mode,
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_HEAVY_MOE_POLICY: "l08" }).heavyMoePolicy,
     ).toBe("balanced");
     expect(resolveRuntimeTuningConfig().htpOpBatch).toBe(512);
-    expect(resolveRuntimeTuningConfig().qwen4Mode).toBe("efficiency");
+    expect(resolveRuntimeTuningConfig().heavyMoePolicy).toBe("efficiency");
     expect(
       resolveRuntimeTuningConfig(undefined, {
         HEXAGON_KV_CACHE_TYPE: "q8_0",

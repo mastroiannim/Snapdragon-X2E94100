@@ -45,8 +45,6 @@ export { stripJsonComments, stripTrailingCommas } from "./utils.js";
 export const DEFAULT_MODEL_ID = "default";
 export const LEGACY_DEFAULT_MODEL_IDS: ReadonlySet<string> = new Set([
   DEFAULT_MODEL_ID,
-  "Ornith-1.5-9B-Q4_0",
-  "MiniCPM5-2B-Q4_K_M",
 ]);
 
 export interface ModelCandidateInfo {
@@ -126,7 +124,6 @@ function scoreSmallCandidate(c: ModelCandidateInfo, mainModel: string): number {
 
   if (c.device === "HTP0") score += 20;
   if (typeof c.genTokPerSec === "number" && c.genTokPerSec >= 20) score += 15;
-  if (/mini|tiny|lite|small|0\.5b|0\.8b|1\.5b|1\.7b|2b|3b|4b/i.test(c.id)) score += 10;
   return score;
 }
 

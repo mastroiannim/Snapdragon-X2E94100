@@ -434,6 +434,55 @@ describe("runBenchmark", () => {
     expect(report.loadTimeMs).toBe(1234.5);
     expect(report.offload?.layersOffloaded).toBe(24);
   });
+
+  it("runBenchmark legge stderrFile dal sidecar .telemetry.json tramite parseLlamaLogs", async () => {
+    const { fn: exec } = recordingExec(() => okExec("=== RISULTATI ==="));
+    const reportPath = "/virtual/tmp/raw-stderr-bench.md";
+    const sidecar = JSON.stringify({
+      results: [
+        {
+          model: "Model-Dense-9B-Q4_0.gguf",
+          profile: "HTP0",
+          test: "tg128",
+          stderrFile: "/virtual/logs/tg128_stderr.txt",
+          benchWallMs: 5000,
+          evalTotalMs: 3800,
+        },
+        {
+          model: "Model-Dense-9B-Q4_0.gguf",
+          profile: "HTP0",
+          test: "pp512",
+          stderrFile: "/virtual/logs/pp512_stderr.txt",
+          benchWallMs: 4200,
+          evalTotalMs: 2500,
+        },
+      ],
+    });
+    const stderrContent = [
+      "ggml-hex: Hexagon Arch version v81, DMA64 enabled",
+      "load_tensors: offloaded 24/24 layers to GPU",
+      "load_tensors: HTP0 model buffer size = 1200.00 MiB",
+      "llama_perf_context_print: load time = 910.25 ms",
+    ].join("\n");
+    const readFile = vi.fn(async (p: string) => {
+      if (p.endsWith(".telemetry.json")) return sidecar;
+      if (p === "/virtual/logs/tg128_stderr.txt") return stderrContent;
+      if (p === "/virtual/logs/pp512_stderr.txt") throw new Error("ENOENT");
+      return BENCH_MARKDOWN;
+    });
+    const report = await runBenchmark({
+      exec,
+      readFile,
+      workspaceDir: workspace,
+      model: "Model-Dense-9B-Q4_0",
+      reportPath,
+      exists: () => false,
+    });
+    expect(report.loadTimeMs).toBe(910.25);
+    expect(report.warmUpMs).toBe(910.25);
+    expect(report.offload?.layersOffloaded).toBe(24);
+    expect(report.offload?.offloadPercent).toBe(100);
+  });
 });
 
 describe("createHexagonTools", () => {

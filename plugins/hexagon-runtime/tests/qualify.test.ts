@@ -606,7 +606,7 @@ describe("buildCandidateProfiles — Invarianti di sicurezza e profili", () => {
         expert_used_count: 6,
         file_type: 15,
         quant_name: "K-Quants",
-        size_gb: 23.3,
+        size_gb: 18.0,
       }),
     );
     expect(moeGiant.map((c) => `${c.device}${c.tensorSplit ? `:${c.tensorSplit}` : ""}`)).toEqual([
