@@ -359,9 +359,7 @@ try {
     $lfm3Resolved = @(Resolve-BenchmarkProfilesForMetadata -Meta $lfm3Meta -BaseProfiles $baseProfiles)
     Assert-True ($lfm3Resolved.Count -eq 2 -and $lfm3Resolved[0].Args -ceq '-dev HTP0' -and $lfm3Resolved[1].Args -ceq '-dev GPUOpenCL') 'lfm3 must exclude crashing HTP0/GPUOpenCL hybrid splits'
 
-    # End-to-end con GGUF reali: senza -Device su qwen4exp (sparse 26.65GB) genera HTP0/GPUOpenCL (95/5) --poll 100 nel report; lfm3 salta gli split ibridi
-    $inspectSrc = Join-Path (Split-Path $PSScriptRoot -Parent) 'plugins\hexagon-runtime\assets\scripts\inspect-gguf.ps1'
-    Copy-Item -LiteralPath $inspectSrc -Destination (Join-Path $testRoot 'inspect-gguf.ps1') -Force
+    # End-to-end con GGUF reali: senza -Device su heavy MoE (sparse 26.65GB) genera HTP0/GPUOpenCL (95/5) --poll 100 nel report; lfm3 salta gli split ibridi
 
     function Write-TestGgufKvStr([System.IO.BinaryWriter]$bw, [string]$key, [string]$val) {
         $kb = [Text.Encoding]::UTF8.GetBytes($key)

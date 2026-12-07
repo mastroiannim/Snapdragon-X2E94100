@@ -29,13 +29,16 @@ function Run-Entry([string]$Arguments) {
     } finally { $process.Dispose() }
 }
 try {
-    foreach ($name in @('launch-hexagon.ps1','sync-geniex.ps1','runtime-update.psm1')) {
+    foreach ($name in @('launch-hexagon.ps1','sync-geniex.ps1')) {
         Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $checkout
     }
-    $inspectRel = Join-Path 'plugins\hexagon-runtime\assets\scripts' 'inspect-gguf.ps1'
-    $inspectDest = Join-Path $checkout $inspectRel
-    [void][IO.Directory]::CreateDirectory((Split-Path $inspectDest -Parent))
-    Copy-Item -LiteralPath (Join-Path $repo $inspectRel) -Destination $inspectDest
+    $pluginDistDest = Join-Path $checkout 'plugins\hexagon-runtime\dist'
+    $pluginScriptsDest = Join-Path $checkout 'plugins\hexagon-runtime\assets\scripts'
+    [void][IO.Directory]::CreateDirectory($pluginDistDest)
+    [void][IO.Directory]::CreateDirectory($pluginScriptsDest)
+    Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\dist\*') -Destination $pluginDistDest -Recurse -Force
+    Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\assets\scripts\*') -Destination $pluginScriptsDest -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repo 'plugins\hexagon-runtime\assets\hardware-policy.json') -Destination (Join-Path $checkout 'plugins\hexagon-runtime\assets\hardware-policy.json')
     $fixture = Join-Path $root 'fixture.exe'
     Add-Type -TypeDefinition @'
 using System;
@@ -68,7 +71,7 @@ function Expand-RuntimeArchive($Archive,$Destination) {
 function Assert-Arm64Executable($Path) { } # L'architettura e' provata separatamente con fixture PE in runtime-update.ps1.
 function Get-RuntimeProcesses($Directory) { return @() }
 '@
-    Add-Content -LiteralPath (Join-Path $checkout 'runtime-update.psm1') -Value $overrides
+    Add-Content -LiteralPath (Join-Path $checkout 'plugins\hexagon-runtime\assets\scripts\runtime-update.psm1') -Value $overrides
     $env:HEXAGON_TEST_FIXTURE = $fixture
     $env:USERPROFILE = $profile; $env:LOCALAPPDATA = $appdata
     $env:HEXAGON_TEST_MARKER = Join-Path $root 'server-started.txt'

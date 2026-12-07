@@ -741,31 +741,34 @@ function Resolve-BenchmarkProfiles {
     return @(@{ Name = $pName; Args = "-dev $normDev" })
 }
 
-function Import-GgufParserSafe {
-    if ('GgufModelMeta' -as [type]) { return $true }
-    $candidates = @(
-        (Join-Path $PSScriptRoot "inspect-gguf.ps1"),
-        (Join-Path $PSScriptRoot "plugins\hexagon-runtime\assets\scripts\inspect-gguf.ps1")
-    )
-    $inspectScript = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (-not $inspectScript) { return $false }
-    try {
-        & $inspectScript -TypeOnly
-    } catch {
-        return $false
-    }
-    return ([bool]('GgufModelMeta' -as [type]))
-}
-
 function Read-GgufMetaForBenchmark([string]$ResolvedModelPath) {
-    if ([string]::IsNullOrWhiteSpace($ResolvedModelPath) -or -not (Import-GgufParserSafe)) {
-        return $null
-    }
+    if ([string]::IsNullOrWhiteSpace($ResolvedModelPath)) { return $null }
     try {
         if ((Get-Item -LiteralPath $ResolvedModelPath -ErrorAction Stop).Length -lt 24) {
             return $null
         }
-        return [GgufModelMeta]::Parse($ResolvedModelPath)
+        $nodeCmd = Get-Command "node" -ErrorAction SilentlyContinue | Select-Object -First 1
+        $cliJs = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) "dist\cli.js"
+        if (-not $nodeCmd -or -not (Test-Path -LiteralPath $cliJs -PathType Leaf)) {
+            return $null
+        }
+        $parentDir = Split-Path -Parent $ResolvedModelPath
+        $res = Invoke-CliCaptured $nodeCmd.Source $cliJs @("plan", "--list-only", "--models-dir", $parentDir, "--json")
+        if ($res.Code -ne 0 -or [string]::IsNullOrWhiteSpace($res.Text)) { return $null }
+        $plan = $res.Text | ConvertFrom-Json
+        $leaf = [IO.Path]::GetFileName($ResolvedModelPath)
+        $match = @($plan.models | Where-Object { $_.name -ieq $leaf }) | Select-Object -First 1
+        if (-not $match) { return $null }
+        return [PSCustomObject]@{
+            Architecture    = [string]$match.architecture
+            FileSizeBytes   = [int64](Get-Item -LiteralPath $ResolvedModelPath).Length
+            ExpertCount     = [int]$match.expert_count
+            ExpertUsedCount = [int]$match.expert_used_count
+            QuantName       = [string]$match.quantization
+            FileType        = [long]$match.file_type
+            SplitCount      = 1
+            SplitNo         = 0
+        }
     } catch {
         return $null
     }

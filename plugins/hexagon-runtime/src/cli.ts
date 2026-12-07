@@ -26,9 +26,13 @@ import {
   type OrchestratorKind,
   type RuntimeBackendKind,
 } from "./backend.js";
-import { installProviderConfig } from "./config.js";
+import {
+  installProviderConfig,
+  selectBestModels,
+} from "./config.js";
 import {
   needsHardRestart,
+  renderModelsIni,
   scanModels,
   syncDiscoveredModelsToIni,
   type DiscoveredModel,
@@ -44,6 +48,8 @@ import {
 } from "./llama-swap.js";
 import { nodeDeps } from "./os.js";
 import {
+  buildDirectArgs,
+  buildRouterArgs,
   defaultLogsDir,
   defaultPaths,
   defaultServerLogPath,
@@ -52,8 +58,15 @@ import {
   reloadServerIfStale,
   ROUTER_HOST,
   ROUTER_PORT,
+  serverEnv,
 } from "./process.js";
-import { defaultRegistryPath } from "./qualify.js";
+import { defaultRegistryPath, loadRegistry } from "./qualify.js";
+import {
+  HEAVY_MOE_POLICIES,
+  resolveRuntimeTuningConfig,
+  type HeavyMoePolicy,
+  type RuntimeTuningConfig,
+} from "./tuning.js";
 import { validateKiloConfig } from "./validate.js";
 
 export interface ParsedFlags {
@@ -74,6 +87,13 @@ export interface ParsedFlags {
   mainModel?: string;
   smallModel?: string;
   configPath?: string;
+  mode?: "Direct" | "Router";
+  listOnly: boolean;
+  model?: string;
+  modelsMax?: number;
+  heavyMoePolicy?: HeavyMoePolicy;
+  cpuRange?: string;
+  cpuStrict?: boolean;
   checkRuntime: boolean;
   write: boolean;
   dryRun: boolean;
@@ -84,6 +104,8 @@ export interface ParsedFlags {
 const FLAG_ALLOWED_VALUES: Readonly<Record<string, readonly string[]>> = {
   "--backend": RUNTIME_BACKEND_KINDS,
   "--orchestrator": ORCHESTRATOR_KINDS,
+  "--mode": ["Direct", "Router"],
+  "--heavy-moe-policy": HEAVY_MOE_POLICIES,
 };
 
 /** Legge il valore associato a una flag CLI, elencando eventuali valori ammessi se mancante. */
@@ -111,6 +133,7 @@ export function parseFlags(args: string[]): ParsedFlags {
   const parsed: ParsedFlags = {
     hasWorkspace: false,
     isGlobal: false,
+    listOnly: false,
     checkRuntime: false,
     write: false,
     dryRun: false,
@@ -203,6 +226,41 @@ export function parseFlags(args: string[]): ParsedFlags {
     } else if (arg === "--config") {
       parsed.configPath = resolve(readFlagValue(args, i, "--config"));
       i++;
+    } else if (arg === "--mode") {
+      const raw = readFlagValue(args, i, "--mode").trim().toLowerCase();
+      if (raw !== "direct" && raw !== "router") {
+        throw new Error(`Valore --mode non valido '${raw}' (atteso Direct o Router).`);
+      }
+      parsed.mode = raw === "router" ? "Router" : "Direct";
+      i++;
+    } else if (arg === "--list-only") {
+      parsed.listOnly = true;
+    } else if (arg === "--model") {
+      parsed.model = readFlagValue(args, i, "--model").trim();
+      i++;
+    } else if (arg === "--models-max") {
+      parsed.modelsMax = parseIntFlag(readFlagValue(args, i, "--models-max"), "--models-max", 1);
+      i++;
+    } else if (arg === "--heavy-moe-policy") {
+      const raw = readFlagValue(args, i, "--heavy-moe-policy").trim().toLowerCase();
+      const mapped = raw === "b1" ? "efficiency" : raw === "l08" ? "balanced" : raw;
+      if (!(HEAVY_MOE_POLICIES as readonly string[]).includes(mapped)) {
+        throw new Error(
+          `Valore --heavy-moe-policy non valido '${raw}': valori ammessi: ${HEAVY_MOE_POLICIES.join(", ")}.`,
+        );
+      }
+      parsed.heavyMoePolicy = mapped as HeavyMoePolicy;
+      i++;
+    } else if (arg === "--cpu-range") {
+      parsed.cpuRange = readFlagValue(args, i, "--cpu-range").trim();
+      i++;
+    } else if (arg === "--cpu-strict") {
+      const raw = readFlagValue(args, i, "--cpu-strict").trim().toLowerCase();
+      if (raw !== "0" && raw !== "1") {
+        throw new Error(`Valore --cpu-strict non valido '${raw}' (atteso 0 o 1).`);
+      }
+      parsed.cpuStrict = raw === "1";
+      i++;
     } else if (arg.startsWith("--")) {
       throw new Error(`Opzione sconosciuta: ${arg}`);
     }
@@ -220,6 +278,209 @@ async function resolveSmallModelFromConfig(
     exists: nodeDeps.exists,
     readFile: nodeDeps.readFile,
   });
+}
+
+function toPlanModelSummary(m: DiscoveredModel) {
+  const meta = m.metadata;
+  return {
+    name: m.fileName,
+    path: m.filePath,
+    alias: m.id,
+    architecture: meta?.architecture ?? "",
+    model_name: meta?.model_name ?? m.id,
+    quantization: meta?.quant_name ?? "",
+    file_type: meta?.file_type ?? 0,
+    size_gb: m.sizeGb,
+    device: m.device,
+    tensor_split: m.tensorSplit ?? null,
+    context_size: m.contextWindow,
+    is_moe: meta?.is_moe ?? false,
+    expert_count: meta?.expert_count ?? 0,
+    expert_used_count: meta?.expert_used_count ?? 0,
+    active_params: meta?.is_moe
+      ? `${meta.expert_used_count} / ${meta.expert_count} exp`
+      : "100% dense",
+    strategy: m.strategy,
+  };
+}
+
+export async function buildLaunchPlan(
+  flags: ParsedFlags,
+  activeWorkspace: string,
+  deps = nodeDeps,
+): Promise<Record<string, unknown>> {
+  const resolved = await resolveBackendConfig({
+    backend: flags.backend,
+    binPath: flags.binPath,
+    host: flags.host,
+    port: flags.port,
+    orchestrator: flags.orchestrator,
+    llamaSwapExe: flags.llamaSwapExe,
+    workspaceDir: activeWorkspace,
+    deps: { exists: deps.exists, readFile: deps.readFile },
+  });
+  const paths = defaultPaths(activeWorkspace);
+  const binPath = flags.binPath ?? resolved.binPath;
+  const modelsDir = flags.modelsDir ?? paths.modelsDir;
+  const iniPath = flags.iniPath ?? paths.iniPath;
+  const host = flags.host ?? resolved.host;
+  const port = flags.port ?? resolved.port;
+  const modelsMax = flags.modelsMax ?? 2;
+  const mode = flags.mode ?? "Direct";
+
+  if (!(await deps.exists(modelsDir).catch(() => false))) {
+    throw new Error(
+      `Cache modelli assente: ${modelsDir}. Scaricare un GGUF con GenieX (geniex pull) oppure indicare --models-dir.`,
+    );
+  }
+
+  const tuning: RuntimeTuningConfig = {
+    ...(flags.heavyMoePolicy ? { heavyMoePolicy: flags.heavyMoePolicy } : {}),
+    ...(flags.cpuRange ? { cpuRange: flags.cpuRange } : {}),
+    ...(flags.cpuStrict !== undefined ? { cpuStrict: flags.cpuStrict } : {}),
+  };
+  const resolvedTuning = resolveRuntimeTuningConfig(tuning, process.env);
+  const registry = await loadRegistry(defaultRegistryPath(), { readFile: deps.readFile }).catch(
+    () => ({}),
+  );
+  const discovered = await scanModels({ modelsDir, deps, registry, tuning });
+  const validModels = discovered.filter((m) => m.status !== "incompatible");
+
+  if (flags.listOnly) {
+    return {
+      models_dir: modelsDir,
+      models: validModels.map(toPlanModelSummary),
+    };
+  }
+
+  if (validModels.length === 0) {
+    throw new Error(
+      `Nessun file .gguf primario valido trovato in ${modelsDir}. Scaricare un modello con GenieX (geniex pull) oppure indicare --models-dir.`,
+    );
+  }
+
+  const serverExe = join(binPath, "llama-server.exe");
+  const computedEnv = serverEnv(binPath, process.env, undefined, tuning);
+  const envOut = {
+    ADSP_LIBRARY_PATH: computedEnv.ADSP_LIBRARY_PATH ?? binPath,
+    GGML_HEXAGON_OPBATCH: computedEnv.GGML_HEXAGON_OPBATCH ?? "512",
+    GGML_HEXAGON_VTCM_SIZE: computedEnv.GGML_HEXAGON_VTCM_SIZE ?? "8M",
+  };
+
+  if (mode === "Router") {
+    const iniContent = renderModelsIni(validModels, undefined, tuning);
+    const cliArgs = buildRouterArgs({ host, port, iniPath, modelsDir, modelsMax });
+    return {
+      mode: "Router",
+      server: serverExe,
+      models_dir: modelsDir,
+      ini_path: iniPath,
+      ini_content: iniContent,
+      models: validModels.map(toPlanModelSummary),
+      cli_args: cliArgs,
+      env: envOut,
+      bind_host: host,
+      port,
+      models_max: modelsMax,
+      heavy_moe_policy: resolvedTuning.heavyMoePolicy,
+      cpu_range: resolvedTuning.cpuRange ?? null,
+      cpu_strict:
+        resolvedTuning.cpuStrict !== undefined
+          ? resolvedTuning.cpuStrict
+            ? "1"
+            : "0"
+          : null,
+    };
+  }
+
+  let target: DiscoveredModel | undefined;
+  if (flags.model) {
+    const q = flags.model.toLowerCase();
+    target = validModels.find(
+      (m) =>
+        m.filePath.toLowerCase() === q ||
+        m.fileName.toLowerCase() === q ||
+        m.id.toLowerCase() === q,
+    );
+    if (!target) {
+      throw new Error(`Modello '${flags.model}' non trovato in ${modelsDir}.`);
+    }
+  } else {
+    const selected = selectBestModels(
+      validModels.map((m) => ({
+        id: m.id,
+        sizeGb: m.sizeGb,
+        device: m.device,
+        isMoE: m.metadata?.is_moe,
+        status: m.status,
+      })),
+    );
+    target = validModels.find((m) => m.id === selected.mainModel) ?? validModels[0];
+  }
+
+  const modelCfg = {
+    name: target.id,
+    model: target.filePath,
+    device: target.device,
+    tensorSplit: target.tensorSplit,
+    nGpuLayers: target.nGpuLayers,
+    ctxSize: target.contextWindow,
+    mmproj: target.mmprojPath,
+    flags: {
+      ...(target.overrideKv ? { "override-kv": target.overrideKv } : {}),
+      ...(target.poll !== undefined ? { poll: String(target.poll) } : {}),
+    },
+  };
+  const cliArgs = buildDirectArgs(modelCfg, {}, { port, host, tuning });
+  const meta = target.metadata;
+  return {
+    mode: "Direct",
+    server: serverExe,
+    model: target.filePath,
+    alias: target.id,
+    metadata: meta
+      ? {
+          name: meta.model_name,
+          architecture: meta.architecture,
+          quantization: meta.quant_name,
+          file_type: meta.file_type,
+          size_gb: target.sizeGb,
+          context_length: meta.context_length,
+          block_count: meta.block_count,
+          head_count: meta.head_count,
+          head_count_kv: meta.head_count_kv,
+          sliding_window: meta.sliding_window,
+          expert_count: meta.expert_count,
+          expert_used_count: meta.expert_used_count,
+        }
+      : { name: target.id, size_gb: target.sizeGb },
+    config: {
+      device: target.device,
+      tensor_split: target.tensorSplit ?? null,
+      n_gpu_layers: target.nGpuLayers ?? (target.device === "none" ? 0 : 999),
+      poll: target.poll ?? null,
+      heavy_moe_policy: resolvedTuning.heavyMoePolicy,
+      cpu_range: resolvedTuning.cpuRange ?? null,
+      cpu_strict:
+        resolvedTuning.cpuStrict !== undefined
+          ? resolvedTuning.cpuStrict
+            ? "1"
+            : "0"
+          : null,
+      htp_opbatch: envOut.GGML_HEXAGON_OPBATCH,
+      htp_vtcm_size: envOut.GGML_HEXAGON_VTCM_SIZE,
+      context_size: target.contextWindow,
+      strategy: target.strategy,
+      threads: resolvedTuning.threads,
+      threads_batch: resolvedTuning.threadsBatch,
+      batch_size: resolvedTuning.batchSize,
+      ubatch_size: resolvedTuning.ubatchSize,
+    },
+    cli_args: cliArgs,
+    env: envOut,
+    bind_host: host,
+    port,
+  };
 }
 
 async function readIniGlobalsIfPresent(iniPath: string): Promise<Record<string, string>> {
@@ -660,8 +921,14 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "plan") {
+    const plan = await buildLaunchPlan(flags, activeWorkspace);
+    console.log(JSON.stringify(plan, null, 2));
+    return;
+  }
+
   console.error(
-    `Comando sconosciuto: ${command}. Comandi disponibili: setup, sync, llama-swap, status, validate`,
+    `Comando sconosciuto: ${command}. Comandi disponibili: setup, sync, llama-swap, status, validate, plan`,
   );
   process.exit(1);
 }

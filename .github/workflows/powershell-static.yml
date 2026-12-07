@@ -37,9 +37,6 @@ jobs:
               Write-Error ("{0}:{1}: {2}" -f $script.FullName, $issue.Extent.StartLineNumber, $issue.Message)
             }
           }
-      - name: Verify shared GGUF metadata parser (inspect-gguf.ps1)
-        shell: powershell
-        run: .\tests\gguf-parser.ps1
       - name: Verify benchmark profiles and report
         shell: powershell
         run: .\tests\benchmark-profiles.ps1

@@ -83,6 +83,7 @@ try {
     Copy-Item -Path (Join-Path $repo '.kilo\agents\*.md') -Destination (Join-Path $ws '.kilo\agents')
     Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\dist\*') -Destination (Join-Path $ws 'plugins\hexagon-runtime\dist') -Recurse -Force
     Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\assets\scripts\*') -Destination (Join-Path $ws 'plugins\hexagon-runtime\assets\scripts') -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repo 'plugins\hexagon-runtime\assets\hardware-policy.json') -Destination (Join-Path $ws 'plugins\hexagon-runtime\assets\hardware-policy.json')
 
     # 2. Stub kilo.cmd e fixture eseguibili GenieX / llama-server (compilati con C# come entrypoints.ps1)
     $kiloArgsLog = Join-Path $root 'kilo-args.txt'
@@ -266,6 +267,7 @@ public class HexagonCliFixture {
     Copy-Item -Path (Join-Path $repo '.kilo\agents\*.md') -Destination (Join-Path $portableWs '.kilo\agents')
     Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\dist\*') -Destination (Join-Path $portableWs 'plugins\hexagon-runtime\dist') -Recurse -Force
     Copy-Item -Path (Join-Path $repo 'plugins\hexagon-runtime\assets\scripts\*') -Destination (Join-Path $portableWs 'plugins\hexagon-runtime\assets\scripts') -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repo 'plugins\hexagon-runtime\assets\hardware-policy.json') -Destination (Join-Path $portableWs 'plugins\hexagon-runtime\assets\hardware-policy.json')
     $portableCfgObj = [ordered]@{
         '$schema'   = 'https://app.kilo.ai/config.json'
         plugin      = @('./plugins/hexagon-runtime')

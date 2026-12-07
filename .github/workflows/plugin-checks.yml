@@ -79,12 +79,4 @@ jobs:
           if (-not (Test-Path -LiteralPath $policyFile -PathType Leaf)) {
             throw "Missing hardware policy file: $policyFile"
           }
-          $inspectAsset = 'plugins\hexagon-runtime\assets\scripts\inspect-gguf.ps1'
-          if (-not (Test-Path -LiteralPath $inspectAsset -PathType Leaf)) {
-            throw "Missing shared GGUF parser: $inspectAsset"
-          }
-          $launcherRaw = Get-Content -LiteralPath '.\launch-hexagon.ps1' -Raw
-          if ($launcherRaw -match 'public\s+class\s+GgufModelMeta') {
-            throw 'launch-hexagon.ps1 must load inspect-gguf.ps1 instead of duplicating GgufModelMeta'
-          }
           Write-Host 'OK canonical plugin assets verified.'
