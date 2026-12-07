@@ -104,9 +104,13 @@ export interface BenchmarkOptions {
   model?: string;
   device?: string;
   tensorSplit?: string;
+  gpuLayers?: number;
   overrideKv?: string;
   loadMode?: string;
   poll?: number;
+  cpuRange?: string;
+  cpuStrict?: string;
+  depth?: number;
   repetitions?: number;
   reportPath?: string;
   benchScript?: string;
@@ -187,6 +191,9 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
     if (options.tensorSplit) {
       args.push("-TensorSplit", options.tensorSplit);
     }
+    if (options.gpuLayers !== undefined) {
+      args.push("-GpuLayers", String(options.gpuLayers));
+    }
     if (options.overrideKv) {
       args.push("-OverrideKv", options.overrideKv);
     }
@@ -195,6 +202,15 @@ export async function runBenchmark(options: BenchmarkOptions): Promise<BenchRepo
     }
     if (options.poll !== undefined) {
       args.push("-Poll", String(options.poll));
+    }
+    if (options.cpuRange) {
+      args.push("-CpuRange", options.cpuRange);
+    }
+    if (options.cpuStrict) {
+      args.push("-CpuStrict", options.cpuStrict);
+    }
+    if (options.depth !== undefined) {
+      args.push("-Depth", String(options.depth));
     }
     const result = await options.exec("powershell", args, {
       cwd: options.workspaceDir,

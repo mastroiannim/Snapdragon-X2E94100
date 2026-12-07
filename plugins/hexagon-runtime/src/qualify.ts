@@ -22,6 +22,7 @@ export type QualifyObjective = "balanced" | "decode" | "prefill";
 export interface CandidateProfile {
   device: string;
   tensorSplit?: string;
+  nGpuLayers?: number;
   poll?: number;
   reason: string;
 }
@@ -29,6 +30,8 @@ export interface CandidateProfile {
 export interface CandidateTrialResult {
   device: string;
   tensorSplit?: string;
+  nGpuLayers?: number;
+  poll?: number;
   reason?: string;
   status: "passed" | "failed";
   metrics?: BenchmarkMetrics;
@@ -40,6 +43,7 @@ export interface BenchmarkMetrics {
   genTokPerSec: number;
   device: string;
   tensorSplit?: string;
+  nGpuLayers?: number;
   layersOffloaded?: number;
   layersTotal?: number;
   offloadPercent?: number;
@@ -59,6 +63,8 @@ export interface QualificationProfile {
   status: "certified" | "incompatible";
   device: string;
   tensorSplit?: string;
+  nGpuLayers?: number;
+  poll?: number;
   contextWindow: number;
   metrics?: BenchmarkMetrics;
   candidates?: CandidateTrialResult[];
@@ -155,12 +161,13 @@ function parseNumericSplit(value: string): number[] | null {
 
 /**
  * Verifica che la colonna profilo del report markdown corrisponda esattamente
- * al device e all'eventuale tensor-split configurati sul modello.
+ * al device, all'eventuale tensor-split e all'eventuale `-ngl` configurati sul modello.
  */
 export function matchesConfiguredProfile(
   profileLabel: string,
   device: string,
   tensorSplit?: string,
+  nGpuLayers?: number,
 ): boolean {
   const trimmed = profileLabel.trim();
   const parenMatch = /^([^(]+?)(?:\s*\(([^)]+)\))?$/.exec(trimmed);
@@ -172,7 +179,16 @@ export function matchesConfiguredProfile(
     return false;
   }
 
-  const rowSplit = parenMatch[2] ? parseNumericSplit(parenMatch[2]) : null;
+  const qualifier = parenMatch[2]?.trim() ?? "";
+  const nglMatch = /^-ngl\s+(\d+)$/i.exec(qualifier);
+  const rowNgl = nglMatch ? Number.parseInt(nglMatch[1], 10) : undefined;
+  if (nGpuLayers !== undefined) {
+    if (rowNgl !== nGpuLayers) return false;
+  } else if (rowNgl !== undefined) {
+    return false;
+  }
+
+  const rowSplit = qualifier && !nglMatch ? parseNumericSplit(qualifier) : null;
   const expectedSplit = tensorSplit ? parseNumericSplit(tensorSplit) : null;
 
   if (expectedSplit !== null) {
@@ -185,17 +201,18 @@ export function matchesConfiguredProfile(
   return rowSplit === null;
 }
 
-function candidateKey(device: string, tensorSplit?: string): string {
+function candidateKey(device: string, tensorSplit?: string, nGpuLayers?: number): string {
   const devNorm = normalizeDeviceList(device);
   const splitVals = tensorSplit ? parseNumericSplit(tensorSplit) : null;
   const splitNorm = splitVals ? splitVals.map((v) => String(v)).join(",") : "";
-  return `${devNorm}|${splitNorm}`;
+  const nglNorm = nGpuLayers !== undefined ? String(nGpuLayers) : "";
+  return `${devNorm}|${splitNorm}|${nglNorm}`;
 }
 
 function pushUniqueCandidate(list: CandidateProfile[], candidate: CandidateProfile): void {
   if (list.length >= 3) return;
-  const key = candidateKey(candidate.device, candidate.tensorSplit);
-  if (list.some((existing) => candidateKey(existing.device, existing.tensorSplit) === key)) {
+  const key = candidateKey(candidate.device, candidate.tensorSplit, candidate.nGpuLayers);
+  if (list.some((existing) => candidateKey(existing.device, existing.tensorSplit, existing.nGpuLayers) === key)) {
     return;
   }
   list.push(candidate);
@@ -257,11 +274,42 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
     pushUniqueCandidate(candidates, {
       device: heuristic.device,
       ...(heuristic.tensorSplit ? { tensorSplit: heuristic.tensorSplit } : {}),
+      ...(heuristic.nGpuLayers !== undefined ? { nGpuLayers: heuristic.nGpuLayers } : {}),
       ...(heuristic.poll !== undefined ? { poll: heuristic.poll } : {}),
       reason: `Profilo euristico: ${heuristic.strategy}`,
     });
 
     if (cls.isMoE) {
+      const isSplitMultiShard =
+        (typeof meta.split_count === "number" && meta.split_count > 1) ||
+        (typeof meta.split_no === "number" && meta.split_no > 0);
+      if (
+        cls.archLower === "qwen4exp" &&
+        (!cls.isIQQuant || cls.isIQ4NL) &&
+        !isSplitMultiShard &&
+        effectiveSizeGb > 22.5 &&
+        effectiveSizeGb <= 31.0
+      ) {
+        pushUniqueCandidate(candidates, {
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "95,5",
+          poll: 100,
+          reason:
+            "Riferimento qwen4exp B1 (HTP0,GPUOpenCL 95,5 --poll 100, OPBATCH=512): massimo tok/W sostenuto fino a 64k",
+        });
+        pushUniqueCandidate(candidates, {
+          device: "HTP0",
+          nGpuLayers: 8,
+          poll: 100,
+          reason:
+            "Alternativa prestazionale qwen4exp L08 (HTP0 -ngl 8 --poll 100): tg128 e load piu' rapidi per sessioni brevi",
+        });
+        pushUniqueCandidate(candidates, {
+          device: "HTP0",
+          reason: "Alternativa 100% NPU HTP0 baseline per qwen4exp",
+        });
+        return candidates;
+      }
       pushUniqueCandidate(candidates, {
         device: "GPUOpenCL",
         reason:
@@ -437,7 +485,9 @@ async function runCandidateQualification(
   const { model, workspaceDir, exec, readFile } = options;
   const poll =
     candidate.poll ??
-    (candidate.device === model.device && candidate.tensorSplit === model.tensorSplit
+    (candidate.device === model.device &&
+    candidate.tensorSplit === model.tensorSplit &&
+    candidate.nGpuLayers === model.nGpuLayers
       ? model.poll
       : undefined);
   const report: BenchReport = await runBenchmark({
@@ -449,6 +499,7 @@ async function runCandidateQualification(
     model: modelArg,
     device: candidate.device,
     tensorSplit: candidate.tensorSplit,
+    ...(candidate.nGpuLayers !== undefined ? { gpuLayers: candidate.nGpuLayers } : {}),
     ...(overrideKv ? { overrideKv } : {}),
     ...(poll !== undefined ? { poll } : {}),
     benchScript: options.benchScript ?? BUNDLED_BENCH_SCRIPT,
@@ -466,14 +517,18 @@ async function runCandidateQualification(
   );
   const candidateRows = modelMatches.length > 0 ? modelMatches : allRows;
   const matchingRows = candidateRows.filter((r) =>
-    matchesConfiguredProfile(r.profile, candidate.device, candidate.tensorSplit),
+    matchesConfiguredProfile(r.profile, candidate.device, candidate.tensorSplit, candidate.nGpuLayers),
   );
 
   const ppRow = matchingRows.find((r) => /^pp/i.test(r.test));
   const tgRow = matchingRows.find((r) => /^tg/i.test(r.test));
 
   if (matchingRows.length === 0 || (!ppRow && !tgRow)) {
-    const splitLabel = candidate.tensorSplit ? ` (${candidate.tensorSplit})` : "";
+    const splitLabel = candidate.tensorSplit
+      ? ` (${candidate.tensorSplit})`
+      : candidate.nGpuLayers !== undefined
+        ? ` (-ngl ${candidate.nGpuLayers})`
+        : "";
     throw new Error(
       `Nessuna metrica benchmark trovata per il profilo configurato ${candidate.device}${splitLabel}`,
     );
@@ -496,6 +551,7 @@ async function runCandidateQualification(
     genTokPerSec: tgRow ? tgRow.tokPerSec : 0,
     device: candidate.device,
     ...(candidate.tensorSplit ? { tensorSplit: candidate.tensorSplit } : {}),
+    ...(candidate.nGpuLayers !== undefined ? { nGpuLayers: candidate.nGpuLayers } : {}),
     ...(offload?.layersOffloaded !== undefined ? { layersOffloaded: offload.layersOffloaded } : {}),
     ...(offload?.layersTotal !== undefined ? { layersTotal: offload.layersTotal } : {}),
     ...(offload?.offloadPercent !== undefined ? { offloadPercent: offload.offloadPercent } : {}),
@@ -537,6 +593,8 @@ export async function qualifyModel(options: QualifyOptions): Promise<Qualificati
         {
           device: model.device,
           ...(model.tensorSplit ? { tensorSplit: model.tensorSplit } : {}),
+          ...(model.nGpuLayers !== undefined ? { nGpuLayers: model.nGpuLayers } : {}),
+          ...(model.poll !== undefined ? { poll: model.poll } : {}),
           reason: "Profilo configurato",
         },
       ];
@@ -555,6 +613,8 @@ export async function qualifyModel(options: QualifyOptions): Promise<Qualificati
       trials.push({
         device: candidate.device,
         ...(candidate.tensorSplit ? { tensorSplit: candidate.tensorSplit } : {}),
+        ...(candidate.nGpuLayers !== undefined ? { nGpuLayers: candidate.nGpuLayers } : {}),
+        ...(candidate.poll !== undefined ? { poll: candidate.poll } : {}),
         reason: candidate.reason,
         status: "passed",
         metrics,
@@ -565,6 +625,8 @@ export async function qualifyModel(options: QualifyOptions): Promise<Qualificati
       trials.push({
         device: candidate.device,
         ...(candidate.tensorSplit ? { tensorSplit: candidate.tensorSplit } : {}),
+        ...(candidate.nGpuLayers !== undefined ? { nGpuLayers: candidate.nGpuLayers } : {}),
+        ...(candidate.poll !== undefined ? { poll: candidate.poll } : {}),
         reason: candidate.reason,
         status: "failed",
         error: errMsg,
@@ -580,6 +642,8 @@ export async function qualifyModel(options: QualifyOptions): Promise<Qualificati
       status: "certified",
       device: winner.candidate.device,
       ...(winner.candidate.tensorSplit ? { tensorSplit: winner.candidate.tensorSplit } : {}),
+      ...(winner.candidate.nGpuLayers !== undefined ? { nGpuLayers: winner.candidate.nGpuLayers } : {}),
+      ...(winner.candidate.poll !== undefined ? { poll: winner.candidate.poll } : {}),
       contextWindow: model.contextWindow,
       metrics: winner.metrics,
       ...(autoTune ? { candidates: trials, objective } : {}),
@@ -594,13 +658,22 @@ export async function qualifyModel(options: QualifyOptions): Promise<Qualificati
       trials.length === 1
         ? (trials[0].error ?? "Errore benchmark sconosciuto")
         : trials
-            .map((t) => `${t.device}${t.tensorSplit ? ` (${t.tensorSplit})` : ""}: ${t.error ?? "fallito"}`)
+            .map((t) => {
+              const qual = t.tensorSplit
+                ? ` (${t.tensorSplit})`
+                : t.nGpuLayers !== undefined
+                  ? ` (-ngl ${t.nGpuLayers})`
+                  : "";
+              return `${t.device}${qual}: ${t.error ?? "fallito"}`;
+            })
             .join("; ");
     profile = {
       modelId: model.id,
       status: "incompatible",
       device: fallbackCandidate.device,
       ...(fallbackCandidate.tensorSplit ? { tensorSplit: fallbackCandidate.tensorSplit } : {}),
+      ...(fallbackCandidate.nGpuLayers !== undefined ? { nGpuLayers: fallbackCandidate.nGpuLayers } : {}),
+      ...(fallbackCandidate.poll !== undefined ? { poll: fallbackCandidate.poll } : {}),
       contextWindow: model.contextWindow,
       ...(autoTune ? { candidates: trials, objective } : {}),
       error: aggregatedError,

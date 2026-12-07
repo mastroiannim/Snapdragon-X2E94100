@@ -229,6 +229,26 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfgSplit.device).toBe("HTP0");
     expect(cfgSplit.tensorSplit).toBeUndefined();
     expect(cfgSplit.poll).toBeUndefined();
+
+    const cfgBal = calculateOptimalConfig(q40Meta, { qwen4Mode: "balanced" });
+    expect(cfgBal.device).toBe("HTP0");
+    expect(cfgBal.nGpuLayers).toBe(8);
+    expect(cfgBal.poll).toBe(100);
+
+    const cfgB1Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "b1" as never });
+    expect(cfgB1Alias.device).toBe("HTP0,GPUOpenCL");
+    expect(cfgB1Alias.tensorSplit).toBe("95,5");
+    expect(cfgB1Alias.poll).toBe(100);
+
+    const cfgL08Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "l08" as never });
+    expect(cfgL08Alias.device).toBe("HTP0");
+    expect(cfgL08Alias.nGpuLayers).toBe(8);
+    expect(cfgL08Alias.poll).toBe(100);
+
+    const cfgThru = calculateOptimalConfig(q40Meta, { qwen4Mode: "throughput" });
+    expect(cfgThru.device).toBe("none");
+    expect(cfgThru.nGpuLayers).toBe(0);
+    expect(cfgThru.tensorSplit).toBeUndefined();
   });
 
   it("MoE Gigante Q4_0 (>13.5GB, es. MoE 35B): 100% GPUOpenCL e clamp context_length", () => {
@@ -302,6 +322,26 @@ describe("calculateOptimalConfig — Euristiche hardware", () => {
     expect(cfgSplit.device).toBe("HTP0");
     expect(cfgSplit.tensorSplit).toBeUndefined();
     expect(cfgSplit.poll).toBeUndefined();
+
+    const cfgBal = calculateOptimalConfig(q40Meta, { qwen4Mode: "balanced" });
+    expect(cfgBal.device).toBe("HTP0");
+    expect(cfgBal.nGpuLayers).toBe(8);
+    expect(cfgBal.poll).toBe(100);
+
+    const cfgB1Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "b1" as never });
+    expect(cfgB1Alias.device).toBe("HTP0,GPUOpenCL");
+    expect(cfgB1Alias.tensorSplit).toBe("95,5");
+    expect(cfgB1Alias.poll).toBe(100);
+
+    const cfgL08Alias = calculateOptimalConfig(q40Meta, { qwen4Mode: "l08" as never });
+    expect(cfgL08Alias.device).toBe("HTP0");
+    expect(cfgL08Alias.nGpuLayers).toBe(8);
+    expect(cfgL08Alias.poll).toBe(100);
+
+    const cfgThru = calculateOptimalConfig(q40Meta, { qwen4Mode: "throughput" });
+    expect(cfgThru.device).toBe("none");
+    expect(cfgThru.nGpuLayers).toBe(0);
+    expect(cfgThru.tensorSplit).toBeUndefined();
   });
 
   it("MoE K-Quants >13.5GB con Sliding Window: guardia OpenCL 2GB su HTP0 e contesto 131k", () => {
@@ -1322,6 +1362,8 @@ ctx-size = 32768
       threadsBatch: 6,
       batchSize: 2048,
       ubatchSize: 256,
+      cpuRange: "6-17",
+      cpuStrict: true,
       cacheTypeK: "q8_0",
       cacheTypeV: "q4_0",
     });
@@ -1330,6 +1372,8 @@ ctx-size = 32768
     expect(customHeader).toContain("threads-batch = 6");
     expect(customHeader).toContain("batch-size = 2048");
     expect(customHeader).toContain("ubatch-size = 256");
+    expect(customHeader).toContain("cpu-range = 6-17");
+    expect(customHeader).toContain("cpu-strict = 1");
     expect(customHeader).toContain("cache-type-k = q8_0");
     expect(customHeader).toContain("cache-type-v = q4_0");
 
@@ -1597,5 +1641,90 @@ ctx-size = 32768
     expect(iniRes.iniContent).not.toContain("tensor-split = 95,5");
     expect(iniRes.iniContent).not.toContain("00002-of-00002");
     expect(iniRes.iniContent).not.toContain("renamed-secondary-shard");
+  });
+
+  it("preserva nGpuLayers/poll certificati dal registry e aggiorna sezione INI al cambio preset B1 <-> L08", async () => {
+    const qwen4Meta: GgufMetadata = {
+      architecture: "qwen4exp",
+      model_name: "Qwen4 35B A3B",
+      tokenizer_pre: "qwen4",
+      context_length: 1_048_576,
+      embedding_length: 2048,
+      block_count: 41,
+      head_count: 16,
+      head_count_kv: 2,
+      expert_count: 256,
+      expert_used_count: 8,
+      sliding_window: 0,
+      file_type: 2,
+      split_no: 0,
+      split_count: 1,
+      file_size_bytes: 32_171_284_768,
+      size_gb: 29.96,
+      quant_name: "Q4_0",
+      is_moe: true,
+    };
+    const parseGguf = vi.fn(async () => qwen4Meta);
+    const listDir = vi.fn(async () => ["Qwen4-35B-A3B-Q4_0.gguf"]);
+    const iniPath = "/virtual/models/hexagon-models.ini";
+    const storage = new Map<string, string>();
+    const deps = {
+      listDir,
+      exists: async (p: string) => {
+        const norm = p.replace(/[\\/]+/g, "/");
+        return (
+          norm === "/virtual/models" ||
+          norm === "/virtual/models/Qwen4-35B-A3B-Q4_0.gguf" ||
+          (norm === iniPath && storage.has(iniPath))
+        );
+      },
+      readFile: async (p: string) => storage.get(p.replace(/[\\/]+/g, "/")) ?? "",
+      writeFile: async (p: string, c: string) => {
+        storage.set(p.replace(/[\\/]+/g, "/"), c);
+      },
+      parseGguf,
+    };
+
+    await syncDiscoveredModelsToIni({
+      modelsDir: "/virtual/models",
+      iniPath,
+      registry: {},
+      tuning: { qwen4Mode: "efficiency" },
+      deps,
+    });
+    expect(storage.get(iniPath)).toContain("device = HTP0,GPUOpenCL");
+    expect(storage.get(iniPath)).toContain("tensor-split = 95,5");
+    expect(storage.get(iniPath)).toContain("poll = 100");
+
+    const switchRes = await syncDiscoveredModelsToIni({
+      modelsDir: "/virtual/models",
+      iniPath,
+      registry: {},
+      tuning: { qwen4Mode: "balanced" },
+      deps,
+    });
+    expect(switchRes.updatedModels).toEqual(["Qwen4-35B-A3B-Q4_0"]);
+    expect(storage.get(iniPath)).toContain("device = HTP0\n");
+    expect(storage.get(iniPath)).toContain("n-gpu-layers = 8\n");
+    expect(storage.get(iniPath)).toContain("poll = 100\n");
+
+    const scannedCertL08 = await scanModels({
+      modelsDir: "/virtual/models",
+      registry: {
+        "Qwen4-35B-A3B-Q4_0": {
+          modelId: "Qwen4-35B-A3B-Q4_0",
+          status: "certified",
+          device: "HTP0",
+          nGpuLayers: 8,
+          poll: 100,
+          contextWindow: 65536,
+          timestamp: "2026-12-07T21:00:00Z",
+        },
+      },
+      deps: { listDir, exists: async () => true, parseGguf },
+    });
+    expect(scannedCertL08[0].device).toBe("HTP0");
+    expect(scannedCertL08[0].nGpuLayers).toBe(8);
+    expect(scannedCertL08[0].poll).toBe(100);
   });
 });

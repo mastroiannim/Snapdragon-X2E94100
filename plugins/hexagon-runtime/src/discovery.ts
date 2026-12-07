@@ -22,6 +22,7 @@ import {
   resolveRuntimeTuningConfig,
   type KvCacheType,
   type LoadMode,
+  type Qwen4Mode,
   type ResolvedRuntimeTuningConfig,
   type RuntimeTuningConfig,
 } from "./tuning.js";
@@ -43,6 +44,7 @@ export type {
   KvCacheType,
   LoadMode,
   ParseGgufFn,
+  Qwen4Mode,
   ResolvedRuntimeTuningConfig,
   RuntimeTuningConfig,
 };
@@ -53,6 +55,7 @@ export type ModelStatus = "certified" | "untested" | "incompatible";
 export interface OptimalConfig {
   device: string;
   tensorSplit?: string;
+  nGpuLayers?: number;
   contextSize: number;
   contextReason: string;
   strategy: string;
@@ -75,6 +78,7 @@ export interface DiscoveredModel {
   status: ModelStatus;
   device: string;
   tensorSplit?: string;
+  nGpuLayers?: number;
   contextWindow: number;
   overrideKv?: string;
   poll?: number;
@@ -243,6 +247,7 @@ export function calculateOptimalConfig(
 
   let device = "HTP0";
   let tensorSplit: string | undefined;
+  let nGpuLayers: number | undefined;
   let poll: number | undefined;
   let strategy = "";
   let contextSize = 65_536;
@@ -269,12 +274,26 @@ export function calculateOptimalConfig(
       sizeGb > 22.5 &&
       sizeGb <= 31.0
     ) {
-      // qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB): 95,5 sposta ~406-523 MiB output su GPUOpenCL (3 splits) + poll=100 -> +23..34% tg128
-      device = "HTP0,GPUOpenCL";
-      tensorSplit = "95,5";
-      poll = 100;
-      strategy =
-        `MoE qwen4exp 95/5 (${quantLabel} ${sizeGb}GB): HTP0 + coda output su GPUOpenCL (~0.4-0.5 GiB, 3 splits, massimizza tg128)`;
+      if (resolvedTuning.qwen4Mode === "throughput") {
+        device = "none";
+        nGpuLayers = 0;
+        strategy =
+          `MoE qwen4exp throughput (${quantLabel} ${sizeGb}GB): CPU pura (none, -ngl 0, repack attivo; massimo tg128 e load ~10s, consumo CPU maggiore)`;
+      } else if (resolvedTuning.qwen4Mode === "balanced") {
+        device = "HTP0";
+        nGpuLayers = 8;
+        poll = 100;
+        strategy =
+          `MoE qwen4exp L08/balanced (${quantLabel} ${sizeGb}GB): ibrido contiguo HTP0 -ngl 8 (splits 2/4, carico ~19s, alternativa prestazionale short-session; picchi/temp CPU piu' alti)`;
+      } else {
+        // Default "efficiency" (B1): qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB):
+        // 95,5 + OPBATCH=512 + pinning Prime 6-17 massimizza tok/W ed e' sostenuto fino a 64k.
+        device = "HTP0,GPUOpenCL";
+        tensorSplit = "95,5";
+        poll = 100;
+        strategy =
+          `MoE qwen4exp B1/95-5 (${quantLabel} ${sizeGb}GB): HTP0 + coda output su GPUOpenCL (~0.4-0.5 GiB, 3 splits, OPBATCH=512, riferimento sostenuto tok/W fino a 64k)`;
+      }
     } else if ((isKQuant || isType36PlusOther) && sizeGb > 13.5) {
       // K-Quants e Type_36+ non-MXFP4 > 13.5 GB possono superare il limite OpenCL 2 GiB su output.weight BF16/FP16
       device = "HTP0";
@@ -369,6 +388,7 @@ export function calculateOptimalConfig(
   return {
     device,
     tensorSplit,
+    ...(nGpuLayers !== undefined ? { nGpuLayers } : {}),
     contextSize,
     contextReason,
     strategy,
@@ -663,6 +683,26 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
       isRegistryCertified && registryEntry.device
         ? registryEntry.tensorSplit
         : config.tensorSplit;
+    const sameRegistryBinding =
+      isRegistryCertified &&
+      registryEntry.device === config.device &&
+      (registryEntry.tensorSplit ?? undefined) === (config.tensorSplit ?? undefined);
+    const nGpuLayers =
+      isRegistryCertified && registryEntry.device
+        ? registryEntry.nGpuLayers !== undefined
+          ? registryEntry.nGpuLayers
+          : sameRegistryBinding
+            ? config.nGpuLayers
+            : undefined
+        : config.nGpuLayers;
+    const poll =
+      isRegistryCertified && registryEntry.device
+        ? registryEntry.poll !== undefined
+          ? registryEntry.poll
+          : sameRegistryBinding
+            ? config.poll
+            : undefined
+        : config.poll;
 
     const rawCtx = isRegistryCertified && registryEntry.contextWindow > 0
       ? registryEntry.contextWindow
@@ -678,9 +718,10 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
       status,
       device,
       tensorSplit,
+      ...(nGpuLayers !== undefined ? { nGpuLayers } : {}),
       contextWindow,
       ...(config.overrideKv ? { overrideKv: config.overrideKv } : {}),
-      ...(config.poll !== undefined ? { poll: config.poll } : {}),
+      ...(poll !== undefined ? { poll } : {}),
       strategy,
       metadata: meta,
       mmprojPath,
@@ -728,6 +769,14 @@ export function formatIniHeader(
     `threads-batch = ${resolved.threadsBatch}`,
     `batch-size = ${resolved.batchSize}`,
     `ubatch-size = ${resolved.ubatchSize}`,
+    ...(resolved.cpuRange ? [
+      `cpu-range = ${resolved.cpuRange}`,
+      `cpu-range-batch = ${resolved.cpuRange}`,
+      ...(resolved.cpuStrict !== undefined ? [
+        `cpu-strict = ${resolved.cpuStrict ? "1" : "0"}`,
+        `cpu-strict-batch = ${resolved.cpuStrict ? "1" : "0"}`,
+      ] : []),
+    ] : []),
     ...(resolved.cacheTypeK ? [`cache-type-k = ${resolved.cacheTypeK}`] : []),
     ...(resolved.cacheTypeV ? [`cache-type-v = ${resolved.cacheTypeV}`] : []),
     "context-shift = true",
@@ -745,6 +794,7 @@ export function formatModelIniSection(model: DiscoveredModel): string[] {
     `model = ${model.filePath}`,
     `device = ${model.device}`,
     ...(model.tensorSplit ? [`tensor-split = ${model.tensorSplit}`] : []),
+    ...(model.nGpuLayers !== undefined ? [`n-gpu-layers = ${model.nGpuLayers}`] : []),
     `ctx-size = ${model.contextWindow}`,
     ...(model.overrideKv ? [`override-kv = ${model.overrideKv}`] : []),
     ...(model.poll !== undefined ? [`poll = ${model.poll}`] : []),
@@ -900,14 +950,28 @@ function normalizePathForCompare(p: string | undefined): string {
 }
 
 function hasModelMetadataChanged(
-  cfg: { model?: string; device?: string; tensorSplit?: string; ctxSize?: number; mmproj?: string },
+  cfg: {
+    model?: string;
+    device?: string;
+    tensorSplit?: string;
+    nGpuLayers?: number;
+    ctxSize?: number;
+    mmproj?: string;
+    flags?: Record<string, string>;
+  },
   discovered: DiscoveredModel,
 ): boolean {
   if (normalizePathForCompare(cfg.model) !== normalizePathForCompare(discovered.filePath)) return true;
   if ((cfg.device ?? "") !== discovered.device) return true;
   if ((cfg.tensorSplit ?? "") !== (discovered.tensorSplit ?? "")) return true;
+  if (cfg.nGpuLayers !== discovered.nGpuLayers) return true;
   if ((cfg.ctxSize ?? 0) !== discovered.contextWindow) return true;
   if (normalizePathForCompare(cfg.mmproj) !== normalizePathForCompare(discovered.mmprojPath)) return true;
+  const rawIniPoll = cfg.flags?.poll?.trim();
+  const parsedIniPoll = rawIniPoll ? Number.parseInt(rawIniPoll, 10) : undefined;
+  const iniPoll = parsedIniPoll !== undefined && Number.isFinite(parsedIniPoll) ? parsedIniPoll : undefined;
+  if (iniPoll !== discovered.poll) return true;
+  if ((cfg.flags?.["override-kv"] ?? undefined) !== (discovered.overrideKv ?? undefined)) return true;
   return false;
 }
 
@@ -920,6 +984,15 @@ function buildIniTuningEntries(overrides: RuntimeTuningConfig): Array<[string, s
   }
   if (overrides.batchSize !== undefined) entries.push(["batch-size", String(overrides.batchSize)]);
   if (overrides.ubatchSize !== undefined) entries.push(["ubatch-size", String(overrides.ubatchSize)]);
+  if (overrides.cpuRange !== undefined && overrides.cpuRange !== "none") {
+    entries.push(["cpu-range", overrides.cpuRange]);
+    entries.push(["cpu-range-batch", overrides.cpuRange]);
+  }
+  if (overrides.cpuStrict !== undefined) {
+    const strictVal = overrides.cpuStrict ? "1" : "0";
+    entries.push(["cpu-strict", strictVal]);
+    entries.push(["cpu-strict-batch", strictVal]);
+  }
   if (overrides.cacheTypeK !== undefined) entries.push(["cache-type-k", overrides.cacheTypeK]);
   if (overrides.cacheTypeV !== undefined) entries.push(["cache-type-v", overrides.cacheTypeV]);
   return entries;

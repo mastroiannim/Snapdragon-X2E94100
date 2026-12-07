@@ -331,6 +331,62 @@ try {
     $lmFlagIdx = [Array]::IndexOf([string[]]$qwen4DirectObj.cli_args, '-lm')
     Assert-True ($lmFlagIdx -ge 0 -and $qwen4DirectObj.cli_args[$lmFlagIdx + 1] -eq 'mmap') 'Expected default -lm mmap in Direct CLI args'
 
+    # 11b. Opzioni Qwen4Mode throughput/balanced e CpuRange none vs 6-17 su launcher
+    $qwen4ThruOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -Mode Direct -Model $qwen4Fixture -CpuRange 6-17 -DryRun -Json -SkipSync -ModelsDir $qwen4Dir
+    Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -CpuRange 6-17 failed: $qwen4ThruOut"
+    $qwen4ThruObj = ($qwen4ThruOut -join "`n") | ConvertFrom-Json
+    $crIdx = [Array]::IndexOf([string[]]$qwen4ThruObj.cli_args, '-Cr')
+    $csIdx = [Array]::IndexOf([string[]]$qwen4ThruObj.cli_args, '--cpu-strict')
+    Assert-True ($crIdx -ge 0 -and $qwen4ThruObj.cli_args[$crIdx + 1] -eq '6-17') 'Expected -Cr 6-17 in Direct CLI args'
+    Assert-True ($csIdx -ge 0 -and $qwen4ThruObj.cli_args[$csIdx + 1] -eq '1') 'Expected --cpu-strict 1 in Direct CLI args'
+
+    $qwen4NoPinOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -Mode Router -CpuRange none -DryRun -Json -SkipSync -ModelsDir $qwen4Dir
+    Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -CpuRange none failed: $qwen4NoPinOut"
+    $qwen4NoPinObj = ($qwen4NoPinOut -join "`n") | ConvertFrom-Json
+    Assert-True ($qwen4NoPinObj.ini_content -notmatch 'cpu-range =') 'Expected -CpuRange none to omit cpu-range in INI'
+
+    # Verifica Get-HexagonOptimalConfig su Qwen4 29.96 GB per Qwen4Mode = efficiency / balanced / throughput
+    $q4Meta = [pscustomobject]@{
+        Architecture = 'qwen4exp'
+        ModelName = 'Qwen4 35B A3B'
+        ContextLength = 1048576
+        EmbeddingLength = 2048
+        BlockCount = 41
+        HeadCount = 16
+        HeadCountKv = 2
+        ExpertCount = 256
+        ExpertUsedCount = 8
+        SlidingWindow = 0
+        FileType = 2
+        FileSizeBytes = [int64](29.96 * 1GB)
+        QuantName = 'Q4_0'
+        SplitNo = 0
+        SplitCount = 1
+        TokenizerPre = 'qwen4'
+    }
+    $effCfg = & $shell -NoProfile -ExecutionPolicy Bypass -Command "`$m = [pscustomobject]@{ Architecture='qwen4exp'; ModelName='Q4'; ContextLength=1048576; EmbeddingLength=2048; BlockCount=41; HeadCount=16; HeadCountKv=2; ExpertCount=256; ExpertUsedCount=8; SlidingWindow=0; FileType=2; FileSizeBytes=[int64](29.96*1GB); QuantName='Q4_0'; SplitNo=0; SplitCount=1; TokenizerPre='qwen4' }; `$Qwen4Mode='efficiency'; . '$inspectScript' -TypeOnly; `$raw = Get-Content '$launchScript' -Raw; `$fnEnd = `$raw.IndexOf('# ---'); `$fnBlock = `$raw.Substring(`$raw.IndexOf('function Get-HexagonOptimalConfig')); `$fnBlock = `$fnBlock.Substring(0, `$fnBlock.IndexOf('# ---')); Invoke-Expression `$fnBlock; Get-HexagonOptimalConfig `$m | ConvertTo-Json -Compress"
+    Assert-True ($LASTEXITCODE -eq 0) "Qwen4Mode efficiency check failed: $effCfg"
+    $effObj = $effCfg | ConvertFrom-Json
+    Assert-True ($effObj.Device -eq 'HTP0,GPUOpenCL' -and $effObj.TensorSplit -eq '95,5' -and $effObj.Poll -eq 100) 'Expected efficiency mode 95,5'
+
+    $balCfg = & $shell -NoProfile -ExecutionPolicy Bypass -Command "`$m = [pscustomobject]@{ Architecture='qwen4exp'; ModelName='Q4'; ContextLength=1048576; EmbeddingLength=2048; BlockCount=41; HeadCount=16; HeadCountKv=2; ExpertCount=256; ExpertUsedCount=8; SlidingWindow=0; FileType=2; FileSizeBytes=[int64](29.96*1GB); QuantName='Q4_0'; SplitNo=0; SplitCount=1; TokenizerPre='qwen4' }; `$Qwen4Mode='balanced'; . '$inspectScript' -TypeOnly; `$raw = Get-Content '$launchScript' -Raw; `$fnBlock = `$raw.Substring(`$raw.IndexOf('function Get-HexagonOptimalConfig')); `$fnBlock = `$fnBlock.Substring(0, `$fnBlock.IndexOf('# ---')); Invoke-Expression `$fnBlock; Get-HexagonOptimalConfig `$m | ConvertTo-Json -Compress"
+    $balObj = $balCfg | ConvertFrom-Json
+    Assert-True ($balObj.Device -eq 'HTP0' -and $balObj.NGpuLayers -eq 8 -and $balObj.Poll -eq 100) 'Expected balanced mode HTP0 -ngl 8'
+
+    $thruCfg = & $shell -NoProfile -ExecutionPolicy Bypass -Command "`$m = [pscustomobject]@{ Architecture='qwen4exp'; ModelName='Q4'; ContextLength=1048576; EmbeddingLength=2048; BlockCount=41; HeadCount=16; HeadCountKv=2; ExpertCount=256; ExpertUsedCount=8; SlidingWindow=0; FileType=2; FileSizeBytes=[int64](29.96*1GB); QuantName='Q4_0'; SplitNo=0; SplitCount=1; TokenizerPre='qwen4' }; `$Qwen4Mode='throughput'; . '$inspectScript' -TypeOnly; `$raw = Get-Content '$launchScript' -Raw; `$fnBlock = `$raw.Substring(`$raw.IndexOf('function Get-HexagonOptimalConfig')); `$fnBlock = `$fnBlock.Substring(0, `$fnBlock.IndexOf('# ---')); Invoke-Expression `$fnBlock; Get-HexagonOptimalConfig `$m | ConvertTo-Json -Compress"
+    $thruObj = $thruCfg | ConvertFrom-Json
+    Assert-True ($thruObj.Device -eq 'none' -and $thruObj.NGpuLayers -eq 0) 'Expected throughput mode none -ngl 0'
+
+    $b1AliasOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -Mode Direct -Model $qwen4Fixture -Qwen4Mode b1 -DryRun -Json -SkipSync -ModelsDir $qwen4Dir
+    Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -Qwen4Mode b1 failed: $b1AliasOut"
+    $b1AliasObj = ($b1AliasOut -join "`n") | ConvertFrom-Json
+    Assert-True ($b1AliasObj.config.qwen4_mode -eq 'efficiency' -and $b1AliasObj.config.htp_opbatch -eq '512') "Expected b1 alias to normalize to efficiency + opbatch 512, got $($b1AliasObj.config.qwen4_mode)/$($b1AliasObj.config.htp_opbatch)"
+
+    $l08AliasOut = & $shell -NoProfile -ExecutionPolicy Bypass -File $launchScript -Mode Direct -Model $qwen4Fixture -Qwen4Mode l08 -DryRun -Json -SkipSync -ModelsDir $qwen4Dir
+    Assert-True ($LASTEXITCODE -eq 0) "launch-hexagon.ps1 -Qwen4Mode l08 failed: $l08AliasOut"
+    $l08AliasObj = ($l08AliasOut -join "`n") | ConvertFrom-Json
+    Assert-True ($l08AliasObj.config.qwen4_mode -eq 'balanced') "Expected l08 alias to normalize to balanced, got $($l08AliasObj.config.qwen4_mode)"
+
     # 12. IQ4_NL con general.file_type = 25 (MOSTLY_IQ4_NL corrente in llama.cpp) instradato su HTP0
     $iq4nlFixture = Join-Path $qwen4Dir 'test-iq4nl-ft25.gguf'
     $bw = New-Object System.IO.BinaryWriter([System.IO.File]::Create($iq4nlFixture))

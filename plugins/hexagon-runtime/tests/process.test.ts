@@ -299,6 +299,55 @@ describe("serverEnv e resolveRuntimeTuningConfig", () => {
     expect(() =>
       resolveRuntimeTuningConfig(undefined, { HEXAGON_VTCM_SIZE: "bad" }),
     ).toThrow(/HEXAGON_VTCM_SIZE/);
+    expect(() =>
+      resolveRuntimeTuningConfig({ cpuRange: "17-6" }),
+    ).toThrow(/cpuRange/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_CPU_RANGE: "invalid" }),
+    ).toThrow(/HEXAGON_CPU_RANGE/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_CPU_STRICT: "maybe" }),
+    ).toThrow(/HEXAGON_CPU_STRICT/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_QWEN4_MODE: "turbo" }),
+    ).toThrow(/HEXAGON_QWEN4_MODE/);
+    expect(
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_QWEN4_MODE: "b1" }).qwen4Mode,
+    ).toBe("efficiency");
+    expect(
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_QWEN4_MODE: "l08" }).qwen4Mode,
+    ).toBe("balanced");
+    expect(resolveRuntimeTuningConfig().htpOpBatch).toBe(512);
+    expect(resolveRuntimeTuningConfig().qwen4Mode).toBe("efficiency");
+  });
+
+  it("supporta cpuRange/cpuStrict e n-gpu-layers per modello in INI e buildDirectArgs", () => {
+    const argsPin = buildDirectArgs(
+      { name: "q", model: "q.gguf", device: "HTP0,GPUOpenCL", nGpuLayers: 8, flags: {} },
+      { "cpu-range": "2-9", "cpu-strict": "0" },
+    );
+    expect(argsPin[argsPin.indexOf("-ngl") + 1]).toBe("8");
+    expect(argsPin[argsPin.indexOf("-Cr") + 1]).toBe("2-9");
+    expect(argsPin[argsPin.indexOf("-Crb") + 1]).toBe("2-9");
+    expect(argsPin[argsPin.indexOf("--cpu-strict") + 1]).toBe("0");
+    expect(argsPin[argsPin.indexOf("--cpu-strict-batch") + 1]).toBe("0");
+
+    const argsDisabled = buildDirectArgs(
+      { name: "cpu-q", model: "q.gguf", device: "none", flags: {} },
+      {},
+      { env: { HEXAGON_CPU_RANGE: "none" } },
+    );
+    expect(argsDisabled[argsDisabled.indexOf("-ngl") + 1]).toBe("0");
+    expect(argsDisabled).not.toContain("-Cr");
+    expect(argsDisabled).not.toContain("--cpu-strict");
+
+    const parsed = parseModelsIni(`
+[qwen4]
+model = C:/m/qwen4.gguf
+device = HTP0
+n-gpu-layers = 16
+`);
+    expect(parsed.models["qwen4"].nGpuLayers).toBe(16);
   });
 });
 

@@ -1055,7 +1055,14 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
     expect(allFailRes.error).toContain("OOM FastRPC");
   });
 
-  it("qualifyModel autoTune propaga -OverrideKv e -Poll per modelli qwen4exp (Q3_K_S / Q4_0)", async () => {
+  it("matchesConfiguredProfile distingue HTP0 puro da HTP0 (-ngl 8)", () => {
+    expect(matchesConfiguredProfile("HTP0 (-ngl 8)", "HTP0", undefined, 8)).toBe(true);
+    expect(matchesConfiguredProfile("HTP0 (-ngl 8)", "HTP0")).toBe(false);
+    expect(matchesConfiguredProfile("HTP0 (100% NPU)", "HTP0", undefined, 8)).toBe(false);
+    expect(matchesConfiguredProfile("HTP0 (100% NPU)", "HTP0")).toBe(true);
+  });
+
+  it("qualifyModel autoTune propaga -OverrideKv, -Poll e L08 (-GpuLayers 8) per modelli qwen4exp (Q3_K_S / Q4_0)", async () => {
     const qwen4Meta: GgufMetadata = {
       architecture: "qwen4exp",
       model_name: "Sample MoE 35B",
@@ -1085,15 +1092,24 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       contextWindow: 65536,
       overrideKv: "tokenizer.ggml.pre=str:qwen35",
       poll: 100,
-      strategy: "MoE qwen4exp 95/5",
+      strategy: "MoE qwen4exp B1/95-5",
       metadata: qwen4Meta,
     };
 
     const candidates = buildCandidateProfiles(qwen4Model);
+    expect(candidates).toHaveLength(3);
     expect(candidates[0]).toMatchObject({
       device: "HTP0,GPUOpenCL",
       tensorSplit: "95,5",
       poll: 100,
+    });
+    expect(candidates[1]).toMatchObject({
+      device: "HTP0",
+      nGpuLayers: 8,
+      poll: 100,
+    });
+    expect(candidates[2]).toMatchObject({
+      device: "HTP0",
     });
 
     let lastReport = "";
@@ -1102,14 +1118,41 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       const dev = args[args.indexOf("-Device") + 1] ?? "";
       const tsIdx = args.indexOf("-TensorSplit");
       const ts = tsIdx >= 0 ? args[tsIdx + 1] : undefined;
+      const nglIdx = args.indexOf("-GpuLayers");
+      const ngl = nglIdx >= 0 ? args[nglIdx + 1] : undefined;
+      if (dev === "HTP0" && ngl === "8") {
+        lastReport = [
+          "| Modello | Profilo | Test | Velocita' (t/s) | NPU (W) | GPU (W) | CPU (W) | RAM (W) | INFRA (W) | SoC Tot (W) | Sistema (W) |",
+          "| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+          "| `Model-MoE-35B-Q3_K_S.gguf` | **HTP0 (-ngl 8)** | `pp512` | **212.2** ± 1 | 0.7 | 0.0 | 21.7 | 1.7 | 1.3 | **25.4** | **45.8** |",
+          "| `Model-MoE-35B-Q3_K_S.gguf` | **HTP0 (-ngl 8)** | `tg128` | **28.9** ± 1 | 0.7 | 0.0 | 21.7 | 1.7 | 1.3 | **25.4** | **45.8** |",
+        ].join("\n");
+        return {
+          code: 0,
+          stdout: "",
+          stderr: [
+            "load_tensors: offloaded 8/42 layers to GPU",
+            "load_tensors: HTP0 model buffer size = 3215.90 MiB",
+            "load_tensors: CPU_Mapped model buffer size = 11259.38 MiB",
+          ].join("\n"),
+        };
+      }
       const speeds: Record<string, [number, number]> = {
-        "HTP0,GPUOpenCL:95,5": [125.0, 19.6],
-        "GPUOpenCL": [135.0, 14.3],
-        "HTP0": [110.0, 14.6],
+        "HTP0,GPUOpenCL:95,5": [344.4, 22.2],
+        "HTP0": [343.0, 18.4],
       };
       const [pp, tg] = speeds[`${dev}${ts ? `:${ts}` : ""}`] ?? [100, 10];
       lastReport = buildReportForCandidate(dev, ts, pp, tg, "Model-MoE-35B-Q3_K_S.gguf");
-      return okExec("");
+      return {
+        code: 0,
+        stdout: "",
+        stderr: [
+          "load_tensors: offloaded 42/42 layers to GPU",
+          "load_tensors: HTP0 model buffer size = 18562.11 MiB",
+          ...(ts ? ["load_tensors: GPUOpenCL model buffer size = 405.88 MiB"] : []),
+          "sched_reserve: HTP0-HOST compute buffer size = 20.66 MiB",
+        ].join("\n"),
+      };
     });
 
     const result = await qualifyModel({
@@ -1133,10 +1176,15 @@ describe("qualifyModel — autoTune empirico sequenziale", () => {
       expect(c.args[c.args.indexOf("-OverrideKv") + 1]).toBe("tokenizer.ggml.pre=str:qwen35");
     }
     expect(calls[0].args[calls[0].args.indexOf("-Poll") + 1]).toBe("100");
-    expect(calls[1].args).not.toContain("-Poll");
+    expect(calls[1].args[calls[1].args.indexOf("-GpuLayers") + 1]).toBe("8");
+    expect(calls[1].args[calls[1].args.indexOf("-Poll") + 1]).toBe("100");
+    expect(calls[2].args).not.toContain("-Poll");
+    // B1 (100% offload) batte L08 (8/42 layer, offload parziale) nella selezione qualificata
     expect(result.status).toBe("certified");
     expect(result.device).toBe("HTP0,GPUOpenCL");
     expect(result.tensorSplit).toBe("95,5");
-    expect(result.metrics?.genTokPerSec).toBe(19.6);
+    expect(result.poll).toBe(100);
+    expect(result.metrics?.genTokPerSec).toBe(22.2);
+    expect(result.candidates?.[1].nGpuLayers).toBe(8);
   });
 });

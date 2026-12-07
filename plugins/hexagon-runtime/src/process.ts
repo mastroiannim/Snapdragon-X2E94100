@@ -123,6 +123,7 @@ export interface ModelConfig {
   device: string;
   tensorSplit?: string;
   ctxSize?: number;
+  nGpuLayers?: number;
   mmproj?: string;
   /** Altri flag della sezione INI preservati senza interpretarli. */
   flags: Record<string, string>;
@@ -172,6 +173,11 @@ export function parseModelsIni(text?: string): ModelsIni {
       case "ctx-size": {
         const parsed = Number.parseInt(value, 10);
         if (Number.isFinite(parsed)) entry.ctxSize = parsed;
+        break;
+      }
+      case "n-gpu-layers": {
+        const parsed = Number.parseInt(value, 10);
+        if (Number.isFinite(parsed) && parsed >= 0) entry.nGpuLayers = parsed;
         break;
       }
       case "mmproj":
@@ -230,6 +236,11 @@ export function buildDirectArgs(
     options.env ?? process.env,
     globals,
   );
+  const nglValue =
+    model.nGpuLayers !== undefined
+      ? String(model.nGpuLayers)
+      : (model.flags["n-gpu-layers"] ??
+        (model.device.trim().toLowerCase() === "none" ? "0" : (globals["n-gpu-layers"] ?? "999")));
   const args = [
     "--host",
     options.host ?? ROUTER_HOST,
@@ -244,7 +255,7 @@ export function buildDirectArgs(
     "-lv",
     "3",
     "-ngl",
-    globals["n-gpu-layers"] ?? "999",
+    nglValue,
     "-c",
     String(model.ctxSize ?? 65_536),
     "--context-shift",
@@ -263,6 +274,13 @@ export function buildDirectArgs(
     "-fa",
     globals["flash-attn"] ?? "on",
   ];
+  if (resolved.cpuRange) {
+    args.push("-Cr", resolved.cpuRange, "-Crb", resolved.cpuRange);
+    if (resolved.cpuStrict !== undefined) {
+      const strictFlag = resolved.cpuStrict ? "1" : "0";
+      args.push("--cpu-strict", strictFlag, "--cpu-strict-batch", strictFlag);
+    }
+  }
   if (resolved.cacheTypeK) args.push("-ctk", resolved.cacheTypeK);
   if (resolved.cacheTypeV) args.push("-ctv", resolved.cacheTypeV);
   if (model.tensorSplit) args.push("-ts", model.tensorSplit);

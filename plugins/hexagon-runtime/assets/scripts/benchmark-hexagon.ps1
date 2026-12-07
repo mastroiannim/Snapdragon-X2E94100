@@ -8,6 +8,11 @@
     [ValidateSet("", "auto", "none", "mmap", "mlock", "mmap+mlock", "dio")]
     [string]$LoadMode = "",
     [int]$Poll = -1,
+    [string]$CpuRange = "",
+    [string]$CpuStrict = "",
+    [int]$GpuLayers = -1,
+    [int]$NCpuMoe = -1,
+    [switch]$NoRepack,
     [switch]$UseBatchedBench,
     [int]$Depth = 0,
     [int]$Repetitions = 5,
@@ -39,9 +44,55 @@ function Resolve-LoadMode([string]$RequestedLoadMode) {
     return $clean
 }
 $resolvedLoadMode = Resolve-LoadMode $LoadMode
+
+function Resolve-BenchmarkPrimeCpuAffinity([string]$RequestedRange, [string]$RequestedStrict) {
+    $rawRange = if (-not [string]::IsNullOrWhiteSpace($RequestedRange)) {
+        $RequestedRange
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_CPU_RANGE)) {
+        $env:HEXAGON_CPU_RANGE
+    } else {
+        ""
+    }
+    $cleanRange = $rawRange.Trim().ToLowerInvariant()
+    if ($cleanRange -in @("none", "off")) {
+        return [PSCustomObject]@{ CpuRange = ""; CpuStrict = "" }
+    }
+    if (-not $cleanRange) {
+        $arch = $env:PROCESSOR_ARCHITECTURE
+        $cores = [Environment]::ProcessorCount
+        if ($cores -ge 18 -and $arch -match '(?i)arm64|aarch64') {
+            $cleanRange = "6-17"
+        }
+    }
+    $rawStrict = if (-not [string]::IsNullOrWhiteSpace($RequestedStrict)) {
+        $RequestedStrict
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_CPU_STRICT)) {
+        $env:HEXAGON_CPU_STRICT
+    } else {
+        ""
+    }
+    $cleanStrict = if ($cleanRange) {
+        $normStrict = if ($rawStrict) { $rawStrict.Trim().ToLowerInvariant() } else { "1" }
+        if ($normStrict -in @("1", "true", "on")) { "1" }
+        elseif ($normStrict -in @("0", "false", "off")) { "0" }
+        else { throw "Valore -CpuStrict non valido '$rawStrict': atteso 0 o 1." }
+    } else { "" }
+    return [PSCustomObject]@{
+        CpuRange  = $cleanRange
+        CpuStrict = $cleanStrict
+    }
+}
+$resolvedBenchAffinity = Resolve-BenchmarkPrimeCpuAffinity $CpuRange $CpuStrict
+$EffectiveCpuRange = $resolvedBenchAffinity.CpuRange
+$EffectiveCpuStrict = $resolvedBenchAffinity.CpuStrict
+
 $env:ADSP_LIBRARY_PATH = $BinPath
-if (-not $env:GGML_HEXAGON_OPBATCH) { $env:GGML_HEXAGON_OPBATCH = "512" }
-if (-not $env:GGML_HEXAGON_VTCM_SIZE) { $env:GGML_HEXAGON_VTCM_SIZE = "8M" }
+if (-not $env:GGML_HEXAGON_OPBATCH) {
+    $env:GGML_HEXAGON_OPBATCH = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_OPBATCH)) { $env:HEXAGON_OPBATCH.Trim() } else { "512" }
+}
+if (-not $env:GGML_HEXAGON_VTCM_SIZE) {
+    $env:GGML_HEXAGON_VTCM_SIZE = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_VTCM_SIZE)) { $env:HEXAGON_VTCM_SIZE.Trim() } else { "8M" }
+}
 $benchExe = Join-Path $BinPath "llama-bench.exe"
 $batchedExe = Join-Path $BinPath "llama-batched-bench.exe"
 
@@ -151,6 +202,25 @@ function Get-FallbackOverrideKvFromStderr([string]$StderrText) {
     return $null
 }
 
+function Convert-CpuRangeToHexMask([string]$Range) {
+    if ([string]::IsNullOrWhiteSpace($Range)) { return "" }
+    $clean = $Range.Trim().ToLowerInvariant()
+    if ($clean -in @("none", "off")) { return "" }
+    if ($clean -notmatch '^(\d+)(?:-(\d+))?$') {
+        throw "Formato -CpuRange non valido '$Range': atteso 'lo-hi' (es. '6-17'), indice singolo o 'none'."
+    }
+    $lo = [int]$Matches[1]
+    $hi = if ($Matches[2]) { [int]$Matches[2] } else { $lo }
+    if ($lo -gt $hi -or $hi -ge 64) {
+        throw "Range CPU fuori limiti (0..63): '$Range'."
+    }
+    [uint64]$mask = 0
+    for ($i = $lo; $i -le $hi; $i++) {
+        $mask = $mask -bor ([uint64]1 -shl $i)
+    }
+    return ("0x{0:x}" -f $mask)
+}
+
 function ConvertTo-BatchedBenchArgList {
     param(
         [string]$FullModelPath,
@@ -162,7 +232,12 @@ function ConvertTo-BatchedBenchArgList {
         [string]$LoadModeResolved = "mmap",
         [int]$PollValue = -1,
         [int]$ThreadCount = 12,
-        [string]$EffectiveOverrideKv = ""
+        [string]$EffectiveOverrideKv = "",
+        [string]$CpuRangeValue = "",
+        [string]$CpuStrictValue = "",
+        [int]$GpuLayersValue = -1,
+        [int]$NCpuMoeValue = -1,
+        [switch]$NoRepackFlag
     )
 
     $reps = [Math]::Max(1, $Repetitions)
@@ -176,21 +251,52 @@ function ConvertTo-BatchedBenchArgList {
         $nppVal = (@(1..$reps | ForEach-Object { [string]$PromptTokens }) -join ',')
         $ntgVal = if ($GenTokens -gt 0) { (@(1..$reps | ForEach-Object { [string]$GenTokens }) -join ',') } else { "0" }
         $expectedNpp = $PromptTokens
-        $expectedNtg = $GenTokens
+        $expectedTg = $GenTokens
     } else {
         $nppVal = [string]$Depth
         $ntgVal = (@(1..$reps | ForEach-Object { [string]$GenTokens }) -join ',')
         $expectedNpp = $Depth
-        $expectedNtg = $GenTokens
+        $expectedTg = $GenTokens
+    }
+
+    $devMatch = [regex]::Match($DevArgs, '(?:^|\s)-dev\s+(\S+)')
+    $isNoneDevice = $devMatch.Success -and ($devMatch.Groups[1].Value.Trim().ToLowerInvariant() -eq "none")
+    $nglMatch = [regex]::Match($DevArgs, '(?:^|\s)(?:-ngl|--n-gpu-layers)\s+(\d+)')
+    $effectiveNgl = if ($GpuLayersValue -ge 0) {
+        $GpuLayersValue
+    } elseif ($nglMatch.Success) {
+        [int]$nglMatch.Groups[1].Value
+    } elseif ($isNoneDevice) {
+        0
+    } else {
+        999
     }
 
     $parts = New-Object 'System.Collections.Generic.List[string]'
     $parts.Add("-m `"$FullModelPath`"")
-    $parts.Add("-ngl 999 -fa on -c $ctxSize -b 4096 -ub 512 -t $ThreadCount")
+    $parts.Add("-ngl $effectiveNgl -fa on -c $ctxSize -b 4096 -ub 512 -t $ThreadCount")
     if ($LoadModeResolved) {
         $parts.Add("-lm $LoadModeResolved")
     }
-    $devMatch = [regex]::Match($DevArgs, '(?:^|\s)-dev\s+(\S+)')
+    if ($NoRepackFlag -or ($DevArgs -match '(?:^|\s)(?:-nr|--no-repack)(?:\s|$)')) {
+        $parts.Add("-nr")
+    }
+    $effCpuRange = if (-not [string]::IsNullOrWhiteSpace($CpuRangeValue) -and $CpuRangeValue.Trim().ToLowerInvariant() -notin @("none", "off")) {
+        $CpuRangeValue.Trim()
+    } else {
+        $crMatch = [regex]::Match($DevArgs, '(?:^|\s)(?:-Cr|--cpu-range)\s+(\S+)')
+        if ($crMatch.Success) { $crMatch.Groups[1].Value.Trim() } else { "" }
+    }
+    if ($effCpuRange) {
+        $parts.Add("-Cr $effCpuRange -Crb $effCpuRange")
+        $effStrict = if (-not [string]::IsNullOrWhiteSpace($CpuStrictValue)) {
+            $CpuStrictValue.Trim()
+        } else {
+            $csMatch = [regex]::Match($DevArgs, '(?:^|\s)--cpu-strict\s+(\d+)')
+            if ($csMatch.Success) { $csMatch.Groups[1].Value.Trim() } else { "1" }
+        }
+        $parts.Add("--cpu-strict $effStrict --cpu-strict-batch $effStrict")
+    }
     if ($devMatch.Success) {
         $bbDev = ($devMatch.Groups[1].Value -replace '/', ',')
         $parts.Add("-dev $bbDev")
@@ -199,6 +305,17 @@ function ConvertTo-BatchedBenchArgList {
     if ($splitMatch.Success) {
         $bbSplit = ($splitMatch.Groups[1].Value -replace '/', ',')
         $parts.Add("-ts $bbSplit")
+    }
+    $ncmoeMatch = [regex]::Match($DevArgs, '(?:^|\s)(?:-ncmoe|--n-cpu-moe)\s+(\d+)')
+    $effectiveNcmoe = if ($NCpuMoeValue -ge 0) {
+        $NCpuMoeValue
+    } elseif ($ncmoeMatch.Success) {
+        [int]$ncmoeMatch.Groups[1].Value
+    } else {
+        -1
+    }
+    if ($effectiveNcmoe -ge 0) {
+        $parts.Add("-ncmoe $effectiveNcmoe")
     }
     if (-not [string]::IsNullOrWhiteSpace($EffectiveOverrideKv)) {
         $parts.Add("--override-kv `"$EffectiveOverrideKv`"")
@@ -211,7 +328,7 @@ function ConvertTo-BatchedBenchArgList {
     return [PSCustomObject]@{
         ArgString    = ($parts -join ' ')
         ExpectedNpp  = $expectedNpp
-        ExpectedNtg  = $expectedNtg
+        ExpectedNtg  = $expectedTg
         ExpectedReps = $reps
     }
 }
@@ -577,7 +694,8 @@ function Invoke-BenchWithPower {
         [int]$PromptTokens,
         [int]$GenTokens,
         [int]$Depth = 0,
-        [int]$ProfilePoll = -1
+        [int]$ProfilePoll = -1,
+        [int]$ProfileGpuLayers = -1
     )
 
     if ($Depth -lt 0) {
@@ -618,11 +736,19 @@ function Invoke-BenchWithPower {
     $result = $null
 
     $effectivePoll = if ($Poll -ge 0) { $Poll } elseif ($ProfilePoll -ge 0) { $ProfilePoll } else { -1 }
+    $effectiveGpuLayers = if ($GpuLayers -ge 0) { $GpuLayers } elseif ($ProfileGpuLayers -ge 0) { $ProfileGpuLayers } else { -1 }
 
     if (-not $useBatchedForRun) {
         $pollArg = if ($effectivePoll -ge 0) { " --poll $effectivePoll" } else { "" }
         $loadArg = if ($resolvedLoadMode) { " -lm $resolvedLoadMode" } else { "" }
-        $argStr = "-m `"$fullModelPath`" -ngl 999 -sm layer -fa on -b 4096 -ub 512 -t $Threads$loadArg$pollArg -p $PromptTokens -n $GenTokens -d $Depth -r $Repetitions $DevArgs -v -o json"
+        $benchNgl = if ($effectiveGpuLayers -ge 0) { $effectiveGpuLayers } elseif ($DevArgs -match '(?:^|\s)-dev\s+none(?:\s|$)') { 0 } else { 999 }
+        $benchNcmoe = if ($NCpuMoe -ge 0) { " -ncmoe $NCpuMoe" } else { "" }
+        $hexMask = Convert-CpuRangeToHexMask $EffectiveCpuRange
+        $benchCpuArg = if ($hexMask) {
+            $strictVal = if (-not [string]::IsNullOrWhiteSpace($EffectiveCpuStrict)) { $EffectiveCpuStrict.Trim() } else { "1" }
+            " -C $hexMask --cpu-strict $strictVal"
+        } else { "" }
+        $argStr = "-m `"$fullModelPath`" -ngl $benchNgl$benchNcmoe -sm layer -fa on -b 4096 -ub 512 -t $Threads$loadArg$pollArg$benchCpuArg -p $PromptTokens -n $GenTokens -d $Depth -r $Repetitions $DevArgs -v -o json"
 
         $runRes = Invoke-CapturedProcessWithPmic -ExecutablePath $benchExe -ArgumentList $argStr -OutFile $outFile -ErrFile $errFile
         $samples = @($runRes.Samples)
@@ -667,7 +793,12 @@ function Invoke-BenchWithPower {
             -LoadModeResolved $resolvedLoadMode `
             -PollValue $effectivePoll `
             -ThreadCount $Threads `
-            -EffectiveOverrideKv $effectiveOverrideKv
+            -EffectiveOverrideKv $effectiveOverrideKv `
+            -CpuRangeValue $EffectiveCpuRange `
+            -CpuStrictValue $EffectiveCpuStrict `
+            -GpuLayersValue $effectiveGpuLayers `
+            -NCpuMoeValue $NCpuMoe `
+            -NoRepackFlag:$NoRepack
 
         $activeOutFile = Join-Path $logDir ($runId + "_batched_stdout.jsonl")
         $activeErrFile = Join-Path $logDir ($runId + "_batched_stderr.txt")
@@ -758,7 +889,8 @@ function Invoke-BenchWithPower {
 function Resolve-BenchmarkProfiles {
     param(
         [string]$RequestedDevice = "",
-        [string]$RequestedTensorSplit = ""
+        [string]$RequestedTensorSplit = "",
+        [int]$RequestedGpuLayers = -1
     )
 
     $devClean = if ($RequestedDevice) { $RequestedDevice.Trim() } else { "" }
@@ -799,7 +931,9 @@ function Resolve-BenchmarkProfiles {
         return @(@{ Name = $pName; Args = $pArgs })
     }
 
-    $pName = if ($normDev -eq "HTP0") {
+    $pName = if ($RequestedGpuLayers -ge 0) {
+        "$normDev (-ngl $RequestedGpuLayers)"
+    } elseif ($normDev -eq "HTP0") {
         "HTP0 (100% NPU)"
     } elseif ($normDev -eq "GPUOpenCL") {
         "GPUOpenCL (100% GPU)"
@@ -865,21 +999,25 @@ function Resolve-BenchmarkProfilesForMetadata {
 
     if ($isMoE -and $archLower -eq "qwen4exp" -and (-not $isIQQuant -or $isIQ4NL) -and (-not $isSplitMultiShard) -and $sizeGB -gt 22.5 -and $sizeGB -le 31.0) {
         $alreadyHas95 = @($BaseProfiles | Where-Object { $_.Args -match '-ts\s+95/5(?:\s|$)' }).Count -gt 0
-        if ($alreadyHas95) {
+        $alreadyHasL08 = @($BaseProfiles | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('GpuLayers') -and $_.GpuLayers -eq 8 -and $_.Args -ceq '-dev HTP0' }).Count -gt 0
+        if ($alreadyHas95 -and $alreadyHasL08) {
             return @($BaseProfiles)
         }
         $outProfiles = New-Object 'System.Collections.Generic.List[object]'
-        $inserted95 = $false
-        $heuristic95 = @{ Name = "HTP0/GPUOpenCL (95/5)"; Args = "-dev HTP0/GPUOpenCL -ts 95/5"; Poll = 100 }
+        $insertedQwen4 = $false
+        $heuristicB1 = @{ Name = "HTP0/GPUOpenCL (95/5)"; Args = "-dev HTP0/GPUOpenCL -ts 95/5"; Poll = 100 }
+        $heuristicL08 = @{ Name = "HTP0 (-ngl 8)"; Args = "-dev HTP0"; GpuLayers = 8; Poll = 100 }
         foreach ($bp in $BaseProfiles) {
             $outProfiles.Add($bp)
-            if (-not $inserted95 -and $bp.Args -ceq "-dev HTP0") {
-                $outProfiles.Add($heuristic95)
-                $inserted95 = $true
+            if (-not $insertedQwen4 -and $bp.Args -ceq "-dev HTP0") {
+                if (-not $alreadyHas95) { $outProfiles.Add($heuristicB1) }
+                if (-not $alreadyHasL08) { $outProfiles.Add($heuristicL08) }
+                $insertedQwen4 = $true
             }
         }
-        if (-not $inserted95) {
-            $outProfiles.Add($heuristic95)
+        if (-not $insertedQwen4) {
+            if (-not $alreadyHas95) { $outProfiles.Add($heuristicB1) }
+            if (-not $alreadyHasL08) { $outProfiles.Add($heuristicL08) }
         }
         return @($outProfiles.ToArray())
     }
@@ -906,7 +1044,7 @@ if (-not $PSBoundParameters.ContainsKey('Models')) {
     $Models = @(Get-DiscoveredBenchmarkModels -Directory $ModelsDir)
 }
 
-$profiles = @(Resolve-BenchmarkProfiles -RequestedDevice $Device -RequestedTensorSplit $TensorSplit)
+$profiles = @(Resolve-BenchmarkProfiles -RequestedDevice $Device -RequestedTensorSplit $TensorSplit -RequestedGpuLayers $GpuLayers)
 
 Write-Host "=====================================================================" -ForegroundColor Cyan
 Write-Host "  Benchmark Prestazioni & Telemetria PMIC (Hexagon HTP0 vs GPUOpenCL)" -ForegroundColor Cyan
@@ -926,12 +1064,13 @@ foreach ($m in $Models) {
     $profilesForModel = @(Resolve-BenchmarkProfilesForModel -ResolvedModelPath $resolvedModelPath -BaseProfiles $profiles -ExplicitDevice $Device -ExplicitTensorSplit $TensorSplit)
     foreach ($p in $profilesForModel) {
         $profilePoll = if ($p -is [hashtable] -and $p.ContainsKey('Poll') -and $null -ne $p.Poll) { [int]$p.Poll } else { -1 }
+        $profileNgl = if ($p -is [hashtable] -and $p.ContainsKey('GpuLayers') -and $null -ne $p.GpuLayers) { [int]$p.GpuLayers } else { -1 }
         Write-Host "  -> [$($p.Name)] Prompt Processing (pp512$depthTag)..." -ForegroundColor Gray
-        $rPP = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 512 -GenTokens 0 -Depth $Depth -ProfilePoll $profilePoll
+        $rPP = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 512 -GenTokens 0 -Depth $Depth -ProfilePoll $profilePoll -ProfileGpuLayers $profileNgl
         if ($rPP) { $allResults += $rPP }
 
         Write-Host "  -> [$($p.Name)] Token Generation (tg128$depthTag)..." -ForegroundColor Gray
-        $rTG = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 0 -GenTokens 128 -Depth $Depth -ProfilePoll $profilePoll
+        $rTG = Invoke-BenchWithPower -ModelFile $m -ProfileName $p.Name -DevArgs $p.Args -PromptTokens 0 -GenTokens 128 -Depth $Depth -ProfilePoll $profilePoll -ProfileGpuLayers $profileNgl
         if ($rTG) { $allResults += $rTG }
     }
 }

@@ -53,12 +53,47 @@ param(
     [switch]$SkipSync,
     [switch]$Json,
     [int]$ModelsMax = 2,
+    [ValidateSet("", "efficiency", "balanced", "throughput", "b1", "l08")]
+    [string]$Qwen4Mode = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_QWEN4_MODE)) { $env:HEXAGON_QWEN4_MODE.Trim().ToLowerInvariant() } else { "efficiency" }),
+    [string]$CpuRange = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_CPU_RANGE)) { $env:HEXAGON_CPU_RANGE.Trim() } else { "" }),
+    [string]$CpuStrict = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_CPU_STRICT)) { $env:HEXAGON_CPU_STRICT.Trim() } else { "" }),
     [string]$BinPath = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) { $env:HEXAGON_BIN_PATH.Trim() } else { Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64" }),
     [string]$ModelsDir = $(if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_MODELS_DIR)) { $env:HEXAGON_MODELS_DIR.Trim() } else { Join-Path $env:USERPROFILE ".cache\geniex\models" }),
     [string]$GenieXDir = (Join-Path $env:LOCALAPPDATA "GenieX CLI")
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($Qwen4Mode) -or $Qwen4Mode -eq "b1") { $Qwen4Mode = "efficiency" }
+elseif ($Qwen4Mode -eq "l08") { $Qwen4Mode = "balanced" }
+
+function Resolve-PrimeCpuAffinity([string]$RequestedRange, [string]$RequestedStrict) {
+    $range = if ($RequestedRange) { $RequestedRange.Trim().ToLowerInvariant() } else { "" }
+    if ($range -in @("none", "off")) {
+        return [PSCustomObject]@{ CpuRange = $null; CpuStrict = $null }
+    }
+    if (-not $range) {
+        $arch = $env:PROCESSOR_ARCHITECTURE
+        $cores = [Environment]::ProcessorCount
+        if ($cores -ge 18 -and $arch -match '(?i)arm64|aarch64') {
+            $range = "6-17"
+        }
+    }
+    if ($range -and $range -notmatch '^\d+(?:-\d+)?$') {
+        throw "Valore CpuRange non valido '$range': atteso 'lo-hi' (es. '6-17'), indice singolo o 'none'."
+    }
+    $strict = $null
+    if ($range) {
+        $rawStrict = if ($RequestedStrict) { $RequestedStrict.Trim().ToLowerInvariant() } else { "1" }
+        if ($rawStrict -in @("1", "true", "on")) { $strict = "1" }
+        elseif ($rawStrict -in @("0", "false", "off")) { $strict = "0" }
+        else { throw "Valore CpuStrict non valido '$RequestedStrict': atteso 0 o 1." }
+    }
+    return [PSCustomObject]@{
+        CpuRange = if ($range) { $range } else { $null }
+        CpuStrict = $strict
+    }
+}
+$resolvedAffinity = Resolve-PrimeCpuAffinity $CpuRange $CpuStrict
 if ($Json -and -not ($ListOnly -or $DryRun)) {
     throw "L'output JSON e' disponibile solo con -ListOnly oppure -DryRun."
 }
@@ -134,6 +169,7 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
 
     $dev = "HTP0"
     $ts = $null
+    $nglOverride = $null
     $poll = $null
     $strategy = ""
     $ctx = 65536
@@ -153,11 +189,24 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
             $ts = $null
             $strategy = "MoE lfm2moe: 100% GPUOpenCL (nessun crash su GPU pura; load piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)"
         } elseif ($meta.Architecture -eq "qwen4exp" -and (-not $isIQQuant -or $isIQ4NL) -and (-not $isSplitMultiShard) -and $sizeGB -gt 22.5 -and $sizeGB -le 31.0) {
-            # qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB): 95,5 scarica ~406-523 MiB di coda/output su GPUOpenCL (3 splits) + poll=100 -> +23..34% tg128 e load piu' rapido
-            $dev = "HTP0,GPUOpenCL"
-            $ts = "95,5"
-            $poll = 100
-            $strategy = "MoE qwen4exp 95/5 (${quantLabel} ${sizeGB}GB): HTP0 + coda output su GPUOpenCL (~0.4-0.5 GiB, 3 splits, massimizza tg128)"
+            if ($Qwen4Mode -eq "throughput") {
+                $dev = "none"
+                $ts = $null
+                $nglOverride = 0
+                $strategy = "MoE qwen4exp throughput (${quantLabel} ${sizeGB}GB): CPU pura (none, -ngl 0, repack attivo; massimo tg128 e load ~10s)"
+            } elseif ($Qwen4Mode -eq "balanced") {
+                $dev = "HTP0"
+                $ts = $null
+                $nglOverride = 8
+                $poll = 100
+                $strategy = "MoE qwen4exp L08/balanced (${quantLabel} ${sizeGB}GB): ibrido contiguo HTP0 -ngl 8 (splits 2/4, carico ~19s, alternativa prestazionale short-session; picchi/temp CPU piu' alti)"
+            } else {
+                # qwen4exp non-split >22.5GB (es. Q4_0 29.96GB, Q3_K_S 26.65GB): B1 (95,5 + OPBATCH=512 + pinning Prime 6-17 + poll=100) massimizza tok/W ed e' sostenuto fino a 64k
+                $dev = "HTP0,GPUOpenCL"
+                $ts = "95,5"
+                $poll = 100
+                $strategy = "MoE qwen4exp B1/95-5 (${quantLabel} ${sizeGB}GB): HTP0 + coda output su GPUOpenCL (~0.4-0.5 GiB, 3 splits, OPBATCH=512, riferimento sostenuto tok/W fino a 64k)"
+            }
         } elseif (($isKQuant -or $isType36PlusOther) -and $sizeGB -gt 13.5) {
             # K-Quants e Type_36+ non-MXFP4 > 13.5 GB possono superare il limite OpenCL 2 GiB su output.weight BF16/FP16
             $dev = "HTP0"
@@ -270,6 +319,7 @@ function Get-HexagonOptimalConfig([GgufModelMeta]$meta) {
     return [PSCustomObject]@{
         Device = $dev
         TensorSplit = $ts
+        NGpuLayers = $nglOverride
         ContextSize = $ctx
         ContextReason = $ctxReason
         Strategy = $strategy
@@ -394,6 +444,14 @@ if ($Mode -eq "Router") {
     $iniLines += "threads-batch = 12"
     $iniLines += "batch-size = 4096"
     $iniLines += "ubatch-size = 512"
+    if ($resolvedAffinity.CpuRange) {
+        $iniLines += "cpu-range = $($resolvedAffinity.CpuRange)"
+        $iniLines += "cpu-range-batch = $($resolvedAffinity.CpuRange)"
+        if ($resolvedAffinity.CpuStrict) {
+            $iniLines += "cpu-strict = $($resolvedAffinity.CpuStrict)"
+            $iniLines += "cpu-strict-batch = $($resolvedAffinity.CpuStrict)"
+        }
+    }
     $iniLines += "context-shift = true"
     $iniLines += ""
 
@@ -416,7 +474,7 @@ if ($Mode -eq "Router") {
             name = $file.Name; path = $file.FullName; alias = $alias
             architecture = $meta.Architecture; model_name = $meta.ModelName
             quantization = $meta.QuantName; size_gb = $cfg.SizeGB
-            device = $cfg.Device; tensor_split = $cfg.TensorSplit
+            device = $cfg.Device; tensor_split = $cfg.TensorSplit; n_gpu_layers = $cfg.NGpuLayers
             context_size = $cfg.ContextSize; override_kv = $cfg.OverrideKv; poll = $cfg.Poll; strategy = $cfg.Strategy
         }
 
@@ -426,6 +484,7 @@ if ($Mode -eq "Router") {
         $iniLines += "model = $($file.FullName)"
         $iniLines += "device = $($cfg.Device)"
         if ($cfg.TensorSplit) { $iniLines += "tensor-split = $($cfg.TensorSplit)" }
+        if ($null -ne $cfg.NGpuLayers) { $iniLines += "n-gpu-layers = $($cfg.NGpuLayers)" }
         $iniLines += "ctx-size = $($cfg.ContextSize)"
         if ($cfg.OverrideKv) { $iniLines += "override-kv = $($cfg.OverrideKv)" }
         if ($cfg.Poll) { $iniLines += "poll = $($cfg.Poll)" }
@@ -472,12 +531,16 @@ if ($Mode -eq "Router") {
         "--models-max", $ModelsMax
     )
 
+    $envOpBatch = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_OPBATCH)) { $env:HEXAGON_OPBATCH.Trim() } else { "512" }
+    $envVtcmSize = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_VTCM_SIZE)) { $env:HEXAGON_VTCM_SIZE.Trim() } else { "8M" }
     if ($Json) {
         @{
             mode = "Router"; server = $ServerExe; models_dir = $ModelsDir
             ini_path = $iniPath; ini_content = ($iniLines -join "`n") + "`n"
             models = @($planModels); cli_args = @($cliArgs)
             bind_host = $BindHost; port = $Port; models_max = $ModelsMax
+            qwen4_mode = $Qwen4Mode; htp_opbatch = $envOpBatch; htp_vtcm_size = $envVtcmSize
+            cpu_range = $resolvedAffinity.CpuRange; cpu_strict = $resolvedAffinity.CpuStrict
         } | ConvertTo-Json -Depth 5
         exit 0
     }
@@ -493,8 +556,8 @@ if ($Mode -eq "Router") {
     Write-Host "========================================================`n" -ForegroundColor Cyan
 
     $env:ADSP_LIBRARY_PATH = $BinPath
-    $env:GGML_HEXAGON_OPBATCH = "512"
-    $env:GGML_HEXAGON_VTCM_SIZE = "8M"
+    $env:GGML_HEXAGON_OPBATCH = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_OPBATCH)) { $env:HEXAGON_OPBATCH.Trim() } else { "512" }
+    $env:GGML_HEXAGON_VTCM_SIZE = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_VTCM_SIZE)) { $env:HEXAGON_VTCM_SIZE.Trim() } else { "8M" }
 
     if ($DryRun) {
         Write-Host "[DRY RUN] Comando che verrebbe eseguito:" -ForegroundColor Yellow
@@ -613,11 +676,11 @@ if (-not $Json) {
     }
     Write-Host "--------------------------------------------------------" -ForegroundColor DarkGray
     Write-Host " STRATEGIA DI ACCELERAZIONE OTTIMALE:" -ForegroundColor Yellow
-    Write-Host " * Backend:           $($cfg.Device) $(if ($cfg.TensorSplit) { "[-ts $($cfg.TensorSplit)]" })" -ForegroundColor Green
+    Write-Host " * Backend:           $($cfg.Device)$(if ($cfg.TensorSplit) { " [-ts $($cfg.TensorSplit)]" })$(if ($null -ne $cfg.NGpuLayers) { " [-ngl $($cfg.NGpuLayers)]" })$(if ($cfg.Poll) { " [--poll $($cfg.Poll)]" })" -ForegroundColor Green
     Write-Host " * Motivazione:       $($cfg.Strategy)" -ForegroundColor Gray
     Write-Host " * Dimensione Ctx:    $($cfg.ContextSize) token ($([Math]::Round($cfg.ContextSize / 1024))k)" -ForegroundColor Green
     Write-Host " * Vincolo Ctx:       $($cfg.ContextReason)" -ForegroundColor Gray
-    Write-Host " * CPU Oryon Core:    $($cfg.Threads) thread LLM (core residui riservati a Windows 11 / Kilo Code)" -ForegroundColor Green
+    Write-Host " * CPU Oryon Core:    $($cfg.Threads) thread LLM$(if ($resolvedAffinity.CpuRange) { " | pin $($resolvedAffinity.CpuRange) (strict=$($resolvedAffinity.CpuStrict))" })" -ForegroundColor Green
     Write-Host " * Batching / FA:     -b $($cfg.BatchSize) -ub $($cfg.UBatchSize) -fa on --context-shift" -ForegroundColor Green
     Write-Host "========================================================`n" -ForegroundColor Cyan
 }
@@ -625,6 +688,7 @@ if (-not $Json) {
 # -------------------------------------------------------------
 # Costruzione Argomenti per llama-server.exe
 # -------------------------------------------------------------
+$directNgl = if ($null -ne $cfg.NGpuLayers) { "$($cfg.NGpuLayers)" } else { "999" }
 $cliArgs = @(
     "--host", $BindHost,
     "--port", $Port,
@@ -633,7 +697,7 @@ $cliArgs = @(
     "-np", "1",
     "-lm", $loadMode,
     "-lv", "3",
-    "-ngl", "999",
+    "-ngl", $directNgl,
     "-c", $cfg.ContextSize,
     "--context-shift",
     "-b", $cfg.BatchSize,
@@ -645,6 +709,12 @@ $cliArgs = @(
     "-fa", "on"
 )
 
+if ($resolvedAffinity.CpuRange) {
+    $cliArgs += @("-Cr", $resolvedAffinity.CpuRange, "-Crb", $resolvedAffinity.CpuRange)
+    if ($resolvedAffinity.CpuStrict) {
+        $cliArgs += @("--cpu-strict", $resolvedAffinity.CpuStrict, "--cpu-strict-batch", $resolvedAffinity.CpuStrict)
+    }
+}
 if ($cfg.TensorSplit) {
     $cliArgs += @("-ts", $cfg.TensorSplit)
 }
@@ -656,6 +726,9 @@ if ($cfg.Poll) {
 }
 
 $cliArgs += @("-m", $targetModelFile.FullName, "--alias", [System.IO.Path]::GetFileNameWithoutExtension($targetModelFile.Name))
+
+$directOpBatch = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_OPBATCH)) { $env:HEXAGON_OPBATCH.Trim() } else { "512" }
+$directVtcmSize = if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_VTCM_SIZE)) { $env:HEXAGON_VTCM_SIZE.Trim() } else { "8M" }
 
 if ($Json) {
     @{
@@ -671,6 +744,10 @@ if ($Json) {
         }
         config = [PSCustomObject]@{
             device = $cfg.Device; tensor_split = $cfg.TensorSplit
+            n_gpu_layers = if ($null -ne $cfg.NGpuLayers) { $cfg.NGpuLayers } else { 999 }
+            poll = $cfg.Poll; qwen4_mode = $Qwen4Mode
+            cpu_range = $resolvedAffinity.CpuRange; cpu_strict = $resolvedAffinity.CpuStrict
+            htp_opbatch = $directOpBatch; htp_vtcm_size = $directVtcmSize
             context_size = $cfg.ContextSize; strategy = $cfg.Strategy
             context_reason = $cfg.ContextReason; threads = $cfg.Threads
             threads_batch = $cfg.ThreadsBatch; batch_size = $cfg.BatchSize
@@ -685,8 +762,8 @@ if ($Json) {
 # Configurazione Variabili d'Ambiente FastRPC / Hexagon
 # -------------------------------------------------------------
 $env:ADSP_LIBRARY_PATH = $BinPath
-$env:GGML_HEXAGON_OPBATCH = "512"
-$env:GGML_HEXAGON_VTCM_SIZE = "8M"
+$env:GGML_HEXAGON_OPBATCH = $directOpBatch
+$env:GGML_HEXAGON_VTCM_SIZE = $directVtcmSize
 
 if ($DryRun) {
     Write-Host "[DRY RUN] Comando che verrebbe eseguito:" -ForegroundColor Yellow

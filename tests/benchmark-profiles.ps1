@@ -289,6 +289,20 @@ try {
     Assert-True ($bbPlan.ArgString -match '-npp 16384\b' -and $bbPlan.ArgString -match '-ntg 128,128\b') 'Expected depth prefill and repeated ntg in batched-bench args'
     Assert-True ($bbPlan.ArgString -match '-c 17024\b') 'Expected scaled context -c for depth + gen'
 
+    Assert-True ((Convert-CpuRangeToHexMask '6-17') -eq '0x3ffc0') 'Expected 6-17 mask 0x3ffc0'
+    $bbCpuPlan = ConvertTo-BatchedBenchArgList `
+        -FullModelPath 'C:\models\Model-MoE-35B-Q4_0.gguf' `
+        -PromptTokens 512 `
+        -GenTokens 128 `
+        -DevArgs '-dev none' `
+        -CpuRangeValue '6-17' `
+        -CpuStrictValue '1' `
+        -NCpuMoeValue 8 `
+        -NoRepackFlag
+    Assert-True ($bbCpuPlan.ArgString -match '-ngl 0\b') 'Expected -dev none to default -ngl 0'
+    Assert-True ($bbCpuPlan.ArgString -match '-Cr 6-17\b' -and $bbCpuPlan.ArgString -match '--cpu-strict 1\b') 'Expected cpu-range/cpu-strict forwarding'
+    Assert-True ($bbCpuPlan.ArgString -match '-ncmoe 8\b' -and $bbCpuPlan.ArgString -match '-nr\b') 'Expected -ncmoe and -nr forwarding'
+
     $jsonlPp = '{"pp": 512, "tg": 0, "t_pp": 2.0, "speed_pp": 256.0, "t_tg": 0.0, "speed_tg": nan}' + "`r`n" +
                '{"pp": 512, "tg": 0, "t_pp": 1.6, "speed_pp": 320.0, "t_tg": 0.0, "speed_tg": -nan}'
     $parsedBbPp = Get-ValidatedBatchedBenchResult -JsonlText $jsonlPp -ExpectedNpp 512 -ExpectedNtg 0 -ExpectedReps 2 -MeasureGen $false
@@ -348,7 +362,7 @@ try {
     . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'fixture.gguf' -Device 'HTP0,GPUOpenCL' -TensorSplit '95,5' -OverrideKv 'tokenizer.ggml.pre=str:qwen35' -LoadMode 'mmap' -Poll 100 -Repetitions 1 -ReportPath $explicitOverrideReport -LogDir $logDir
     Assert-True ($script:execTrace.Count -eq 2 -and ($script:execTrace | Where-Object { $_.StartsWith('llama-bench.exe') }).Count -eq 0) 'Explicit -OverrideKv must bypass llama-bench.exe directly'
 
-    # Verifica profili euristici per metadati GGUF (qwen4exp -> aggiunge 95/5 --poll 100; lfm2moe/lfm3 -> esclude split ibridi)
+    # Verifica profili euristici per metadati GGUF (qwen4exp -> aggiunge 95/5 B1 + HTP0 -ngl 8 L08 --poll 100; lfm2moe/lfm3 -> esclude split ibridi)
     $baseProfiles = @(Resolve-BenchmarkProfiles)
     $qwen4Meta = [pscustomobject]@{
         Architecture = 'qwen4exp'
@@ -361,8 +375,9 @@ try {
         FileSizeBytes = [int64](29.96 * 1GB)
     }
     $qwen4Resolved = @(Resolve-BenchmarkProfilesForMetadata -Meta $qwen4Meta -BaseProfiles $baseProfiles)
-    Assert-True ($qwen4Resolved.Count -eq 6) "Expected 6 profiles (incl. 95/5) for qwen4exp 29.96GB, got $($qwen4Resolved.Count)"
-    Assert-True ($qwen4Resolved[0].Name -eq 'HTP0 (100% NPU)' -and $qwen4Resolved[1].Name -eq 'HTP0/GPUOpenCL (95/5)' -and $qwen4Resolved[1].Poll -eq 100) 'Heuristic 95/5 (--poll 100) must follow HTP0 for qwen4exp'
+    Assert-True ($qwen4Resolved.Count -eq 7) "Expected 7 profiles (incl. B1 95/5 and L08 -ngl 8) for qwen4exp 29.96GB, got $($qwen4Resolved.Count)"
+    Assert-True ($qwen4Resolved[0].Name -eq 'HTP0 (100% NPU)' -and $qwen4Resolved[1].Name -eq 'HTP0/GPUOpenCL (95/5)' -and $qwen4Resolved[1].Poll -eq 100) 'Heuristic B1 95/5 (--poll 100) must follow HTP0 for qwen4exp'
+    Assert-True ($qwen4Resolved[2].Name -eq 'HTP0 (-ngl 8)' -and $qwen4Resolved[2].GpuLayers -eq 8 -and $qwen4Resolved[2].Poll -eq 100) 'Heuristic L08 (-ngl 8 --poll 100) must follow B1 for qwen4exp'
 
     $qwen4SplitMeta = [pscustomobject]@{
         Architecture = 'qwen4exp'; ExpertCount = 256; ExpertUsedCount = 8
@@ -438,17 +453,23 @@ try {
     $qwen4SweepReport = Join-Path $testRoot 'qwen4-auto-sweep.md'
     $script:execTrace = @()
     . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'sample-moe-27gb.gguf' -Repetitions 1 -ReportPath $qwen4SweepReport -LogDir $logDir
-    Assert-True ($script:execTrace.Count -eq 12) "Expected 12 bench calls (6 profiles x 2) for qwen4exp sweep, got $($script:execTrace.Count)"
+    Assert-True ($script:execTrace.Count -eq 14) "Expected 14 bench calls (7 profiles x 2) for qwen4exp sweep, got $($script:execTrace.Count)"
     $calls95 = @($script:execTrace | Where-Object { $_ -match '-ts 95/5\b' })
-    Assert-True ($calls95.Count -eq 2 -and ($calls95 | Where-Object { $_ -match '--poll 100\b' }).Count -eq 2) 'Heuristic 95/5 calls must carry --poll 100'
+    Assert-True ($calls95.Count -eq 2 -and ($calls95 | Where-Object { $_ -match '--poll 100\b' }).Count -eq 2) 'Heuristic B1 95/5 calls must carry --poll 100'
+    $callsL08 = @($script:execTrace | Where-Object { $_ -match '-ngl 8\b' -and $_ -match '-dev HTP0\b' })
+    Assert-True ($callsL08.Count -eq 2 -and ($callsL08 | Where-Object { $_ -match '--poll 100\b' }).Count -eq 2) 'Heuristic L08 (-ngl 8) calls must carry --poll 100'
     $calls75 = @($script:execTrace | Where-Object { $_ -match '-ts 75/25\b' })
     Assert-True ($calls75.Count -eq 2 -and ($calls75 | Where-Object { $_ -match '--poll 100\b' }).Count -eq 0) 'Standard 75/25 profile must NOT inherit 95/5 poll 100'
     $sweepText = Get-Content -LiteralPath $qwen4SweepReport -Raw
-    Assert-True ($sweepText.Contains('**HTP0/GPUOpenCL (95/5)**')) 'Generated sweep report missing HTP0/GPUOpenCL (95/5) rows'
+    Assert-True ($sweepText.Contains('**HTP0/GPUOpenCL (95/5)**') -and $sweepText.Contains('**HTP0 (-ngl 8)**')) 'Generated sweep report missing B1 (95/5) or L08 (-ngl 8) rows'
+    if ([Environment]::ProcessorCount -ge 18 -and $env:PROCESSOR_ARCHITECTURE -match '(?i)arm64|aarch64') {
+        Assert-True ($calls95[0] -match '-C 0x3ffc0 --cpu-strict 1') 'Expected auto Prime-core affinity 0x3ffc0 on 18+ core ARM64'
+    }
 
     $script:execTrace = @()
-    . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'sample-lfm3-1gb.gguf' -Repetitions 1 -SkipReportWrite
+    . $source -BinPath $testRoot -ModelsDir $testRoot -Models 'sample-lfm3-1gb.gguf' -CpuRange 'none' -Repetitions 1 -SkipReportWrite
     Assert-True ($script:execTrace.Count -eq 4) "Expected 4 bench calls (HTP0 + GPUOpenCL) for lfm3, got $($script:execTrace.Count)"
+    Assert-True (($script:execTrace | Where-Object { $_ -match '(?:^|\s)-(?:C|Cr)\s' }).Count -eq 0) 'Expected -CpuRange none to suppress CPU affinity flags'
 
     'BENCHMARK_PROFILE_TESTS=PASS (5 profiles + heuristic 95/5 + lfm2moe/lfm3 guard, dynamic GGUF discovery, single missing pre-check, Depth 16384, cpuSpillMiB detection, batched-bench override-kv fallback, report and rejection path)'
 } finally {

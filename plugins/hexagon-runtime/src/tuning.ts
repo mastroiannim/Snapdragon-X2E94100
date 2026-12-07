@@ -5,13 +5,21 @@
  * `batch-size = 4096`, `ubatch-size = 512`, `GGML_HEXAGON_OPBATCH = 512`,
  * `GGML_HEXAGON_VTCM_SIZE = 8M`, KV cache `f16`) consentendo override tramite
  * `RuntimeTuningConfig` o variabili d'ambiente `HEXAGON_*`.
+ * Preset `qwen4exp`: `efficiency` (`B1`: `HTP0,GPUOpenCL -ts 95,5 --poll 100`, `OPBATCH=512`,
+ * pinning Prime `6-17`) come default sostenuto fino a `64k`, `balanced` (`L08`: `HTP0 -ngl 8`)
+ * come alternativa prestazionale short-session, `throughput` (`none -ngl 0`) per decode CPU puro.
  */
+
+import os from "node:os";
 
 export const LOAD_MODES = ["mlock", "mmap"] as const;
 export type LoadMode = (typeof LOAD_MODES)[number];
 
 export const KV_CACHE_TYPES = ["f16", "q8_0", "q4_0"] as const;
 export type KvCacheType = (typeof KV_CACHE_TYPES)[number];
+
+export const QWEN4_MODES = ["efficiency", "balanced", "throughput"] as const;
+export type Qwen4Mode = (typeof QWEN4_MODES)[number];
 
 export interface RuntimeTuningConfig {
   /** Modalita' caricamento pesi: "mmap" (default, evita saturazione RAM su modelli grandi/split) oppure "mlock". */
@@ -24,6 +32,12 @@ export interface RuntimeTuningConfig {
   cacheTypeV?: KvCacheType;
   htpOpBatch?: number;
   htpVtcmSize?: string;
+  /** Range core CPU per affinita' (es. "6-17" sui Prime core Oryon, oppure "none" per disabilitare). */
+  cpuRange?: string;
+  /** Pinning stretto CPU (--cpu-strict 1/0). */
+  cpuStrict?: boolean;
+  /** Strategia qwen4exp (22.5-31 GB): "efficiency" / "b1" (95/5 tok/W + OPBATCH=512, default), "balanced" / "l08" (HTP0 -ngl 8), "throughput" (CPU none -ngl 0). */
+  qwen4Mode?: Qwen4Mode;
 }
 
 export interface ResolvedRuntimeTuningConfig {
@@ -36,6 +50,20 @@ export interface ResolvedRuntimeTuningConfig {
   cacheTypeV?: KvCacheType;
   htpOpBatch: number;
   htpVtcmSize: string;
+  cpuRange?: string;
+  cpuStrict?: boolean;
+  qwen4Mode: Qwen4Mode;
+}
+
+/**
+ * Rileva il range predefinito dei 12 Prime core (6-17) su piattaforme ARM64 a 18+ core
+ * (Snapdragon X2 Elite Extreme X2E94100: core 0-5 a 3.61 GHz, core 6-17 a 4.45 GHz).
+ */
+export function detectDefaultPrimeCpuRange(): string | undefined {
+  if (process.arch === "arm64" && os.cpus().length >= 18) {
+    return "6-17";
+  }
+  return undefined;
 }
 
 /**
@@ -51,7 +79,20 @@ export const DEFAULT_RUNTIME_TUNING: Readonly<ResolvedRuntimeTuningConfig> = {
   ubatchSize: 512,
   htpOpBatch: 512,
   htpVtcmSize: "8M",
+  qwen4Mode: "efficiency",
 };
+
+function parseQwen4ModeValue(raw: unknown, sourceLabel: string): Qwen4Mode {
+  const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (normalized === "b1") return "efficiency";
+  if (normalized === "l08") return "balanced";
+  if ((QWEN4_MODES as readonly string[]).includes(normalized)) {
+    return normalized as Qwen4Mode;
+  }
+  throw new Error(
+    `Valore qwen4Mode non valido '${String(raw)}' (${sourceLabel}): valori ammessi: ${QWEN4_MODES.join(", ")} (alias: b1, l08).`,
+  );
+}
 
 function parseEnumChoice<T extends string>(
   raw: unknown,
@@ -88,6 +129,36 @@ function parseVtcmSize(raw: unknown, sourceLabel: string): string {
   }
   throw new Error(
     `Valore htpVtcmSize non valido '${String(raw)}' (${sourceLabel}): attesa dimensione positiva tipo '8M', '16M' o '8192K'.`,
+  );
+}
+
+function parseCpuRangeValue(raw: unknown, sourceLabel: string): string {
+  const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (normalized === "none" || normalized === "off") {
+    return "none";
+  }
+  const m = /^(\d+)(?:-(\d+))?$/.exec(normalized);
+  if (m) {
+    const lo = Number.parseInt(m[1], 10);
+    const hi = m[2] !== undefined ? Number.parseInt(m[2], 10) : lo;
+    if (lo <= hi) {
+      return m[2] !== undefined ? `${lo}-${hi}` : `${lo}`;
+    }
+  }
+  throw new Error(
+    `Valore cpuRange non valido '${String(raw)}' (${sourceLabel}): atteso 'lo-hi' (es. '6-17'), indice singolo o 'none'.`,
+  );
+}
+
+function parseCpuStrictValue(raw: unknown, sourceLabel: string): boolean {
+  if (typeof raw === "boolean") return raw;
+  if (raw === 1) return true;
+  if (raw === 0) return false;
+  const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (normalized === "1" || normalized === "true" || normalized === "on") return true;
+  if (normalized === "0" || normalized === "false" || normalized === "off") return false;
+  throw new Error(
+    `Valore cpuStrict non valido '${String(raw)}' (${sourceLabel}): atteso booleano o '0'/'1'.`,
   );
 }
 
@@ -217,6 +288,33 @@ export function extractExplicitTuningOverrides(
   );
   if (htpVtcmSize !== undefined) out.htpVtcmSize = htpVtcmSize;
 
+  const cpuRange = pickExplicit(
+    tuning?.cpuRange,
+    "HEXAGON_CPU_RANGE",
+    env,
+    "cpuRange",
+    parseCpuRangeValue,
+  );
+  if (cpuRange !== undefined) out.cpuRange = cpuRange;
+
+  const cpuStrict = pickExplicit(
+    tuning?.cpuStrict,
+    "HEXAGON_CPU_STRICT",
+    env,
+    "cpuStrict",
+    parseCpuStrictValue,
+  );
+  if (cpuStrict !== undefined) out.cpuStrict = cpuStrict;
+
+  const qwen4Mode = pickExplicit(
+    tuning?.qwen4Mode,
+    "HEXAGON_QWEN4_MODE",
+    env,
+    "qwen4Mode",
+    parseQwen4ModeValue,
+  );
+  if (qwen4Mode !== undefined) out.qwen4Mode = qwen4Mode;
+
   return out;
 }
 
@@ -286,6 +384,22 @@ export function resolveRuntimeTuningConfig(
     undefined,
   );
 
+  const rawCpuRange = pickWithIni<string | undefined>(
+    overrides.cpuRange,
+    iniGlobals,
+    "cpu-range",
+    parseCpuRangeValue,
+    threads <= 12 && threadsBatch <= 12 ? detectDefaultPrimeCpuRange() : undefined,
+  );
+  const cpuRange = rawCpuRange === "none" ? undefined : rawCpuRange;
+  const cpuStrict = pickWithIni<boolean | undefined>(
+    overrides.cpuStrict,
+    iniGlobals,
+    "cpu-strict",
+    parseCpuStrictValue,
+    cpuRange !== undefined ? true : undefined,
+  );
+
   return {
     loadMode,
     threads,
@@ -296,5 +410,8 @@ export function resolveRuntimeTuningConfig(
     ...(cacheTypeV !== undefined ? { cacheTypeV } : {}),
     htpOpBatch: overrides.htpOpBatch ?? DEFAULT_RUNTIME_TUNING.htpOpBatch,
     htpVtcmSize: overrides.htpVtcmSize ?? DEFAULT_RUNTIME_TUNING.htpVtcmSize,
+    ...(cpuRange !== undefined ? { cpuRange } : {}),
+    ...(cpuRange !== undefined && cpuStrict !== undefined ? { cpuStrict } : {}),
+    qwen4Mode: overrides.qwen4Mode ?? DEFAULT_RUNTIME_TUNING.qwen4Mode,
   };
 }
