@@ -1726,5 +1726,26 @@ ctx-size = 32768
     expect(scannedCertL08[0].device).toBe("HTP0");
     expect(scannedCertL08[0].nGpuLayers).toBe(8);
     expect(scannedCertL08[0].poll).toBe(100);
+
+    // Un preset esplicito HEXAGON_QWEN4_MODE / tuning.qwen4Mode prevale sul vincitore certificato nel registry
+    const forcedL08 = await scanModels({
+      modelsDir: "/virtual/models",
+      tuning: { qwen4Mode: "l08" as never },
+      registry: {
+        "Qwen4-35B-A3B-Q4_0": {
+          modelId: "Qwen4-35B-A3B-Q4_0",
+          status: "certified",
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "95,5",
+          contextWindow: 65536,
+          timestamp: "2026-12-07T21:00:00Z",
+        },
+      },
+      deps: { listDir, exists: async () => true, parseGguf },
+    });
+    expect(forcedL08[0].device).toBe("HTP0");
+    expect(forcedL08[0].tensorSplit).toBeUndefined();
+    expect(forcedL08[0].nGpuLayers).toBe(8);
+    expect(forcedL08[0].poll).toBe(100);
   });
 });

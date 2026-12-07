@@ -197,6 +197,23 @@ export function classifyGgufModel(meta: GgufMetadata): GgufClassification {
   };
 }
 
+/** Identifica i modelli `qwen4exp` non-split 22.5-31 GB idonei ai preset `efficiency`/`B1`, `balanced`/`L08`, `throughput`. */
+export function isQwen4PresetTarget(meta?: GgufMetadata): boolean {
+  if (!meta || typeof meta.architecture !== "string") return false;
+  const cls = classifyGgufModel(meta);
+  const splitCount = typeof meta.split_count === "number" ? meta.split_count : 0;
+  const splitNo = typeof meta.split_no === "number" ? meta.split_no : 0;
+  const isSplitMultiShard = splitCount > 1 || splitNo > 0;
+  return (
+    cls.isMoE &&
+    cls.archLower === "qwen4exp" &&
+    (!cls.isIQQuant || cls.isIQ4NL) &&
+    !isSplitMultiShard &&
+    cls.sizeGb > 22.5 &&
+    cls.sizeGb <= 31.0
+  );
+}
+
 /**
  * Calcola l'allocazione hardware ottimale basata sui metadati GGUF
  * e sui vincoli hardware dello Snapdragon X2 Elite (allineato 1:1 a Get-HexagonOptimalConfig).
@@ -267,13 +284,7 @@ export function calculateOptimalConfig(
       device = "GPUOpenCL";
       strategy =
         "MoE lfm2moe: 100% GPUOpenCL (nessun crash su GPU pura; load piu' rapido; l'ibrido HTP0+GPUOpenCL causa 0xC0000005)";
-    } else if (
-      archLower === "qwen4exp" &&
-      (!isIQQuant || isIQ4NL) &&
-      !isSplitMultiShard &&
-      sizeGb > 22.5 &&
-      sizeGb <= 31.0
-    ) {
+    } else if (isQwen4PresetTarget(meta)) {
       if (resolvedTuning.qwen4Mode === "throughput") {
         device = "none";
         nGpuLayers = 0;
@@ -606,6 +617,7 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
   const entries = [...modelMap.entries()];
   const models: DiscoveredModel[] = new Array(entries.length);
 
+  const explicitTuning = extractExplicitTuningOverrides(options.tuning);
   const resolvedTuning = resolveRuntimeTuningConfig(options.tuning);
   const inspectOne = async ([id, info]: [
     string,
@@ -678,31 +690,29 @@ export async function scanModels(options: ScanOptions): Promise<DiscoveredModel[
           ? `Incompatibile: ${registryEntry?.error ?? "marcato INCOMPATIBLE in models-registry.json"}`
           : config.strategy;
 
-    const device = isRegistryCertified && registryEntry.device ? registryEntry.device : config.device;
-    const tensorSplit =
-      isRegistryCertified && registryEntry.device
-        ? registryEntry.tensorSplit
-        : config.tensorSplit;
+    const forceQwen4Mode = explicitTuning.qwen4Mode !== undefined && isQwen4PresetTarget(meta);
+    const useRegistryBinding = isRegistryCertified && Boolean(registryEntry?.device) && !forceQwen4Mode;
+
+    const device = useRegistryBinding ? registryEntry!.device : config.device;
+    const tensorSplit = useRegistryBinding ? registryEntry!.tensorSplit : config.tensorSplit;
     const sameRegistryBinding =
-      isRegistryCertified &&
-      registryEntry.device === config.device &&
-      (registryEntry.tensorSplit ?? undefined) === (config.tensorSplit ?? undefined);
-    const nGpuLayers =
-      isRegistryCertified && registryEntry.device
-        ? registryEntry.nGpuLayers !== undefined
-          ? registryEntry.nGpuLayers
-          : sameRegistryBinding
-            ? config.nGpuLayers
-            : undefined
-        : config.nGpuLayers;
-    const poll =
-      isRegistryCertified && registryEntry.device
-        ? registryEntry.poll !== undefined
-          ? registryEntry.poll
-          : sameRegistryBinding
-            ? config.poll
-            : undefined
-        : config.poll;
+      useRegistryBinding &&
+      registryEntry!.device === config.device &&
+      (registryEntry!.tensorSplit ?? undefined) === (config.tensorSplit ?? undefined);
+    const nGpuLayers = useRegistryBinding
+      ? registryEntry!.nGpuLayers !== undefined
+        ? registryEntry!.nGpuLayers
+        : sameRegistryBinding
+          ? config.nGpuLayers
+          : undefined
+      : config.nGpuLayers;
+    const poll = useRegistryBinding
+      ? registryEntry!.poll !== undefined
+        ? registryEntry!.poll
+        : sameRegistryBinding
+          ? config.poll
+          : undefined
+      : config.poll;
 
     const rawCtx = isRegistryCertified && registryEntry.contextWindow > 0
       ? registryEntry.contextWindow

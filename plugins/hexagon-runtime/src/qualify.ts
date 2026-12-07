@@ -10,6 +10,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import {
   calculateOptimalConfig,
   classifyGgufModel,
+  isQwen4PresetTarget,
   type DiscoveredModel,
 } from "./discovery.js";
 import { BUNDLED_BENCH_SCRIPT } from "./process.js";
@@ -280,16 +281,7 @@ export function buildCandidateProfiles(model: DiscoveredModel): CandidateProfile
     });
 
     if (cls.isMoE) {
-      const isSplitMultiShard =
-        (typeof meta.split_count === "number" && meta.split_count > 1) ||
-        (typeof meta.split_no === "number" && meta.split_no > 0);
-      if (
-        cls.archLower === "qwen4exp" &&
-        (!cls.isIQQuant || cls.isIQ4NL) &&
-        !isSplitMultiShard &&
-        effectiveSizeGb > 22.5 &&
-        effectiveSizeGb <= 31.0
-      ) {
+      if (isQwen4PresetTarget(meta)) {
         pushUniqueCandidate(candidates, {
           device: "HTP0,GPUOpenCL",
           tensorSplit: "95,5",
