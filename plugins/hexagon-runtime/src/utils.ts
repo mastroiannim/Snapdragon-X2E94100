@@ -216,14 +216,36 @@ export async function fetchWithTimeout(
   fetchFn: FetchFn,
   url: string,
   timeoutMs = 1_500,
+  init?: Omit<RequestInit, "signal">,
 ): Promise<HttpResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchFn(url, { signal: controller.signal });
+    return await fetchFn(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Normalize a `hexagon/<id>` reference into its bare model ID. */
+export function normalizeModelRefId(modelRef?: string): string | undefined {
+  const trimmed = modelRef?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/^hexagon\//i, "");
+}
+
+/** Return true if a llama.cpp `--device` string targets an NPU HTP backend. */
+export function usesHtpDevice(device?: string): boolean {
+  return /\bHTP\d*\b/i.test(device ?? "");
+}
+
+/** Estimate GGUF weight size in GB (Q4_0 heuristic) from a model ID parameter tag. */
+export function estimateSizeGbFromId(id: string): number {
+  const m = /(?:^|[-_])(\d+(?:\.\d+)?)b(?:[-_]|$)/i.exec(id);
+  if (!m) return 5.0;
+  const billions = Number.parseFloat(m[1]);
+  if (!Number.isFinite(billions) || billions <= 0) return 5.0;
+  return Math.round(billions * 0.56 * 100) / 100;
 }
 
 /** Ensure the parent directory of `targetPath` exists. */

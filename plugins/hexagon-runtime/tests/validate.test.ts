@@ -375,4 +375,29 @@ describe("validateKiloConfig e validateKiloAgents", () => {
     expect(badRes.issues.some((i) => i.includes("options.orchestrator"))).toBe(true);
     expect(badRes.issues.some((i) => i.includes("options.llamaSwapExe deve essere un percorso non vuoto"))).toBe(true);
   });
+
+  it("validateKiloConfig accetta options.timeout positivo (600000) in --portable e rifiuta timeout non validi", async () => {
+    const validTimeout = validConfigObject();
+    (validTimeout.provider.hexagon.options as Record<string, unknown>).timeout = 600_000;
+    const okRes = await validateKiloConfig("/virtual/timeout-ok.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify(validTimeout),
+      isDirectory: async () => false,
+      portable: true,
+    });
+    expect(okRes.valid).toBe(true);
+    expect(okRes.issues).toEqual([]);
+
+    for (const invalidTimeout of [0, -100, "600000", Number.NaN]) {
+      const badTimeout = validConfigObject();
+      (badTimeout.provider.hexagon.options as Record<string, unknown>).timeout = invalidTimeout;
+      const badRes = await validateKiloConfig("/virtual/timeout-bad.json", {
+        exists: async () => true,
+        readFile: async () => JSON.stringify(badTimeout),
+        isDirectory: async () => false,
+      });
+      expect(badRes.valid).toBe(false);
+      expect(badRes.issues.some((i) => i.includes("options.timeout"))).toBe(true);
+    }
+  });
 });

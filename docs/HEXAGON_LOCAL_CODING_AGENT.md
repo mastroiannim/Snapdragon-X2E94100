@@ -92,7 +92,7 @@ node .\plugins\hexagon-runtime\dist\cli.js setup --global
 During `cli.js setup` and the plugin `config` hook, models are discovered dynamically from the configured GGUF directory (or `/v1/models` on `geniex-native`), excluding models marked `incompatible` in `%LOCALAPPDATA%\Hexagon\models-registry.json`:
 
 - **Main model (`model`):** prefers `~4–24 GB` models (`4.5–18 GB` bonus), `certified` status, strong decode throughput (`genTokPerSec`), and generic capability tags (`coder|instruct`), preventing tiny models (`< 2 GB`) from being chosen as the primary coding model when larger models exist.
-- **Compact model (`small_model`, used by `explore` and `ask`):** selects a distinct compact model (`~1–6 GB`, preferably on `HTP0` with high generation speed) for fast codebase exploration and Q&A. Placeholder `"hexagon/default"` references are replaced automatically once real models are discovered.
+- **Compact model (`small_model`, used by `explore` and `ask`):** selects a distinct compact model (`~1–6 GB`) and routes it to `GPUOpenCL` when paired with a heavier/NPU main model, avoiding dual-`HTP0` FastRPC/VTCM contention while preserving fast exploration and Q&A. Placeholder `"hexagon/default"` references are replaced automatically once real models are discovered.
 - **Manual override:**
   ```powershell
   node .\plugins\hexagon-runtime\dist\cli.js setup --workspace --main-model "<model-id>" --small-model "<small-id>"

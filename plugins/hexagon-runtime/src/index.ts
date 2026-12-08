@@ -46,6 +46,7 @@ import {
   defaultServerLogPath,
   getLoadedModels,
   parseModelsIni,
+  unloadConflictingRouterModels,
   type EnsureIniResult,
   type EnsureServerResult,
   type ModelsIni,
@@ -755,6 +756,14 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       const routerReady = loaded.length > 0;
       const modelPresent = !checkSpecificModel || loaded.includes(targetModelId);
       if (routerReady && modelPresent) {
+        if (checkSpecificModel && resolved.orchestrator === "llama-server" && resolved.kind !== "geniex-native") {
+          await unloadConflictingRouterModels({
+            fetch: deps.fetch,
+            host: resolved.host,
+            port: resolved.port,
+            targetModelId,
+          });
+        }
         return;
       }
       if (ranBootstrapJustNow && !routerReady) {
@@ -793,6 +802,14 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       if (shouldRebootstrap) {
         bootstrapCompleted = false;
         await startBootstrap();
+      }
+      if (checkSpecificModel && resolved.orchestrator === "llama-server" && resolved.kind !== "geniex-native") {
+        await unloadConflictingRouterModels({
+          fetch: deps.fetch,
+          host: resolved.host,
+          port: resolved.port,
+          targetModelId,
+        });
       }
     })().finally(() => {
       if (chatReadyPromise === run) {
@@ -916,7 +933,14 @@ export function createHexagonHooks(options: HookOptions): Hooks {
         ...existing,
         name: existing?.name ?? provider.name,
         npm: provider.npm,
-        options: existing?.options ?? provider.options,
+        options: existing?.options
+          ? {
+              ...existing.options,
+              ...(typeof (existing.options as Record<string, unknown>).timeout !== "number"
+                ? { timeout: provider.options.timeout }
+                : {}),
+            }
+          : provider.options,
         models: mergedModels,
       },
     };

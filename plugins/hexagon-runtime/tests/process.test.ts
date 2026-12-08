@@ -24,6 +24,8 @@ import {
   resolveRuntimeTuningConfig,
   ROUTER_HOST,
   ROUTER_PORT,
+  unloadConflictingRouterModels,
+  ROUTER_PORT,
   serverEnv,
   stopServer,
   tokenizeCommandLine,
@@ -1280,5 +1282,96 @@ tensor-split = 95,5
     expect(result.staleModels).toEqual([]);
     expect(execCalls.some((c) => c.command === "taskkill")).toBe(true);
     expect(spawnCalls).toHaveLength(1);
+  });
+});
+
+describe("unloadConflictingRouterModels (protezione doppio pesante / doppio HTP0)", () => {
+  it("mantiene co-residente un small_model compatto GPUOpenCL e scarica modelli HTP0 o heavy in conflitto", async () => {
+    const routerEntries = (states: Record<string, string>) => ({
+      data: [
+        {
+          id: "Qwen4-35B-A3B-Uncensored-Q4_0",
+          status: {
+            value: states["Qwen4-35B-A3B-Uncensored-Q4_0"] ?? "unloaded",
+            args: ["llama-server.exe", "--device", "HTP0,GPUOpenCL", "-ts", "95,5"],
+          },
+        },
+        {
+          id: "Qwen4-35B-A3B-Q4_0",
+          status: {
+            value: states["Qwen4-35B-A3B-Q4_0"] ?? "unloaded",
+            args: ["llama-server.exe", "--device", "HTP0,GPUOpenCL", "-ts", "95,5"],
+          },
+        },
+        {
+          id: "MiniCPM5-2B-Q4_K_M",
+          status: {
+            value: states["MiniCPM5-2B-Q4_K_M"] ?? "unloaded",
+            args: ["llama-server.exe", "--device", "GPUOpenCL"],
+          },
+        },
+        {
+          id: "Ornith-1.5-9B-Q4_0",
+          status: {
+            value: states["Ornith-1.5-9B-Q4_0"] ?? "unloaded",
+            args: ["llama-server.exe", "--device", "HTP0"],
+          },
+        },
+      ],
+    });
+
+    // 1. MiniCPM5 (GPUOpenCL) richiesto mentre Qwen4 (HTP0,GPUOpenCL) e' carico -> nessun unload
+    const { fn: f1, calls: c1 } = recordingFetch(() =>
+      fakeResponse(
+        200,
+        routerEntries({ "Qwen4-35B-A3B-Uncensored-Q4_0": "loaded" }),
+      ),
+    );
+    expect(
+      await unloadConflictingRouterModels({
+        fetch: f1,
+        targetModelId: "MiniCPM5-2B-Q4_K_M",
+      }),
+    ).toEqual([]);
+    expect(c1.some((c) => c.url.endsWith("/models/unload"))).toBe(false);
+
+    // 2. Qwen4 richiesto mentre Ornith (HTP0) e MiniCPM5 (GPUOpenCL) sono carichi -> scarica SOLO Ornith
+    const { fn: f2, calls: c2 } = recordingFetch((call) =>
+      call.url.endsWith("/models/unload")
+        ? fakeResponse(200, { success: true })
+        : fakeResponse(
+            200,
+            routerEntries({
+              "MiniCPM5-2B-Q4_K_M": "loaded",
+              "Ornith-1.5-9B-Q4_0": "loaded",
+            }),
+          ),
+    );
+    expect(
+      await unloadConflictingRouterModels({
+        fetch: f2,
+        targetModelId: "Qwen4-35B-A3B-Uncensored-Q4_0",
+      }),
+    ).toEqual(["Ornith-1.5-9B-Q4_0"]);
+    const unloadBodies = c2
+      .filter((c) => c.url.endsWith("/models/unload"))
+      .map((c) => JSON.parse(String(c.init?.body ?? "{}")).model);
+    expect(unloadBodies).toEqual(["Ornith-1.5-9B-Q4_0"]);
+
+    // 3. Secondo modello heavy Qwen4-Q4_0 richiesto mentre Qwen4-Uncensored e' carico -> scarica Uncensored
+    const { fn: f3 } = recordingFetch((call) =>
+      call.url.endsWith("/models/unload")
+        ? fakeResponse(200, { success: true })
+        : fakeResponse(
+            200,
+            routerEntries({ "Qwen4-35B-A3B-Uncensored-Q4_0": "loaded" }),
+          ),
+    );
+    expect(
+      await unloadConflictingRouterModels({
+        fetch: f3,
+        targetModelId: "Qwen4-35B-A3B-Q4_0",
+      }),
+    ).toEqual(["Qwen4-35B-A3B-Uncensored-Q4_0"]);
   });
 });

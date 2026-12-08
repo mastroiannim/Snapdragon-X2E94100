@@ -1974,4 +1974,66 @@ describe("sincronizzazione router su config e barriera chat.params", () => {
     await hooks["chat.params"]!(bogusIo.input, bogusIo.output);
     expect(bootstrapFn).toHaveBeenCalledTimes(2);
   });
+
+  it("hooks.config eredita timeout 600000 su options esistenti prive di timeout e ensureModelReadyOnChat scarica modelli HTP0 in conflitto", async () => {
+    const unloadTargets: string[] = [];
+    const { fn: fetch } = recordingFetch((call) => {
+      if (call.url.endsWith("/models/unload")) {
+        const parsed = JSON.parse(String(call.init?.body ?? "{}")) as { model?: string };
+        if (parsed.model) unloadTargets.push(parsed.model);
+        return fakeResponse(200, { success: true });
+      }
+      if (call.url.endsWith("/models")) {
+        return fakeResponse(200, {
+          object: "list",
+          data: [
+            {
+              id: "Qwen4-35B-A3B-Q4_0",
+              status: { value: "unloaded", args: ["--device", "HTP0,GPUOpenCL"] },
+            },
+            {
+              id: "Ornith-1.5-9B-Q4_0",
+              status: { value: "loaded", args: ["--device", "HTP0"] },
+            },
+            {
+              id: "MiniCPM5-2B-Q4_K_M",
+              status: { value: "loaded", args: ["--device", "GPUOpenCL"] },
+            },
+          ],
+        });
+      }
+      return fakeResponse(200, { status: "ok" });
+    });
+
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      disableModelWatcher: true,
+      ensureModelReadyOnChat: true,
+      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+      bootstrap: async () => undefined,
+      deps: {
+        fetch,
+        exists: async () => false,
+        readFile: async () => "",
+      },
+    });
+
+    const input = {
+      provider: {
+        hexagon: {
+          name: "Hexagon Local Runtime",
+          options: { baseURL: "http://127.0.0.1:18803/v1", apiKey: "local" },
+          models: {},
+        },
+      },
+    } as unknown as ConfigInput;
+    await hooks.config!(input);
+    expect((input.provider?.hexagon?.options as Record<string, unknown>).timeout).toBe(600_000);
+
+    await hooks.event!({ event: { type: "session.created" } as EventInput });
+    const io = chatIO("hexagon", { id: "Qwen4-35B-A3B-Q4_0" });
+    await hooks["chat.params"]!(io.input, io.output);
+    expect(unloadTargets).toEqual(["Ornith-1.5-9B-Q4_0"]);
+    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
+  });
 });

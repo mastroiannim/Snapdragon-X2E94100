@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  applySmallModelGpuRouting,
   calculateOptimalConfig,
   formatIniHeader,
   generateModelsIni,
@@ -1680,5 +1681,106 @@ ctx-size = 32768
     expect(forcedL08[0].tensorSplit).toBeUndefined();
     expect(forcedL08[0].nGpuLayers).toBe(8);
     expect(forcedL08[0].poll).toBe(100);
+  });
+});
+
+describe("applySmallModelGpuRouting e sync INI per small_model", () => {
+  it("sposta solo lo small_model compatto (<=6GB, distinto dal main) su GPUOpenCL lasciando HTP0 ai modelli pesanti/non-small", async () => {
+    const sampleModels = [
+      {
+        id: "Qwen4-35B-A3B-Q4_0",
+        fileName: "Qwen4-35B-A3B-Q4_0.gguf",
+        filePath: "/m/Qwen4-35B-A3B-Q4_0.gguf",
+        sizeGb: 29.96,
+        status: "certified" as const,
+        device: "HTP0,GPUOpenCL",
+        tensorSplit: "95,5",
+        contextWindow: 65536,
+        strategy: "MoE",
+      },
+      {
+        id: "MiniCPM5-2B-Q4_K_M",
+        fileName: "MiniCPM5-2B-Q4_K_M.gguf",
+        filePath: "/m/MiniCPM5-2B-Q4_K_M.gguf",
+        sizeGb: 1.45,
+        status: "untested" as const,
+        device: "HTP0",
+        contextWindow: 65536,
+        strategy: "Dense Compatto",
+      },
+      {
+        id: "Ornith-1.5-9B-Q4_0",
+        fileName: "Ornith-1.5-9B-Q4_0.gguf",
+        filePath: "/m/Ornith-1.5-9B-Q4_0.gguf",
+        sizeGb: 5.11,
+        status: "untested" as const,
+        device: "HTP0",
+        contextWindow: 65536,
+        strategy: "Dense Compatto",
+      },
+    ];
+    const routed = applySmallModelGpuRouting(sampleModels, "hexagon/MiniCPM5-2B-Q4_K_M", {
+      mainModel: "Qwen4-35B-A3B-Q4_0",
+    });
+    expect(routed.find((m) => m.id === "MiniCPM5-2B-Q4_K_M")?.device).toBe("GPUOpenCL");
+    expect(routed.find((m) => m.id === "Ornith-1.5-9B-Q4_0")?.device).toBe("HTP0");
+    expect(routed.find((m) => m.id === "Qwen4-35B-A3B-Q4_0")?.device).toBe("HTP0,GPUOpenCL");
+
+    // Se l'unico modello coincide con mainModel non lo degrada da HTP0 a GPUOpenCL
+    const sameAsMain = applySmallModelGpuRouting([sampleModels[1]], "MiniCPM5-2B-Q4_K_M", {
+      mainModel: "MiniCPM5-2B-Q4_K_M",
+    });
+    expect(sameAsMain[0].device).toBe("HTP0");
+
+    // syncDiscoveredModelsToIni aggiorna un INI esistente con MiniCPM5 su HTP0 -> GPUOpenCL leggendo kilo.jsonc globale
+    const storage = new Map<string, string>([
+      [
+        "/virtual/ws/kilo.json",
+        JSON.stringify({ model: "hexagon/default", small_model: "hexagon/default" }),
+      ],
+      [
+        "/virtual/cfg/kilo.jsonc",
+        JSON.stringify({ small_model: "hexagon/MiniCPM5-2B-Q4_K_M" }),
+      ],
+      [
+        "/virtual/models/hexagon-models.ini",
+        [
+          "[Qwen4-35B-A3B-Q4_0]",
+          "model = /virtual/models/Qwen4-35B-A3B-Q4_0.gguf",
+          "device = HTP0,GPUOpenCL",
+          "tensor-split = 95,5",
+          "ctx-size = 65536",
+          "poll = 100",
+          "",
+          "[MiniCPM5-2B-Q4_K_M]",
+          "model = /virtual/models/MiniCPM5-2B-Q4_K_M.gguf",
+          "device = HTP0",
+          "ctx-size = 65536",
+          "",
+        ].join("\n"),
+      ],
+    ]);
+    const syncRes = await syncDiscoveredModelsToIni({
+      modelsDir: "/virtual/models",
+      iniPath: "/virtual/models/hexagon-models.ini",
+      workspaceDir: "/virtual/ws",
+      configDir: "/virtual/cfg",
+      localAppData: "",
+      skipInspection: true,
+      deps: {
+        listDir: async () => ["MiniCPM5-2B-Q4_K_M.gguf", "Qwen4-35B-A3B-Q4_0.gguf"],
+        exists: async (p) =>
+          p === "/virtual/models" ||
+          p.endsWith(".gguf") ||
+          storage.has(p),
+        readFile: async (p) => storage.get(p) ?? "",
+        writeFile: async (p, c) => {
+          storage.set(p, c);
+        },
+      },
+    });
+    expect(syncRes.updatedModels).toContain("MiniCPM5-2B-Q4_K_M");
+    const updatedIni = storage.get("/virtual/models/hexagon-models.ini")!;
+    expect(updatedIni).toMatch(/\[MiniCPM5-2B-Q4_K_M\][\s\S]*device = GPUOpenCL/);
   });
 });

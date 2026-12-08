@@ -16,6 +16,7 @@ export const LOCAL_PROVIDER_ID = "hexagon";
 export const TESTED_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {};
 
 export const DEFAULT_CONTEXT_WINDOW = 65_536;
+export const DEFAULT_PROVIDER_TIMEOUT_MS = 600_000;
 
 export function isLocalModel(providerID: string): boolean {
   return providerID === LOCAL_PROVIDER_ID;
@@ -115,6 +116,7 @@ export interface HexagonProviderConfig {
   options: {
     baseURL: string;
     apiKey: string;
+    timeout?: number;
     backend?: RuntimeBackendKind;
     binPath?: string;
     orchestrator?: OrchestratorKind;
@@ -148,7 +150,11 @@ export function buildHexagonProvider(
   return {
     name: "Hexagon Local Runtime",
     npm: "@ai-sdk/openai-compatible",
-    options: { baseURL: `http://127.0.0.1:${ROUTER_PORT}/v1`, apiKey: "local" },
+    options: {
+      baseURL: `http://127.0.0.1:${ROUTER_PORT}/v1`,
+      apiKey: "local",
+      timeout: DEFAULT_PROVIDER_TIMEOUT_MS,
+    },
     models,
   };
 }

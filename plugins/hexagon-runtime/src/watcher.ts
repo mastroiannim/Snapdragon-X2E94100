@@ -10,7 +10,7 @@ import {
   syncDiscoveredModelsToIni,
   type DiscoveredModel,
 } from "./discovery.js";
-import { syncLlamaSwapConfig } from "./llama-swap.js";
+import { resolveConfiguredSmallModel, syncLlamaSwapConfig } from "./llama-swap.js";
 import { reloadServerIfStale } from "./process.js";
 import { loadRegistry, qualifyModel, type ModelsRegistry } from "./qualify.js";
 import type { RuntimeTuningConfig } from "./tuning.js";
@@ -82,12 +82,21 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
   const syncCatalogAndReload = async (notifyDiscovery: boolean): Promise<void> => {
     if (!options.writeFile || !options.iniPath) return;
     try {
+      const smallModel =
+        options.smallModel ??
+        (await resolveConfiguredSmallModel({
+          workspaceDir: options.workspaceDir,
+          configDir: options.configDir,
+          exists: options.exists,
+          readFile: options.readFile,
+        }));
       const syncRes = await syncDiscoveredModelsToIni({
         modelsDir: options.modelsDir,
         iniPath: options.iniPath,
         workspaceDir: options.workspaceDir,
         configDir: options.configDir,
         registryPath: options.registryPath,
+        smallModel,
         deps: {
           listDir: options.listDir,
           exists: options.exists,
@@ -111,7 +120,7 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
             registryPath: options.registryPath,
             runtimeDir: options.runtimeDir,
             serverExe: options.serverExe,
-            smallModel: options.smallModel,
+            smallModel,
             tuning: options.tuning,
             env: options.env,
             deps: {

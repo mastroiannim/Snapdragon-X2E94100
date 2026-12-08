@@ -989,4 +989,40 @@ describe("installProviderConfig", () => {
     expect(fsUnchanged.writeFile).not.toHaveBeenCalled();
     expect(fsUnchanged.files.get(target)).toBe(portableWithOrch);
   });
+
+  it("scoreSmallCandidate preferisce GPUOpenCL su HTP0 e installProviderConfig propaga timeout 600000 preservando override", async () => {
+    const { selectBestModels } = await import("../src/config.js");
+    const ranked = selectBestModels([
+      { id: "Main-35B-Q4_0", sizeGb: 20.0, device: "HTP0,GPUOpenCL", status: "certified", genTokPerSec: 22 },
+      { id: "Small-2B-HTP", sizeGb: 1.5, device: "HTP0", status: "untested" },
+      { id: "Small-2B-GPU", sizeGb: 1.5, device: "GPUOpenCL", status: "untested" },
+    ]);
+    expect(ranked.smallModel).toBe("Small-2B-GPU");
+
+    const fs = createMemoryFs();
+    const res = await installProviderConfig({
+      configDir: "/virtual-timeout/kilo",
+      iniPath: "/virtual-timeout/missing.ini",
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      exists: fs.exists,
+      mkdir: fs.mkdir,
+    });
+    const written = JSON.parse(fs.files.get(res.targetPath)!);
+    expect(written.provider.hexagon.options.timeout).toBe(600_000);
+
+    // Un timeout esplicito positivo dell'utente viene preservato ai sync successivi
+    written.provider.hexagon.options.timeout = 900_000;
+    const fsCustom = createMemoryFs({ [res.targetPath]: JSON.stringify(written) });
+    await installProviderConfig({
+      configDir: "/virtual-timeout/kilo",
+      iniPath: "/virtual-timeout/missing.ini",
+      readFile: fsCustom.readFile,
+      writeFile: fsCustom.writeFile,
+      exists: fsCustom.exists,
+      mkdir: fsCustom.mkdir,
+    });
+    const preserved = JSON.parse(fsCustom.files.get(res.targetPath)!);
+    expect(preserved.provider.hexagon.options.timeout).toBe(900_000);
+  });
 });

@@ -538,6 +538,11 @@ export async function validateKiloConfig(
             );
           }
         }
+        if ("timeout" in opts && opts.timeout !== undefined) {
+          if (typeof opts.timeout !== "number" || !Number.isFinite(opts.timeout) || opts.timeout <= 0) {
+            issues.push(`Provider ${pname}.options.timeout deve essere un numero positivo in millisecondi.`);
+          }
+        }
       }
       const npmPkg = typeof pcfg.npm === "string" ? pcfg.npm : "";
       if (npmPkg !== "@ai-sdk/openai-compatible") {

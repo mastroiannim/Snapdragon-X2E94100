@@ -13,6 +13,7 @@ import { isNonPrimarySplitFile } from "./gguf.js";
 import {
   buildHexagonProvider as baseBuildHexagonProvider,
   DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_PROVIDER_TIMEOUT_MS,
   outputLimitFor,
   type HexagonProviderConfig,
 } from "./models.js";
@@ -38,9 +39,13 @@ import type {
   RuntimeBackendKind,
   WriteFileFn,
 } from "./types.js";
-import { normalizePathForCompare, parseJsonc } from "./utils.js";
+import {
+  estimateSizeGbFromId,
+  normalizePathForCompare,
+  parseJsonc,
+} from "./utils.js";
 
-export { stripJsonComments, stripTrailingCommas } from "./utils.js";
+export { estimateSizeGbFromId, stripJsonComments, stripTrailingCommas } from "./utils.js";
 
 export const DEFAULT_MODEL_ID = "default";
 export const LEGACY_DEFAULT_MODEL_IDS: ReadonlySet<string> = new Set([
@@ -63,14 +68,6 @@ export interface SelectedModels {
 }
 
 /** Stima approssimativa della dimensione in GB dal tag parametri nel nome (es. 27B, 9B, 2B, 0.8B). */
-export function estimateSizeGbFromId(id: string): number {
-  const m = /(?:^|[-_])(\d+(?:\.\d+)?)b(?:[-_]|$)/i.exec(id);
-  if (!m) return 5.0;
-  const billions = Number.parseFloat(m[1]);
-  if (!Number.isFinite(billions) || billions <= 0) return 5.0;
-  return Math.round(billions * 0.56 * 100) / 100;
-}
-
 function effectiveSizeGb(c: ModelCandidateInfo): number {
   if (typeof c.sizeGb === "number" && Number.isFinite(c.sizeGb) && c.sizeGb > 0) {
     return c.sizeGb;
@@ -122,7 +119,7 @@ function scoreSmallCandidate(c: ModelCandidateInfo, mainModel: string): number {
     score -= 40;
   }
 
-  if (c.device === "HTP0") score += 20;
+  if (c.device === "GPUOpenCL") score += 25;
   if (typeof c.genTokPerSec === "number" && c.genTokPerSec >= 20) score += 15;
   return score;
 }
@@ -305,6 +302,7 @@ export function buildHexagonProvider(
     liveModels?: string[];
     discoveredModels?: DiscoveredModel[];
     registry?: ModelsRegistry;
+    timeout?: number;
     backend?: RuntimeBackendKind;
     binPath?: string;
     orchestrator?: OrchestratorKind;
@@ -317,7 +315,11 @@ export function buildHexagonProvider(
       ? {
           name: "Hexagon Local Runtime",
           npm: "@ai-sdk/openai-compatible",
-          options: { baseURL: `http://${ROUTER_HOST}:${ROUTER_PORT}/v1`, apiKey: "local" },
+          options: {
+            baseURL: `http://${ROUTER_HOST}:${ROUTER_PORT}/v1`,
+            apiKey: "local",
+            timeout: DEFAULT_PROVIDER_TIMEOUT_MS,
+          },
           models: {},
         }
       : baseBuildHexagonProvider(ini, options.registry);
@@ -385,6 +387,15 @@ export function buildHexagonProvider(
   }
   if (options.llamaSwapExe) {
     base.options.llamaSwapExe = options.llamaSwapExe;
+  }
+  if (
+    typeof options.timeout === "number" &&
+    Number.isFinite(options.timeout) &&
+    options.timeout > 0
+  ) {
+    base.options.timeout = options.timeout;
+  } else if (base.options.timeout === undefined) {
+    base.options.timeout = DEFAULT_PROVIDER_TIMEOUT_MS;
   }
   return base;
 }
@@ -655,6 +666,13 @@ export async function installProviderConfig(
   }
   if (typeof existingHexOpts?.apiKey === "string" && existingHexOpts.apiKey) {
     provider.options.apiKey = existingHexOpts.apiKey;
+  }
+  if (
+    typeof existingHexOpts?.timeout === "number" &&
+    Number.isFinite(existingHexOpts.timeout) &&
+    existingHexOpts.timeout > 0
+  ) {
+    provider.options.timeout = existingHexOpts.timeout;
   }
   const modelKeys = Object.keys(provider.models);
 

@@ -31,6 +31,7 @@ import {
   selectBestModels,
 } from "./config.js";
 import {
+  applySmallModelGpuRouting,
   needsHardRestart,
   renderModelsIni,
   scanModels,
@@ -368,7 +369,34 @@ export async function buildLaunchPlan(
   };
 
   if (mode === "Router") {
-    const iniContent = renderModelsIni(validModels, undefined, tuning);
+    const selectedRouterModels =
+      validModels.length > 1
+        ? selectBestModels(
+            validModels.map((m) => ({
+              id: m.id,
+              sizeGb: m.sizeGb,
+              device: m.device,
+              isMoE: m.metadata?.is_moe,
+              status: m.status,
+              genTokPerSec: m.metrics?.genTokPerSec,
+            })),
+          )
+        : undefined;
+    const configuredSmall = await resolveConfiguredSmallModel({
+      explicitSmallModel: flags.smallModel,
+      workspaceDir: activeWorkspace,
+      exists: deps.exists,
+      readFile: deps.readFile,
+    }).catch(() => undefined);
+    const bareConfiguredSmall = configuredSmall?.replace(/^hexagon\//i, "").trim();
+    const effectiveSmall =
+      bareConfiguredSmall && bareConfiguredSmall !== "default"
+        ? bareConfiguredSmall
+        : selectedRouterModels?.smallModel;
+    const routedModels = applySmallModelGpuRouting(validModels, effectiveSmall, {
+      mainModel: selectedRouterModels?.mainModel ?? validModels[0]?.id,
+    });
+    const iniContent = renderModelsIni(routedModels, undefined, tuning);
     const cliArgs = buildRouterArgs({ host, port, iniPath, modelsDir, modelsMax });
     return {
       mode: "Router",
@@ -376,7 +404,7 @@ export async function buildLaunchPlan(
       models_dir: modelsDir,
       ini_path: iniPath,
       ini_content: iniContent,
-      models: validModels.map(toPlanModelSummary),
+      models: routedModels.map(toPlanModelSummary),
       cli_args: cliArgs,
       env: envOut,
       bind_host: host,
@@ -534,12 +562,33 @@ async function main(): Promise<void> {
 
     let discoveredModels: DiscoveredModel[] | undefined;
     if (resolved.kind !== "geniex-native" && (await nodeDeps.exists(modelsDir).catch(() => false))) {
-      discoveredModels = await scanModels({
+      const scanned = await scanModels({
         modelsDir,
         registryPath,
         deps: nodeDeps,
         skipInspection: true,
       }).catch(() => undefined);
+      if (scanned) {
+        const validScanned = scanned.filter((m) => m.status !== "incompatible");
+        const selected =
+          validScanned.length > 1
+            ? selectBestModels(
+                validScanned.map((m) => ({
+                  id: m.id,
+                  sizeGb: m.sizeGb,
+                  device: m.device,
+                  isMoE: m.metadata?.is_moe,
+                  status: m.status,
+                  genTokPerSec: m.metrics?.genTokPerSec,
+                })),
+              )
+            : undefined;
+        const smallTarget = flags.smallModel ?? selected?.smallModel;
+        const mainTarget = flags.mainModel ?? selected?.mainModel;
+        discoveredModels = applySmallModelGpuRouting(scanned, smallTarget, {
+          mainModel: mainTarget,
+        });
+      }
     }
 
     const result = await installProviderConfig({
@@ -761,6 +810,7 @@ async function main(): Promise<void> {
     }
 
     const scopedLocal = pickScopedBackendOverrides(resolved, "workspace");
+    const smallModel = await resolveSmallModelFromConfig(flags.smallModel, activeWorkspace);
     const res = await syncDiscoveredModelsToIni({
       modelsDir,
       iniPath,
@@ -772,6 +822,7 @@ async function main(): Promise<void> {
       binPath: scopedLocal.binPath,
       orchestrator: scopedLocal.orchestrator,
       llamaSwapExe: scopedLocal.llamaSwapExe,
+      smallModel,
       deps: nodeDeps,
     });
     console.log(`[hexagon-plugin] Modelli totali nel catalogo: ${res.totalModels}`);
@@ -783,7 +834,6 @@ async function main(): Promise<void> {
 
     if (resolved.orchestrator === "llama-swap") {
       const globals = await readIniGlobalsIfPresent(iniPath);
-      const smallModel = await resolveSmallModelFromConfig(flags.smallModel, activeWorkspace);
       const swapSync = await syncLlamaSwapConfig({
         modelsDir,
         configPath: swapConfigPath,

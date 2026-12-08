@@ -338,9 +338,17 @@ export async function runBootstrapCycle(
   let llamaSwapConfig: SyncLlamaSwapConfigResult | undefined;
 
   if (backend.supportsLocalIniCatalog && deps.writeFile) {
+    const resolvedSmallModel = await resolveConfiguredSmallModel({
+      explicitSmallModel: options.smallModel,
+      workspaceDir: options.workspaceDir,
+      configDir: options.configDir,
+      exists: deps.exists,
+      readFile: deps.readFile,
+    });
     const iniPromise = ensureModelsIni({
       iniPath: options.iniPath,
       workspaceDir: options.workspaceDir,
+      configDir: options.configDir,
       modelsDir: options.modelsDir,
       exec: deps.exec,
       exists: deps.exists,
@@ -351,6 +359,7 @@ export async function runBootstrapCycle(
       parseGguf: deps.parseGguf,
       registryPath: options.registryPath,
       tuning: options.tuning,
+      smallModel: resolvedSmallModel,
     });
     ini = options.ignoreIniErrors
       ? await iniPromise.catch(() => ({ generated: false, modelCount: 0 }))
@@ -370,6 +379,7 @@ export async function runBootstrapCycle(
         orchestrator: configuredOrchestrator,
         llamaSwapExe: configuredLlamaSwapExe,
         tuning: options.tuning,
+        smallModel: resolvedSmallModel,
         deps: {
           listDir: deps.listDir,
           exists: deps.exists,
@@ -391,19 +401,12 @@ export async function runBootstrapCycle(
           ? await deps.readFile(options.iniPath).catch(() => "")
           : "";
         const parsedIni = parseModelsIni(iniText);
-        const smallModel = await resolveConfiguredSmallModel({
-          explicitSmallModel: options.smallModel,
-          workspaceDir: options.workspaceDir,
-          configDir: options.configDir,
-          exists: deps.exists,
-          readFile: deps.readFile,
-        });
         const sharedOpts = {
           configPath: llamaSwapConfigPath,
           registryPath: options.registryPath,
           runtimeDir,
           serverExe,
-          smallModel,
+          smallModel: resolvedSmallModel,
           ttl: options.ttl,
           healthCheckTimeout: options.healthCheckTimeout,
           globals: parsedIni.globals,

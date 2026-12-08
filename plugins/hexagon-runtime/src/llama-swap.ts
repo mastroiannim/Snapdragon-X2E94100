@@ -9,8 +9,8 @@ import { existsSync, mkdirSync } from "node:fs";
 import { stat as fsStat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { estimateSizeGbFromId } from "./config.js";
-import { scanModels, type DiscoveredModel, type ScanDeps } from "./discovery.js";
+import { selectBestModels } from "./config.js";
+import { applySmallModelGpuRouting, scanModels, type DiscoveredModel, type ScanDeps } from "./discovery.js";
 import { nodeListDir, nodeWriteFile } from "./os.js";
 import {
   buildDirectArgs,
@@ -20,7 +20,7 @@ import {
   type RouterProcessInfo,
 } from "./process.js";
 import { defaultRegistryPath, loadRegistry, type ModelsRegistry } from "./qualify.js";
-import { resolveRuntimeTuningConfig, type RuntimeTuningConfig } from "./tuning.js";
+import { getHardwarePolicy, resolveRuntimeTuningConfig, type RuntimeTuningConfig } from "./tuning.js";
 import {
   DEFAULT_ORCHESTRATOR_KIND,
   ORCHESTRATOR_KINDS,
@@ -37,12 +37,15 @@ import {
   type WriteFileFn,
 } from "./types.js";
 import {
+  estimateSizeGbFromId,
   formatHttpHost,
   getCliFlagValue,
   isLoopbackUrl,
+  normalizeModelRefId,
   normalizePathForCompare,
   readKiloConfigChain,
   resolveScopedValue,
+  usesHtpDevice,
 } from "./utils.js";
 
 export { DEFAULT_ORCHESTRATOR_KIND, ORCHESTRATOR_KINDS, type OrchestratorKind };
@@ -443,10 +446,11 @@ function quoteShellCommandArg(arg: string): string {
   return out;
 }
 
-function normalizeModelRefId(modelRef?: string): string | undefined {
-  const trimmed = modelRef?.trim();
-  if (!trimmed) return undefined;
-  return trimmed.replace(/^hexagon\//i, "");
+function isCompactCoResidentSmall(model: DiscoveredModel): boolean {
+  if (usesHtpDevice(model.device)) return false;
+  const compactMax = getHardwarePolicy().memoryBandsGb.denseCompactMax;
+  const estGb = model.sizeGb > 0 ? model.sizeGb : estimateSizeGbFromId(model.id);
+  return estGb <= compactMax;
 }
 
 function resolveGroupsForModels(
@@ -459,9 +463,11 @@ function resolveGroupsForModels(
   }
 
   const threshold = options.heavyThresholdGb ?? DEFAULT_HEAVY_MODEL_THRESHOLD_GB;
-  const validIdSet = new Set(validModels.map((m) => m.id));
+  const validById = new Map(validModels.map((m) => [m.id, m]));
   const rawSmall = normalizeModelRefId(options.smallModel);
-  const smallId = rawSmall && validIdSet.has(rawSmall) ? rawSmall : undefined;
+  const candidateSmall = rawSmall && rawSmall !== "default" ? validById.get(rawSmall) : undefined;
+  const smallId =
+    candidateSmall && isCompactCoResidentSmall(candidateSmall) ? candidateSmall.id : undefined;
 
   const heavyMembers: string[] = [];
   const standardMembers: string[] = [];
@@ -546,7 +552,23 @@ export function renderLlamaSwapConfig(
   const globals = options.globals ?? {};
   const resolvedTuning = resolveRuntimeTuningConfig(options.tuning, env, globals);
 
-  const validModels = models.filter((m) => m.status !== "incompatible");
+  const rawValidModels = models.filter((m) => m.status !== "incompatible");
+  const mainModel =
+    rawValidModels.length > 1
+      ? selectBestModels(
+          rawValidModels.map((m) => ({
+            id: m.id,
+            sizeGb: m.sizeGb,
+            device: m.device,
+            isMoE: m.metadata?.is_moe,
+            status: m.status,
+            genTokPerSec: m.metrics?.genTokPerSec,
+          })),
+        ).mainModel
+      : rawValidModels[0]?.id;
+  const validModels = applySmallModelGpuRouting(rawValidModels, options.smallModel, {
+    mainModel,
+  });
   const smallId = normalizeModelRefId(options.smallModel);
   const includeDefaultAliases = options.includeDefaultAliases !== false;
 
@@ -870,13 +892,19 @@ export async function resolveConfiguredSmallModel(options: {
     exists: options.exists,
     readFile: options.readFile,
   });
+  let placeholderFallback: string | undefined;
   for (const entry of chain) {
     const smallModel = entry.data.small_model;
     if (typeof smallModel === "string" && smallModel.trim()) {
-      return smallModel.trim();
+      const trimmed = smallModel.trim();
+      const bare = normalizeModelRefId(trimmed);
+      if (bare && bare !== "default") {
+        return trimmed;
+      }
+      placeholderFallback ??= trimmed;
     }
   }
-  return undefined;
+  return placeholderFallback;
 }
 
 /**

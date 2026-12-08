@@ -1516,4 +1516,47 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     expect(graftSpawn.calls).toHaveLength(1);
     expect(graftSpawn.calls[0].command).toBe(swapExe);
   });
+
+  it("route small_model compatto su GPUOpenCL e impedisce persistent:true se un modello HTP0/pesante e' forzato", async () => {
+    const models = makeModelsFixture().slice(0, 4);
+    const gpuYaml = renderLlamaSwapConfig(models, {
+      runtimeDir: "C:\\bin",
+      serverExe: "C:\\bin\\llama-server.exe",
+      smallModel: "hexagon/Model-Small-2B-Q4_K_M",
+      env: {},
+    });
+    expect(gpuYaml).toMatch(/Model-Small-2B-Q4_K_M:[\s\S]*?-dev GPUOpenCL/);
+    expect(gpuYaml).toContain("  small:\n    persistent: true");
+
+    // Se un modello >6GB (es. Model-Dense-9B 10GB) o HTP0 non compatto viene forzato come smallModel, non deve restare persistent in parallelo
+    const heavySmall = {
+      ...models[2],
+      id: "Model-Dense-12B-Q4_0",
+      fileName: "Model-Dense-12B-Q4_0.gguf",
+      sizeGb: 7.2,
+      device: "HTP0",
+    };
+    const safeYaml = renderLlamaSwapConfig([models[0], heavySmall], {
+      runtimeDir: "C:\\bin",
+      serverExe: "C:\\bin\\llama-server.exe",
+      smallModel: "Model-Dense-12B-Q4_0",
+      env: {},
+    });
+    expect(safeYaml).not.toContain("  small:\n    persistent: true");
+    expect(safeYaml).toContain('  standard:\n    swap: true\n    exclusive: true\n    members:\n      - "Model-Dense-12B-Q4_0"');
+
+    // resolveConfiguredSmallModel salta hexagon/default in workspace/kilo.json e risolve kilo.jsonc globale
+    const resolvedSmall = await resolveConfiguredSmallModel({
+      workspaceDir: "/ws",
+      configDir: "/cfg",
+      exists: async (p) =>
+        p.replace(/\\/g, "/").endsWith("/ws/kilo.json") ||
+        p.replace(/\\/g, "/").endsWith("/cfg/kilo.jsonc"),
+      readFile: async (p) =>
+        p.replace(/\\/g, "/").endsWith("/ws/kilo.json")
+          ? JSON.stringify({ small_model: "hexagon/default" })
+          : JSON.stringify({ small_model: "hexagon/MiniCPM5-2B-Q4_K_M" }),
+    });
+    expect(resolvedSmall).toBe("hexagon/MiniCPM5-2B-Q4_K_M");
+  });
 });

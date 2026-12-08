@@ -6,7 +6,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { installProviderConfig } from "./config.js";
+import { installProviderConfig, selectBestModels } from "./config.js";
 import { isNonPrimarySplitFile, parseGgufMetadata, type GgufMetadata } from "./gguf.js";
 import { nodeIsDirectory, nodeListDir, nodeWriteFile } from "./os.js";
 import { parseModelsIni } from "./process.js";
@@ -39,7 +39,13 @@ import type {
   RuntimeBackendKind,
   WriteFileFn,
 } from "./types.js";
-import { ensureParentDir, normalizePathForCompare } from "./utils.js";
+import {
+  ensureParentDir,
+  estimateSizeGbFromId,
+  normalizeModelRefId,
+  normalizePathForCompare,
+  readKiloConfigChain,
+} from "./utils.js";
 
 export type {
   GgufMetadata,
@@ -790,12 +796,120 @@ export function formatModelIniSection(model: DiscoveredModel): string[] {
   ];
 }
 
+/**
+ * Reindirizza lo `small_model` compatto attivo (`<= 6.0 GB`, diverso dal modello
+ * principale) su `GPUOpenCL` puro per lasciare `HTP0` completamente libero ed
+ * evitare contesa FastRPC/VTCM durante l'uso concorrente col modello pesante.
+ */
+export function applySmallModelGpuRouting(
+  models: DiscoveredModel[],
+  smallModel?: string,
+  options?: { mainModel?: string },
+): DiscoveredModel[] {
+  const smallId = normalizeModelRefId(smallModel);
+  if (!smallId || smallId === "default") return models;
+  const mainId = normalizeModelRefId(options?.mainModel);
+  if (mainId && smallId === mainId) return models;
+
+  const compactMaxGb = getHardwarePolicy().memoryBandsGb.denseCompactMax;
+  let changed = false;
+  const next = models.map((model) => {
+    if (model.id !== smallId || model.status === "incompatible") {
+      return model;
+    }
+    const effectiveGb = model.sizeGb > 0 ? model.sizeGb : estimateSizeGbFromId(model.id);
+    if (
+      effectiveGb > compactMaxGb ||
+      model.device === "GPUOpenCL" ||
+      model.device === "none"
+    ) {
+      return model;
+    }
+    changed = true;
+    const {
+      tensorSplit: _ts,
+      nGpuLayers: _ngl,
+      poll: _poll,
+      ...rest
+    } = model;
+    return {
+      ...rest,
+      device: "GPUOpenCL",
+      strategy: `Small model (${effectiveGb.toFixed(2)}GB): GPUOpenCL dedicato per evitare contesa HTP0 col modello principale`,
+    };
+  });
+  return changed ? next : models;
+}
+
+async function resolveEffectiveSmallModelForRouting(
+  models: DiscoveredModel[],
+  options: {
+    smallModel?: string;
+    workspaceDir?: string;
+    configDir?: string;
+    exists?: ExistsFn;
+    readFile?: ReadFileFn;
+  },
+): Promise<{ smallModel?: string; mainModel?: string }> {
+  const valid = models.filter((m) => m.status !== "incompatible");
+  const candidates = valid.map((m) => ({
+    id: m.id,
+    sizeGb: m.sizeGb,
+    device: m.device,
+    isMoE: m.metadata?.is_moe,
+    status: m.status,
+    genTokPerSec: m.metrics?.genTokPerSec,
+  }));
+  const autoSelected = valid.length > 1 ? selectBestModels(candidates) : undefined;
+  const explicitSmall = normalizeModelRefId(options.smallModel);
+  if (explicitSmall && explicitSmall !== "default") {
+    return {
+      smallModel: explicitSmall,
+      mainModel: autoSelected?.mainModel ?? valid[0]?.id,
+    };
+  }
+  if ((options.workspaceDir || options.configDir) && options.exists && options.readFile) {
+    const chain = await readKiloConfigChain({
+      workspaceDir: options.workspaceDir,
+      configDir: options.configDir,
+      exists: options.exists,
+      readFile: options.readFile,
+    });
+    for (const entry of chain) {
+      const configuredSmall =
+        typeof entry.data.small_model === "string"
+          ? normalizeModelRefId(entry.data.small_model)
+          : undefined;
+      if (configuredSmall && configuredSmall !== "default") {
+        const configuredMain =
+          typeof entry.data.model === "string"
+            ? normalizeModelRefId(entry.data.model)
+            : undefined;
+        return {
+          smallModel: configuredSmall,
+          mainModel:
+            configuredMain && configuredMain !== "default"
+              ? configuredMain
+              : autoSelected?.mainModel ?? valid[0]?.id,
+        };
+      }
+    }
+    if (autoSelected) {
+      return autoSelected;
+    }
+  }
+  return {};
+}
+
 export function renderModelsIni(
   models: DiscoveredModel[],
   timestamp?: string,
   tuning?: RuntimeTuningConfig,
+  smallModel?: string,
+  mainModel?: string,
 ): string {
-  const sections = models.flatMap((model) => formatModelIniSection(model));
+  const routed = applySmallModelGpuRouting(models, smallModel, { mainModel });
+  const sections = routed.flatMap((model) => formatModelIniSection(model));
   return `${formatIniHeader(timestamp, tuning)}\n\n${sections.join("\n")}`;
 }
 
@@ -808,6 +922,9 @@ export interface GenerateIniOptions {
   registryPath?: string;
   registry?: ModelsRegistry;
   tuning?: RuntimeTuningConfig;
+  smallModel?: string;
+  workspaceDir?: string;
+  configDir?: string;
 }
 
 export interface GenerateIniResult {
@@ -839,10 +956,20 @@ export async function generateModelsIni(
       "copiare o scaricare un modello .gguf (es. via geniex pull oppure indicando --models-dir) prima di generare hexagon-models.ini.",
     );
   }
+  const routing = await resolveEffectiveSmallModelForRouting(validModels, {
+    smallModel: options.smallModel,
+    workspaceDir: options.workspaceDir,
+    configDir: options.configDir,
+    exists: options.deps.exists,
+    readFile: options.deps.readFile,
+  });
+  const routedModels = applySmallModelGpuRouting(validModels, routing.smallModel, {
+    mainModel: routing.mainModel,
+  });
   return {
-    iniContent: renderModelsIni(validModels, options.timestamp, options.tuning),
-    models: validModels,
-    modelCount: validModels.length,
+    iniContent: renderModelsIni(routedModels, options.timestamp, options.tuning),
+    models: routedModels,
+    modelCount: routedModels.length,
   };
 }
 
@@ -875,6 +1002,7 @@ export interface SyncModelsOptions {
   inspectScript?: string;
   skipInspection?: boolean;
   tuning?: RuntimeTuningConfig;
+  smallModel?: string;
 }
 
 export interface SyncModelsResult {
@@ -1051,7 +1179,17 @@ export async function syncDiscoveredModelsToIni(
     skipInspection: options.skipInspection,
     tuning: options.tuning,
   });
-  const discoveredById = new Map(discovered.map((m) => [m.id, m]));
+  const routing = await resolveEffectiveSmallModelForRouting(discovered, {
+    smallModel: options.smallModel,
+    workspaceDir: options.workspaceDir,
+    configDir: options.configDir,
+    exists: deps.exists,
+    readFile: deps.readFile,
+  });
+  const routedDiscovered = applySmallModelGpuRouting(discovered, routing.smallModel, {
+    mainModel: routing.mainModel,
+  });
+  const discoveredById = new Map(routedDiscovered.map((m) => [m.id, m]));
 
   let iniText = "";
   if (await deps.exists(iniPath)) {
@@ -1126,7 +1264,7 @@ export async function syncDiscoveredModelsToIni(
       .map((v) => basename(v).toLowerCase()),
   );
 
-  const missing = discovered.filter(
+  const missing = routedDiscovered.filter(
     (m) =>
       m.status !== "incompatible" &&
       !remainingKeys.has(m.id) &&
@@ -1213,7 +1351,7 @@ export async function syncDiscoveredModelsToIni(
       iniPath,
       registryPath: options.registryPath,
       registry,
-      discoveredModels: discovered,
+      discoveredModels: routedDiscovered,
       preservePortableBaseline: Boolean(options.workspaceDir),
       host: options.host,
       port: options.port,

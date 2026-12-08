@@ -51,10 +51,12 @@ import {
   type WriteFileFn,
 } from "./types.js";
 import {
+  estimateSizeGbFromId,
   fetchWithTimeout,
   formatHttpHost,
   getCliFlagValue,
   normalizePathForCompare,
+  usesHtpDevice,
 } from "./utils.js";
 
 export type {
@@ -848,6 +850,110 @@ export async function getLoadedModels(
   return [];
 }
 
+const COMPACT_SMALL_MODEL_MAX_GB = 6.0;
+const HEAVY_MODEL_THRESHOLD_GB = 13.5;
+
+export interface UnloadConflictingOptions {
+  fetch: FetchFn;
+  targetModelId: string;
+  host?: string;
+  port?: number;
+  ini?: ModelsIni;
+  timeoutMs?: number;
+}
+
+/**
+ * In router `llama-server` mode (`--models-max >= 2`), unloads any already-loaded
+ * model that would cause dual-HTP0 FastRPC/VTCM contention or dual-heavy RAM
+ * saturation alongside `targetModelId`, while preserving a compact non-HTP
+ * (`GPUOpenCL`) `small_model` co-resident with a heavy/HTP0 main model.
+ */
+export async function unloadConflictingRouterModels(
+  options: UnloadConflictingOptions,
+): Promise<string[]> {
+  const host = formatHttpHost(options.host ?? ROUTER_HOST);
+  const port = options.port ?? ROUTER_PORT;
+  const baseUrl = `http://${host}:${port}`;
+  const probeTimeout = options.timeoutMs ?? 1_500;
+
+  let items: Array<{
+    id?: string;
+    status?: { value?: string; args?: unknown };
+  }> = [];
+  try {
+    const res = await fetchWithTimeout(options.fetch, `${baseUrl}/models`, probeTimeout);
+    if (!res.ok) return [];
+    const body = (await res.json().catch(() => null)) as
+      | { data?: Array<{ id?: string; status?: { value?: string; args?: unknown } }> }
+      | null;
+    if (!body || !Array.isArray(body.data)) return [];
+    items = body.data;
+  } catch {
+    return [];
+  }
+
+  const activeOthers = items.filter(
+    (item) =>
+      typeof item.id === "string" &&
+      item.id.length > 0 &&
+      item.id !== options.targetModelId &&
+      (item.status?.value === "loaded" || item.status?.value === "loading"),
+  );
+  if (activeOthers.length === 0) return [];
+
+  const byId = new Map(items.filter((m) => m.id).map((m) => [m.id!, m]));
+  const deviceOf = (modelId: string): string => {
+    const entry = byId.get(modelId);
+    const args = Array.isArray(entry?.status?.args)
+      ? entry!.status!.args!.map((a) => String(a))
+      : undefined;
+    const fromArgs = args
+      ? (getCliFlagValue(args, "--device") ?? getCliFlagValue(args, "-dev"))
+      : undefined;
+    return fromArgs ?? options.ini?.models[modelId]?.device ?? "";
+  };
+
+  const targetDevice = deviceOf(options.targetModelId);
+  const targetUsesHtp = usesHtpDevice(targetDevice);
+  const targetSizeGb = estimateSizeGbFromId(options.targetModelId);
+  const targetIsHeavy = targetSizeGb > HEAVY_MODEL_THRESHOLD_GB;
+
+  const unloaded: string[] = [];
+  for (const other of activeOthers) {
+    const otherId = other.id!;
+    const otherDevice = deviceOf(otherId);
+    const otherUsesHtp = usesHtpDevice(otherDevice);
+    const otherSizeGb = estimateSizeGbFromId(otherId);
+    const otherIsHeavy = otherSizeGb > HEAVY_MODEL_THRESHOLD_GB;
+
+    const conflicts =
+      (targetUsesHtp && otherUsesHtp) ||
+      (targetIsHeavy && otherIsHeavy) ||
+      (targetIsHeavy && otherSizeGb > COMPACT_SMALL_MODEL_MAX_GB) ||
+      (otherIsHeavy && targetSizeGb > COMPACT_SMALL_MODEL_MAX_GB);
+    if (!conflicts) continue;
+
+    try {
+      const unloadRes = await fetchWithTimeout(
+        options.fetch,
+        `${baseUrl}/models/unload`,
+        Math.max(probeTimeout, 5_000),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: otherId }),
+        },
+      );
+      if (unloadRes.ok) {
+        unloaded.push(otherId);
+      }
+    } catch {
+      /* best-effort: non blocca la chiamata chat se /models/unload fallisce */
+    }
+  }
+  return unloaded;
+}
+
 export interface ReloadIfStaleOptions extends EnsureServerOptions {
   exec: ExecFn;
   readFile?: ReadFileFn;
@@ -1157,6 +1263,8 @@ export interface EnsureIniOptions {
   registryPath?: string;
   registry?: ModelsRegistry;
   tuning?: RuntimeTuningConfig;
+  smallModel?: string;
+  configDir?: string;
 }
 
 export interface EnsureIniResult {
@@ -1200,6 +1308,9 @@ export async function ensureModelsIni(
     registryPath: options.registryPath,
     registry: options.registry,
     tuning: options.tuning,
+    smallModel: options.smallModel,
+    workspaceDir: options.workspaceDir,
+    configDir: options.configDir,
   });
 
   const targetDir = dirname(options.iniPath);

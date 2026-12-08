@@ -3,6 +3,7 @@ import {
   buildHexagonProvider,
   contextWindowFor,
   DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_PROVIDER_TIMEOUT_MS,
   isLocalModel,
   listKnownModels,
   LOCAL_PROVIDER_ID,
@@ -111,7 +112,9 @@ describe("buildHexagonProvider", () => {
     expect(provider.options).toEqual({
       baseURL: "http://127.0.0.1:18803/v1",
       apiKey: "local",
+      timeout: DEFAULT_PROVIDER_TIMEOUT_MS,
     });
+    expect(DEFAULT_PROVIDER_TIMEOUT_MS).toBe(600_000);
     expect(provider.models).toEqual({});
   });
 
