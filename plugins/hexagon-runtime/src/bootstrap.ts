@@ -398,6 +398,7 @@ export async function runBootstrapCycle(
 
     const presetSyncPromise = reconcileCertifiedPresetsOnStartup({
       iniPath: options.iniPath,
+      workspaceDir: options.workspaceDir,
       configDir: options.configDir,
       registryPath: options.registryPath,
       host: host !== ROUTER_HOST ? host : undefined,

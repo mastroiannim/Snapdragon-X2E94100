@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { installProviderConfig, selectBestModels } from "./config.js";
 import { isNonPrimarySplitFile, parseGgufMetadata, type GgufMetadata } from "./gguf.js";
 import { nodeIsDirectory, nodeListDir, nodeWriteFile } from "./os.js";
+import { isReconciledDualQwen4DefaultSection } from "./presets.js";
 import { parseModelsIni } from "./process.js";
 import {
   defaultRegistryPath,
@@ -1230,7 +1231,12 @@ export async function syncDiscoveredModelsToIni(
       continue;
     }
 
-    if (discoveredModel && hasModelMetadataChanged(cfg, discoveredModel)) {
+    const isReconciledPreset =
+      discoveredModel !== undefined &&
+      normalizePathForCompare(cfg.model) === normalizePathForCompare(discoveredModel.filePath) &&
+      isReconciledDualQwen4DefaultSection(cfg, discoveredModel);
+
+    if (discoveredModel && !isReconciledPreset && hasModelMetadataChanged(cfg, discoveredModel)) {
       updatedModels.push(block.id);
       const sectionLines = formatModelIniSection(discoveredModel);
       const headerIdx = sectionLines.findIndex((line) => /^\s*\[/.test(line));

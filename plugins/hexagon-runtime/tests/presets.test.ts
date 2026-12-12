@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { DiscoveredModel } from "../src/discovery.js";
+import { syncDiscoveredModelsToIni, type DiscoveredModel } from "../src/discovery.js";
 import {
   isEligibleForDualQwen4Preset,
   reconcileCertifiedPresetsOnStartup,
@@ -290,5 +290,72 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     });
     expect(resNoCfg.iniUpdated).toBe(true);
     expect(resNoCfg.globalConfigUpdated).toBe(false);
+  });
+
+  it("syncDiscoveredModelsToIni non sovrascrive un preset qwen4 riconciliato su GPUOpenCL e reconcile sincronizza il workspace INI", async () => {
+    const modelsDir = "C:\\models";
+    const modelPath = join(modelsDir, "Qwen4-35B-A3B-Uncensored-Q4_0.gguf");
+    const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
+    const workspaceDir = "C:\\workspace\\Hexagon";
+    const wsIni = join(workspaceDir, "hexagon-models.ini");
+
+    const fs = makeMemFs({
+      [modelPath]: "gguf",
+      [iniPath]: [
+        "[*]",
+        "flash-attn = on",
+        "",
+        "[Qwen4-35B-A3B-Uncensored-Q4_0]",
+        `model = ${modelPath}`,
+        "device = HTP0,GPUOpenCL",
+        "tensor-split = 95,5",
+        "ctx-size = 65536",
+        "",
+      ].join("\n"),
+      [wsIni]: "[*]\nflash-attn = on\n",
+    });
+
+    const reconciled = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      workspaceDir,
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(reconciled.iniUpdated).toBe(true);
+    expect(fs.files.get(wsIni)).toContain("device = GPUOpenCL");
+
+    const syncRes = await syncDiscoveredModelsToIni({
+      modelsDir,
+      iniPath,
+      registry: {
+        "Qwen4-35B-A3B-Uncensored-Q4_0": {
+          modelId: "Qwen4-35B-A3B-Uncensored-Q4_0",
+          status: "certified",
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "95,5",
+          contextWindow: 65536,
+        },
+      },
+      deps: {
+        listDir: async (dir) => (dir === modelsDir ? ["Qwen4-35B-A3B-Uncensored-Q4_0.gguf"] : []),
+        exists: fs.exists,
+        readFile: fs.readFile,
+        writeFile: fs.writeFile,
+        isDirectory: async () => false,
+        parseGguf: async () => ({
+          architecture: "qwen4exp",
+          quant_name: "Q4_0",
+          file_type: 2,
+          size_gb: 29.96,
+          context_length: 131072,
+          is_moe: true,
+        }),
+      },
+    });
+    expect(syncRes.iniUpdated).toBe(false);
+    expect(fs.files.get(iniPath)).toContain("device = GPUOpenCL");
+    expect(fs.files.get(iniPath)).not.toContain("tensor-split = 95,5");
   });
 });

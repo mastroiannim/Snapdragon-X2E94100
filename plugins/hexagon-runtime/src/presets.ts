@@ -34,6 +34,7 @@ const OT_EMBEDDING_CPU = "^(per_layer_token_embd|token_embd)\\.weight$=CPU";
 
 export interface ReconcilePresetsOptions {
   iniPath: string;
+  workspaceDir?: string;
   discoveredModels?: DiscoveredModel[];
   configDir?: string;
   userHome?: string;
@@ -154,19 +155,55 @@ function sectionMatches(
   return true;
 }
 
+export interface ReconcileIniTextOptions {
+  discoveredModels?: DiscoveredModel[];
+  userHome?: string;
+  includeServerExe?: boolean;
+  exists: ExistsFn;
+}
+
+export interface ReconcileIniTextResult {
+  hasCertifiedPresets: boolean;
+  iniUpdated: boolean;
+  iniText: string;
+  matchedModelIds: string[];
+}
+
 /**
- * Verifica all'avvio del plugin tutti i modelli in `iniPath` che soddisfano i criteri
- * agnostici (famiglia/taglia/quantizzazione) e aggiorna INI + configurazione globale Kilo se necessario.
+ * Verifica se una sezione INI di un modello qwen4 heavy Q4_0 e' gia' riconciliata
+ * sul profilo Default "Race-to-Idle" (GPUOpenCL), cosi' `syncDiscoveredModelsToIni`
+ * non la sovrascrive con l'euristica base `HTP0,GPUOpenCL`.
  */
-export async function reconcileCertifiedPresetsOnStartup(
-  options: ReconcilePresetsOptions,
-): Promise<ReconcilePresetsResult> {
-  if (!(await options.exists(options.iniPath))) {
-    return { hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] };
-  }
-  const iniText = await options.readFile(options.iniPath).catch(() => "");
+export function isReconciledDualQwen4DefaultSection(
+  entry: IniModelEntry | undefined,
+  discovered?: DiscoveredModel,
+): boolean {
+  if (!entry || !isEligibleForDualQwen4Preset(entry, discovered)) return false;
+  return sectionMatches(entry, {
+    device: "GPUOpenCL",
+    ctxSize: 65536,
+    tensorSplit: undefined,
+    flags: {
+      "cache-type-k": "f16",
+      "cache-type-v": "f16",
+      "override-tensor": OT_EMBEDDING_CPU,
+      "reasoning-budget": "0",
+      "cache-prompt": "true",
+      poll: undefined,
+    },
+  });
+}
+
+/**
+ * Riconcilia in memoria il contenuto di `hexagon-models.ini` applicando i due profili
+ * certificati (`<id>` GPUOpenCL Race-to-Idle e `<id>-Quiet` HTP0 + MTP) ai modelli idonei.
+ */
+export async function reconcileIniTextWithCertifiedPresets(
+  iniText: string,
+  options: ReconcileIniTextOptions,
+): Promise<ReconcileIniTextResult> {
   if (!iniText) {
-    return { hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] };
+    return { hasCertifiedPresets: false, iniUpdated: false, iniText, matchedModelIds: [] };
   }
 
   const parsed = parseModelsIni(iniText);
@@ -176,14 +213,15 @@ export async function reconcileCertifiedPresetsOnStartup(
   );
 
   if (eligibleEntries.length === 0) {
-    return { hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] };
+    return { hasCertifiedPresets: false, iniUpdated: false, iniText, matchedModelIds: [] };
   }
 
   const userHome = options.userHome ?? homedir();
+  const includeServerExe = options.includeServerExe ?? true;
   const b13171Exe = join(userHome, "llama-cpp", "llama-b13171-bin-win-opencl-adreno-arm64", "llama-server.exe");
   const b13041Exe = join(userHome, "llama-cpp", "llama-bin-win-cpu-arm64", "llama-server.exe");
-  const defaultExe = (await options.exists(b13171Exe)) ? b13171Exe : undefined;
-  const quietExe = (await options.exists(b13041Exe)) ? b13041Exe : undefined;
+  const defaultExe = includeServerExe && (await options.exists(b13171Exe)) ? b13171Exe : undefined;
+  const quietExe = includeServerExe && (await options.exists(b13041Exe)) ? b13041Exe : undefined;
 
   const defaultExpectedFlags: Record<string, string | undefined> = {
     "cache-type-k": "f16",
@@ -205,7 +243,6 @@ export async function reconcileCertifiedPresetsOnStartup(
     ...(quietExe ? { "server-exe": quietExe } : {}),
   };
 
-  let iniUpdated = false;
   let nextIniText = iniText;
   const matchedModelIds: string[] = [];
 
@@ -215,12 +252,14 @@ export async function reconcileCertifiedPresetsOnStartup(
     matchedModelIds.push(baseId);
 
     const quietEntry = parsed.models[quietId];
-    const defaultOk = sectionMatches(baseEntry, {
-      device: "GPUOpenCL",
-      ctxSize: 65536,
-      tensorSplit: undefined,
-      flags: defaultExpectedFlags,
-    });
+    const defaultOk =
+      baseEntry.mmproj === undefined &&
+      sectionMatches(baseEntry, {
+        device: "GPUOpenCL",
+        ctxSize: 65536,
+        tensorSplit: undefined,
+        flags: defaultExpectedFlags,
+      });
     const quietOk =
       quietEntry?.model === baseEntry.model &&
       sectionMatches(quietEntry, {
@@ -244,7 +283,6 @@ export async function reconcileCertifiedPresetsOnStartup(
           ["reasoning-budget", "0"],
           ["cache-prompt", "true"],
           ["server-exe", defaultExe],
-          ["mmproj", baseEntry.mmproj],
         ],
       );
       nextIniText = upsertIniSection(nextIniText, baseId, renderedDefault);
@@ -272,12 +310,55 @@ export async function reconcileCertifiedPresetsOnStartup(
     }
   }
 
-  if (nextIniText !== iniText) {
+  return {
+    hasCertifiedPresets: true,
+    iniUpdated: nextIniText !== iniText,
+    iniText: nextIniText,
+    matchedModelIds,
+  };
+}
+
+/**
+ * Verifica all'avvio del plugin tutti i modelli in `iniPath` che soddisfano i criteri
+ * agnostici (famiglia/taglia/quantizzazione) e aggiorna INI + configurazione globale Kilo se necessario.
+ */
+export async function reconcileCertifiedPresetsOnStartup(
+  options: ReconcilePresetsOptions,
+): Promise<ReconcilePresetsResult> {
+  if (!(await options.exists(options.iniPath))) {
+    return { hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] };
+  }
+  const iniText = await options.readFile(options.iniPath).catch(() => "");
+  if (!iniText) {
+    return { hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] };
+  }
+
+  const userHome = options.userHome ?? homedir();
+  const reconciled = await reconcileIniTextWithCertifiedPresets(iniText, {
+    discoveredModels: options.discoveredModels,
+    userHome,
+    exists: options.exists,
+  });
+  if (!reconciled.hasCertifiedPresets) {
+    return { hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] };
+  }
+
+  const { iniUpdated, iniText: nextIniText, matchedModelIds } = reconciled;
+  if (iniUpdated) {
     if (options.mkdir) {
       await options.mkdir(dirname(options.iniPath));
     }
     await options.writeFile(options.iniPath, nextIniText);
-    iniUpdated = true;
+  }
+
+  if (options.workspaceDir) {
+    const wsIni = join(options.workspaceDir, "hexagon-models.ini");
+    if (wsIni.toLowerCase() !== options.iniPath.toLowerCase() && (await options.exists(wsIni))) {
+      const wsRaw = await options.readFile(wsIni).catch(() => "");
+      if (wsRaw !== nextIniText) {
+        await options.writeFile(wsIni, nextIniText).catch(() => {});
+      }
+    }
   }
 
   let globalConfigUpdated = false;

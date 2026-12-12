@@ -46,8 +46,13 @@ import {
   resolveLlamaSwapConfigPath,
   resolveLlamaSwapExecutable,
   syncLlamaSwapConfig,
+  syncLlamaSwapConfigFromIni,
 } from "./llama-swap.js";
 import { nodeDeps } from "./os.js";
+import {
+  reconcileCertifiedPresetsOnStartup,
+  reconcileIniTextWithCertifiedPresets,
+} from "./presets.js";
 import {
   buildDirectArgs,
   buildRouterArgs,
@@ -396,7 +401,13 @@ export async function buildLaunchPlan(
     const routedModels = applySmallModelGpuRouting(validModels, effectiveSmall, {
       mainModel: selectedRouterModels?.mainModel ?? validModels[0]?.id,
     });
-    const iniContent = renderModelsIni(routedModels, undefined, tuning);
+    const rawIniContent = renderModelsIni(routedModels, undefined, tuning);
+    const reconciledIni = await reconcileIniTextWithCertifiedPresets(rawIniContent, {
+      discoveredModels: routedModels,
+      includeServerExe: false,
+      exists: deps.exists,
+    });
+    const iniContent = reconciledIni.iniText;
     const cliArgs = buildRouterArgs({ host, port, iniPath, modelsDir, modelsMax });
     return {
       mode: "Router",
@@ -825,6 +836,20 @@ async function main(): Promise<void> {
       smallModel,
       deps: nodeDeps,
     });
+    const presetSync = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      workspaceDir: paths.workspaceDir,
+      registryPath: defaultRegistryPath(),
+      host: resolved.host !== ROUTER_HOST ? resolved.host : undefined,
+      port: resolved.port !== ROUTER_PORT ? resolved.port : undefined,
+      backend: scopedLocal.backend,
+      binPath: scopedLocal.binPath,
+      orchestrator: scopedLocal.orchestrator,
+      llamaSwapExe: scopedLocal.llamaSwapExe,
+      exists: nodeDeps.exists,
+      readFile: nodeDeps.readFile,
+      writeFile: nodeDeps.writeFile,
+    });
     console.log(`[hexagon-plugin] Modelli totali nel catalogo: ${res.totalModels}`);
     if (res.addedModels.length > 0) {
       console.log(`[hexagon-plugin] Nuovi modelli aggiunti: ${res.addedModels.join(", ")}`);
@@ -834,8 +859,7 @@ async function main(): Promise<void> {
 
     if (resolved.orchestrator === "llama-swap") {
       const globals = await readIniGlobalsIfPresent(iniPath);
-      const swapSync = await syncLlamaSwapConfig({
-        modelsDir,
+      const sharedSwapOpts = {
         configPath: swapConfigPath,
         registryPath: defaultRegistryPath(),
         runtimeDir: resolved.binPath,
@@ -845,7 +869,16 @@ async function main(): Promise<void> {
         healthCheckTimeout: flags.healthCheckTimeout,
         globals,
         deps: nodeDeps,
-      });
+      };
+      const swapSync = presetSync.hasCertifiedPresets
+        ? await syncLlamaSwapConfigFromIni({
+            ...sharedSwapOpts,
+            iniText: await nodeDeps.readFile(iniPath).catch(() => ""),
+          })
+        : await syncLlamaSwapConfig({
+            ...sharedSwapOpts,
+            modelsDir,
+          });
       const swapState = swapSync.created ? "creato" : swapSync.updated ? "aggiornato" : "invariato";
       console.log(
         `[hexagon-plugin] Configurazione llama-swap (${swapState}): ${swapSync.configPath} (${swapSync.modelCount} modelli)`,

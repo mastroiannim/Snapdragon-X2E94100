@@ -10,8 +10,13 @@ import {
   syncDiscoveredModelsToIni,
   type DiscoveredModel,
 } from "./discovery.js";
-import { resolveConfiguredSmallModel, syncLlamaSwapConfig } from "./llama-swap.js";
-import { reloadServerIfStale } from "./process.js";
+import {
+  resolveConfiguredSmallModel,
+  syncLlamaSwapConfig,
+  syncLlamaSwapConfigFromIni,
+} from "./llama-swap.js";
+import { reconcileCertifiedPresetsOnStartup } from "./presets.js";
+import { parseModelsIni, reloadServerIfStale } from "./process.js";
 import { loadRegistry, qualifyModel, type ModelsRegistry } from "./qualify.js";
 import type { RuntimeTuningConfig } from "./tuning.js";
 import type {
@@ -107,15 +112,31 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
           parseGguf: options.parseGguf,
         },
       });
+      const presetSync = await reconcileCertifiedPresetsOnStartup({
+        iniPath: options.iniPath,
+        workspaceDir: options.workspaceDir,
+        configDir: options.configDir,
+        registryPath: options.registryPath,
+        orchestrator: options.orchestrator,
+        llamaSwapExe: options.llamaSwapExe,
+        exists: options.exists,
+        readFile: options.readFile,
+        writeFile: options.writeFile,
+        mkdir: options.mkdir,
+      }).catch(() => ({
+        hasCertifiedPresets: false,
+        iniUpdated: false,
+        globalConfigUpdated: false,
+        matchedModelIds: [] as string[],
+      }));
       if (notifyDiscovery && syncRes.addedModels.length > 0 && options.onModelsDiscovered) {
         options.onModelsDiscovered(syncRes.addedModels);
       }
       let swapUpdated = false;
       if (options.orchestrator === "llama-swap" && options.llamaSwapConfigPath) {
         const swapExisted = await options.exists(options.llamaSwapConfigPath);
-        if (syncRes.iniUpdated || !swapExisted) {
-          const swapRes = await syncLlamaSwapConfig({
-            modelsDir: options.modelsDir,
+        if (syncRes.iniUpdated || presetSync.iniUpdated || !swapExisted) {
+          const sharedSwapOpts = {
             configPath: options.llamaSwapConfigPath,
             registryPath: options.registryPath,
             runtimeDir: options.runtimeDir,
@@ -132,12 +153,22 @@ export function startModelWatcher(options: ModelWatcherOptions): ModelWatcher {
               mkdir: options.mkdir,
               parseGguf: options.parseGguf,
             },
-          });
+          };
+          const swapRes = presetSync.hasCertifiedPresets
+            ? await syncLlamaSwapConfigFromIni({
+                ...sharedSwapOpts,
+                iniText: await options.readFile(options.iniPath).catch(() => ""),
+                globals: parseModelsIni(await options.readFile(options.iniPath).catch(() => "")).globals,
+              })
+            : await syncLlamaSwapConfig({
+                ...sharedSwapOpts,
+                modelsDir: options.modelsDir,
+              });
           swapUpdated = swapRes.updated;
         }
       }
       if (
-        (syncRes.iniUpdated || swapUpdated) &&
+        (syncRes.iniUpdated || presetSync.iniUpdated || swapUpdated) &&
         options.fetch &&
         options.spawn &&
         options.runtimeDir &&
