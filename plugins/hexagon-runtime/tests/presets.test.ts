@@ -1,0 +1,294 @@
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { DiscoveredModel } from "../src/discovery.js";
+import {
+  isEligibleForDualQwen4Preset,
+  reconcileCertifiedPresetsOnStartup,
+} from "../src/presets.js";
+
+function makeMemFs(initial: Record<string, string>) {
+  const files = new Map<string, string>(Object.entries(initial));
+  return {
+    files,
+    exists: async (p: string) => files.has(p),
+    readFile: async (p: string) => {
+      const v = files.get(p);
+      if (v === undefined) throw new Error(`ENOENT: ${p}`);
+      return v;
+    },
+    writeFile: async (p: string, c: string) => {
+      files.set(p, c);
+    },
+    mkdir: async () => {},
+  };
+}
+
+describe("isEligibleForDualQwen4Preset (selezione agnostica)", () => {
+  it("seleziona qualsiasi modello qwen4 heavy MoE Q4_0 per famiglia/taglia/quant e ignora K-Quant o altri modelli", () => {
+    const baseDiscovered: DiscoveredModel = {
+      id: "Custom-Qwen4-Variant",
+      fileName: "custom.gguf",
+      filePath: "C:\\models\\custom.gguf",
+      sizeGb: 29.96,
+      status: "untested",
+      device: "HTP0",
+      contextWindow: 65536,
+      strategy: "test",
+      metadata: {
+        architecture: "qwen4exp",
+        quant_name: "Q4_0",
+        file_type: 2,
+        size_gb: 29.96,
+        context_length: 131072,
+      },
+    };
+
+    expect(
+      isEligibleForDualQwen4Preset(
+        { name: "Custom-Qwen4-Variant", model: "C:\\models\\custom.gguf", device: "HTP0", flags: {} },
+        baseDiscovered,
+      ),
+    ).toBe(true);
+
+    // K-Quant (Q3_K_S) escluso
+    expect(
+      isEligibleForDualQwen4Preset(
+        { name: "Qwen4-35B-A3B-Q3_K_S", model: "C:\\models\\qwen4-q3.gguf", device: "HTP0", flags: {} },
+        {
+          ...baseDiscovered,
+          id: "Qwen4-35B-A3B-Q3_K_S",
+          sizeGb: 26.65,
+          metadata: { architecture: "qwen4exp", quant_name: "K-Quants", file_type: 11, size_gb: 26.65, context_length: 131072 },
+        },
+      ),
+    ).toBe(false);
+
+    // Famiglia diversa (gpt-oss) esclusa
+    expect(
+      isEligibleForDualQwen4Preset(
+        { name: "gpt-oss-20b-Q4_0", model: "C:\\models\\gpt-oss-20b-Q4_0.gguf", device: "GPUOpenCL", flags: {} },
+      ),
+    ).toBe(false);
+
+    // Sezione -Quiet gia' derivata esclusa
+    expect(
+      isEligibleForDualQwen4Preset(
+        { name: "Qwen4-35B-A3B-Q4_0-Quiet", model: "C:\\models\\q.gguf", device: "HTP0", flags: {} },
+      ),
+    ).toBe(false);
+
+    // Fallback senza metadati GGUF usando taglia stimata 35B o tag 35B
+    expect(
+      isEligibleForDualQwen4Preset(
+        { name: "Any-Qwen4-35B-A3B-Q4_0", model: "C:\\models\\any-qwen4-35b-q4_0.gguf", device: "HTP0", flags: {} },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("reconcileCertifiedPresetsOnStartup", () => {
+  it("aggiorna INI obsoleto e kilo.jsonc globale per qualsiasi modello qwen4 heavy Q4_0, restando idempotente", async () => {
+    const userHome = "C:\\Users\\tester";
+    const configDir = "C:\\Users\\tester\\.config\\kilo";
+    const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
+    const globalCfg = join(configDir, "kilo.jsonc");
+    const b13171 = join(userHome, "llama-cpp", "llama-b13171-bin-win-opencl-adreno-arm64", "llama-server.exe");
+    const b13041 = join(userHome, "llama-cpp", "llama-bin-win-cpu-arm64", "llama-server.exe");
+    const modelId = "My-Qwen4-35B-A3B-Q4_0";
+
+    const fs = makeMemFs({
+      [b13171]: "exe",
+      [b13041]: "exe",
+      [iniPath]: [
+        "[*]",
+        "flash-attn = on",
+        "",
+        "# Vecchio commento",
+        `[${modelId}]`,
+        "model = C:\\models\\My-Qwen4-35B-A3B-Q4_0.gguf",
+        "device = HTP0,GPUOpenCL",
+        "tensor-split = 95,5",
+        "ctx-size = 65536",
+        "override-kv = tokenizer.ggml.pre=str:qwen35",
+        "poll = 100",
+        "",
+      ].join("\n"),
+      [globalCfg]: JSON.stringify({
+        provider: {
+          hexagon: {
+            name: "Hexagon Local Runtime",
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: "http://127.0.0.1:18803/v1", apiKey: "local" },
+            models: {
+              [modelId]: { name: "old", limit: { context: 65536, output: 16384 } },
+            },
+          },
+        },
+      }),
+    });
+
+    const first = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      userHome,
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      mkdir: fs.mkdir,
+    });
+
+    expect(first).toEqual({
+      hasCertifiedPresets: true,
+      iniUpdated: true,
+      globalConfigUpdated: true,
+      matchedModelIds: [modelId],
+    });
+
+    const updatedIni = fs.files.get(iniPath)!;
+    expect(updatedIni).toContain(`[${modelId}]`);
+    expect(updatedIni).toContain("device = GPUOpenCL");
+    expect(updatedIni).toContain("reasoning-budget = 0");
+    expect(updatedIni).toContain(`[${modelId}-Quiet]`);
+    expect(updatedIni).toContain("spec-type = draft-mtp");
+    expect(updatedIni).not.toContain("tensor-split = 95,5");
+    expect(updatedIni).not.toContain("override-kv = tokenizer.ggml.pre=str:qwen35");
+
+    const updatedGlobal = JSON.parse(fs.files.get(globalCfg)!);
+    expect(updatedGlobal.provider.hexagon.models[modelId]).toBeDefined();
+    expect(updatedGlobal.provider.hexagon.models[`${modelId}-Quiet`]).toBeDefined();
+
+    const second = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      userHome,
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      mkdir: fs.mkdir,
+    });
+    expect(second).toEqual({
+      hasCertifiedPresets: true,
+      iniUpdated: false,
+      globalConfigUpdated: false,
+      matchedModelIds: [modelId],
+    });
+  });
+
+  it("ritorna false quando INI manca, e' vuoto o non contiene modelli idonei", async () => {
+    const fs = makeMemFs({
+      "C:\\empty.ini": "",
+      "C:\\other.ini": "[OtherModel]\nmodel = C:\\m.gguf\ndevice = GPUOpenCL\n",
+    });
+    expect(
+      await reconcileCertifiedPresetsOnStartup({
+        iniPath: "C:\\missing.ini",
+        exists: fs.exists,
+        readFile: fs.readFile,
+        writeFile: fs.writeFile,
+      }),
+    ).toEqual({ hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] });
+
+    expect(
+      await reconcileCertifiedPresetsOnStartup({
+        iniPath: "C:\\empty.ini",
+        exists: fs.exists,
+        readFile: fs.readFile,
+        writeFile: fs.writeFile,
+      }),
+    ).toEqual({ hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] });
+
+    expect(
+      await reconcileCertifiedPresetsOnStartup({
+        iniPath: "C:\\other.ini",
+        exists: fs.exists,
+        readFile: fs.readFile,
+        writeFile: fs.writeFile,
+      }),
+    ).toEqual({ hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] });
+  });
+
+  it("sincronizza kilo.json se mancante di Quiet e gestisce JSONC corrotto o assente", async () => {
+    const configDir = "C:\\Users\\tester\\.config\\kilo";
+    const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
+    const globalJson = join(configDir, "kilo.json");
+    const modelId = "Qwen4-35B-A3B-Q4_0";
+
+    const fs = makeMemFs({
+      [iniPath]: [
+        `[${modelId}]`,
+        "model = C:\\models\\Qwen4-35B-A3B-Q4_0.gguf",
+        "device = GPUOpenCL",
+        "ctx-size = 65536",
+        "cache-type-k = f16",
+        "cache-type-v = f16",
+        "override-tensor = ^(per_layer_token_embd|token_embd)\\.weight$=CPU",
+        "reasoning-budget = 0",
+        "cache-prompt = true",
+        "",
+        `[${modelId}-Quiet]`,
+        "model = C:\\models\\Qwen4-35B-A3B-Q4_0.gguf",
+        "device = HTP0",
+        "ctx-size = 65536",
+        "cache-type-k = f16",
+        "cache-type-v = f16",
+        "override-tensor = ^(per_layer_token_embd|token_embd)\\.weight$=CPU",
+        "spec-type = draft-mtp",
+        "spec-draft-n-max = 2",
+        "cache-prompt = true",
+        "poll = 100",
+        "",
+      ].join("\n"),
+      [globalJson]: JSON.stringify({
+        provider: {
+          hexagon: {
+            name: "Hexagon Local Runtime",
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: "http://127.0.0.1:18803/v1", apiKey: "local" },
+            models: {},
+          },
+        },
+      }),
+    });
+
+    const res = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(res).toEqual({
+      hasCertifiedPresets: true,
+      iniUpdated: false,
+      globalConfigUpdated: true,
+      matchedModelIds: [modelId],
+    });
+
+    fs.files.set(globalJson, "{ invalid");
+    const resCorrupt = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(resCorrupt.globalConfigUpdated).toBe(false);
+
+    fs.files.delete(globalJson);
+    fs.files.set(
+      iniPath,
+      fs.files.get(iniPath)!.replace("spec-type = draft-mtp", "override-kv = tokenizer.ggml.pre=str:qwen35\nspec-type = draft-mtp"),
+    );
+    const resNoCfg = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(resNoCfg.iniUpdated).toBe(true);
+    expect(resNoCfg.globalConfigUpdated).toBe(false);
+  });
+});

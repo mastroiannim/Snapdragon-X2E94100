@@ -27,6 +27,7 @@ import {
   syncLlamaSwapConfigFromIni,
   type SyncLlamaSwapConfigResult,
 } from "./llama-swap.js";
+import { reconcileCertifiedPresetsOnStartup } from "./presets.js";
 import {
   defaultServerLogPath,
   ensureModelsIni,
@@ -395,6 +396,30 @@ export async function runBootstrapCycle(
         : await syncPromise;
     }
 
+    const presetSyncPromise = reconcileCertifiedPresetsOnStartup({
+      iniPath: options.iniPath,
+      configDir: options.configDir,
+      registryPath: options.registryPath,
+      host: host !== ROUTER_HOST ? host : undefined,
+      port: port !== ROUTER_PORT ? port : undefined,
+      backend: configuredBackend,
+      binPath: configuredBinPath,
+      orchestrator: configuredOrchestrator,
+      llamaSwapExe: configuredLlamaSwapExe,
+      exists: deps.exists,
+      readFile: deps.readFile,
+      writeFile: deps.writeFile,
+      mkdir: deps.mkdir,
+    });
+    const presetSync = options.ignoreIniErrors
+      ? await presetSyncPromise.catch(() => ({
+          hasCertifiedPresets: false,
+          iniUpdated: false,
+          globalConfigUpdated: false,
+          matchedModelIds: [],
+        }))
+      : await presetSyncPromise;
+
     if (orchestrator === "llama-swap") {
       const syncSwapPromise = (async (): Promise<SyncLlamaSwapConfigResult> => {
         const iniText = (await deps.exists(options.iniPath))
@@ -422,7 +447,7 @@ export async function runBootstrapCycle(
             parseGguf: deps.parseGguf,
           },
         };
-        if (deps.listDir && (await deps.exists(options.modelsDir))) {
+        if (!presetSync.hasCertifiedPresets && deps.listDir && (await deps.exists(options.modelsDir))) {
           return syncLlamaSwapConfig({
             ...sharedOpts,
             modelsDir: options.modelsDir,

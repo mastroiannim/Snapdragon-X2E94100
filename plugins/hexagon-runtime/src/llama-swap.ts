@@ -586,7 +586,7 @@ export function renderLlamaSwapConfig(
   } else {
     lines.push("models:");
     for (const model of validModels) {
-      const modelFlags: Record<string, string> = {};
+      const modelFlags: Record<string, string> = { ...(model.extraFlags ?? {}) };
       if (model.overrideKv) modelFlags["override-kv"] = model.overrideKv;
       if (model.poll !== undefined) modelFlags.poll = String(model.poll);
       const directArgs = buildDirectArgs(
@@ -608,7 +608,8 @@ export function renderLlamaSwapConfig(
           env,
         },
       );
-      const cmdString = [serverExe, ...directArgs]
+      const effectiveServerExe = model.serverExe ?? serverExe;
+      const cmdString = [effectiveServerExe, ...directArgs]
         .map((arg) => quoteShellCommandArg(arg))
         .join(" ");
 
@@ -993,6 +994,8 @@ export async function syncLlamaSwapConfigFromIni(
       ...(m.flags.poll && /^\d+$/.test(m.flags.poll.trim())
         ? { poll: Number.parseInt(m.flags.poll.trim(), 10) }
         : {}),
+      ...(Object.keys(m.flags).length > 0 ? { extraFlags: m.flags } : {}),
+      ...(m.flags["server-exe"] ? { serverExe: m.flags["server-exe"] } : {}),
       mmprojPath: m.mmproj,
     })),
   );

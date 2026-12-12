@@ -90,6 +90,8 @@ export interface DiscoveredModel {
   contextWindow: number;
   overrideKv?: string;
   poll?: number;
+  extraFlags?: Record<string, string>;
+  serverExe?: string;
   strategy: string;
   metadata?: GgufMetadata;
   mmprojPath?: string;
