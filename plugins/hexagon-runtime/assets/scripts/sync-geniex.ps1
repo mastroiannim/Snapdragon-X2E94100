@@ -13,7 +13,6 @@ param(
     [switch]$AutoConfirm,
     [switch]$Force,
     [switch]$NoStopServer,
-    [switch]$UseHardLinks,
     [switch]$UpdateGenieX,
     [switch]$CheckOnly,
     [switch]$Json
@@ -30,13 +29,11 @@ try {
         exit 0
     }
     if ($UpdateGenieX) {
-        # Prima separa le copie installate da eventuali hard-link legacy a GenieX.
-        [void](Sync-HexagonRuntime -BinPath $BinPath -GenieXDir $GenieXDir -Apply -Force -NoStopServer:$NoStopServer)
         $genie = Get-GenieRuntime $GenieXDir
         [void](Invoke-RuntimeNative $genie.Exe 'update --silent' $genie.Directory 600000)
     }
     $result = Sync-HexagonRuntime -BinPath $BinPath -GenieXDir $GenieXDir -Apply:($Apply -or $AutoConfirm -or $UpdateGenieX) `
-        -Force:$Force -NoStopServer:$NoStopServer -UseHardLinks:$UseHardLinks
+        -Force:$Force -NoStopServer:$NoStopServer
     if ($Json) { $result | ConvertTo-Json -Depth 6 -Compress } else {
         Write-Host $result.Message -ForegroundColor Green
         if ($result.Backup) { Write-Host "Backup: $($result.Backup)" }

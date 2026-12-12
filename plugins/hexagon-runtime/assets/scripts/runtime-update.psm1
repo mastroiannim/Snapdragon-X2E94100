@@ -541,14 +541,7 @@ function Sync-HexagonRuntime {
             Remove-Item -LiteralPath $extracted -Recurse -Force
         }
         foreach ($file in $genie.Files) {
-            $target = Join-Path $stage $file.Name
-            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
-            $linked = $false
-            if ($UseHardLinks) {
-                try { New-Item -ItemType HardLink -Path $target -Target $file.FullName -ErrorAction Stop | Out-Null; $linked = $true }
-                catch { $linked = $false }
-            }
-            if (-not $linked) { Copy-Item -LiteralPath $file.FullName -Destination $target }
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $stage $file.Name) -Force
         }
         foreach ($name in @('llama-server.exe', 'llama-cli.exe', 'llama-bench.exe')) { Assert-Arm64Executable (Join-Path $stage $name) }
         if (-not (Test-GenieFiles $genie $stage)) { throw 'Verifica SHA-256 dei file GenieX in staging fallita.' }

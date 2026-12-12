@@ -665,18 +665,48 @@ async function main(): Promise<void> {
     const serverExe = join(resolved.binPath, "llama-server.exe");
 
     if (flags.write) {
-      const syncRes = await syncLlamaSwapConfig({
-        modelsDir,
-        configPath: swapConfigPath,
+      const presetSync = await reconcileCertifiedPresetsOnStartup({
+        iniPath,
         registryPath: defaultRegistryPath(),
-        runtimeDir: resolved.binPath,
-        serverExe,
-        smallModel,
-        ttl: flags.ttl,
-        healthCheckTimeout: flags.healthCheckTimeout,
-        globals,
-        deps: nodeDeps,
-      });
+        host: resolved.host !== ROUTER_HOST ? resolved.host : undefined,
+        port: resolved.port !== ROUTER_PORT ? resolved.port : undefined,
+        backend: resolved.kind,
+        binPath: resolved.binPath,
+        orchestrator: "llama-swap",
+        llamaSwapExe: resolved.llamaSwapExe,
+        exists: nodeDeps.exists,
+        readFile: nodeDeps.readFile,
+        writeFile: nodeDeps.writeFile,
+      }).catch(() => ({ hasCertifiedPresets: false, iniUpdated: false, globalConfigUpdated: false, matchedModelIds: [] }));
+      const iniText = presetSync.hasCertifiedPresets
+        ? await nodeDeps.readFile(iniPath).catch(() => "")
+        : "";
+      const syncRes =
+        presetSync.hasCertifiedPresets && iniText
+          ? await syncLlamaSwapConfigFromIni({
+              iniText,
+              configPath: swapConfigPath,
+              registryPath: defaultRegistryPath(),
+              runtimeDir: resolved.binPath,
+              serverExe,
+              smallModel,
+              ttl: flags.ttl,
+              healthCheckTimeout: flags.healthCheckTimeout,
+              globals,
+              deps: nodeDeps,
+            })
+          : await syncLlamaSwapConfig({
+              modelsDir,
+              configPath: swapConfigPath,
+              registryPath: defaultRegistryPath(),
+              runtimeDir: resolved.binPath,
+              serverExe,
+              smallModel,
+              ttl: flags.ttl,
+              healthCheckTimeout: flags.healthCheckTimeout,
+              globals,
+              deps: nodeDeps,
+            });
       if (flags.json) {
         console.log(JSON.stringify(syncRes, null, 2));
       } else {
