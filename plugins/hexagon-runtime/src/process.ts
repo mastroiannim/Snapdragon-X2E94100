@@ -288,11 +288,23 @@ export function buildDirectArgs(
       args.push("--cpu-strict", strictFlag, "--cpu-strict-batch", strictFlag);
     }
   }
-  if (resolved.cacheTypeK) args.push("-ctk", resolved.cacheTypeK);
-  if (resolved.cacheTypeV) args.push("-ctv", resolved.cacheTypeV);
+  const cacheTypeK = model.flags["cache-type-k"] ?? resolved.cacheTypeK;
+  const cacheTypeV = model.flags["cache-type-v"] ?? resolved.cacheTypeV;
+  if (cacheTypeK) args.push("-ctk", cacheTypeK);
+  if (cacheTypeV) args.push("-ctv", cacheTypeV);
+  if (model.flags["override-tensor"]) args.push("-ot", model.flags["override-tensor"]);
   if (model.tensorSplit) args.push("-ts", model.tensorSplit);
   if (model.mmproj) args.push("--mmproj", model.mmproj);
   if (model.flags["override-kv"]) args.push("--override-kv", model.flags["override-kv"]);
+  if (model.flags["reasoning-budget"] !== undefined) {
+    args.push("--reasoning-budget", model.flags["reasoning-budget"]);
+  }
+  if (model.flags["spec-type"]) args.push("--spec-type", model.flags["spec-type"]);
+  if (model.flags["spec-draft-n-max"]) {
+    args.push("--spec-draft-n-max", model.flags["spec-draft-n-max"]);
+  }
+  if (model.flags["cache-prompt"] === "true") args.push("--cache-prompt");
+  else if (model.flags["cache-prompt"] === "false") args.push("--no-cache-prompt");
   if (model.flags.poll) args.push("--poll", model.flags.poll);
   args.push("-m", model.model, "--alias", model.name);
   return args;

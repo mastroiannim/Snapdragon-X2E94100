@@ -1374,4 +1374,55 @@ describe("unloadConflictingRouterModels (protezione doppio pesante / doppio HTP0
       }),
     ).toEqual(["Qwen4-35B-A3B-Uncensored-Q4_0"]);
   });
+
+  it("buildDirectArgs inoltra flag per-modello per Race-to-Idle e Quiet MTP", () => {
+    const raceArgs = buildDirectArgs(
+      {
+        name: "Qwen4-35B-A3B-Uncensored-Q4_0",
+        model: "C:\\models\\qwen4.gguf",
+        device: "GPUOpenCL",
+        ctxSize: 65536,
+        flags: {
+          "cache-type-k": "f16",
+          "cache-type-v": "f16",
+          "override-tensor": "^(per_layer_token_embd|token_embd)\\.weight$=CPU",
+          "reasoning-budget": "0",
+          "cache-prompt": "true",
+        },
+      },
+      { "flash-attn": "on", fit: "off" },
+    );
+    expect(raceArgs).toContain("-ctk");
+    expect(raceArgs).toContain("f16");
+    expect(raceArgs).toContain("-ot");
+    expect(raceArgs).toContain("^(per_layer_token_embd|token_embd)\\.weight$=CPU");
+    expect(raceArgs).toContain("--reasoning-budget");
+    expect(raceArgs).toContain("--cache-prompt");
+
+    const quietArgs = buildDirectArgs(
+      {
+        name: "Qwen4-35B-A3B-Uncensored-Q4_0-Quiet",
+        model: "C:\\models\\qwen4.gguf",
+        device: "HTP0",
+        ctxSize: 65536,
+        flags: {
+          "cache-type-k": "f16",
+          "cache-type-v": "f16",
+          "override-tensor": "^(per_layer_token_embd|token_embd)\\.weight$=CPU",
+          "spec-type": "draft-mtp",
+          "spec-draft-n-max": "2",
+          "cache-prompt": "false",
+          poll: "100",
+        },
+      },
+      { "flash-attn": "on", fit: "off" },
+    );
+    expect(quietArgs).toContain("--spec-type");
+    expect(quietArgs).toContain("draft-mtp");
+    expect(quietArgs).toContain("--spec-draft-n-max");
+    expect(quietArgs).toContain("2");
+    expect(quietArgs).toContain("--no-cache-prompt");
+    expect(quietArgs).toContain("--poll");
+    expect(quietArgs).toContain("100");
+  });
 });
