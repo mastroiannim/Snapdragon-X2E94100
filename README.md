@@ -34,8 +34,9 @@ cd ..\..
 ### Option B — Standalone OpenAI-Compatible Server
 
 ```powershell
-.\launch-hexagon.ps1                                 # Direct mode (or llama-server.bat)
-.\launch-hexagon.ps1 -Mode Router                    # Router mode (or llama-server-all.bat)
+.\launch-hexagon.ps1                                 # Direct mode
+.\llama-server-all.bat                               # llama-swap multi-binary orchestrator (fallback: Router)
+.\launch-hexagon.ps1 -Mode Router                    # Standalone llama-server Router mode
 .\launch-hexagon.ps1 -ListOnly                       # Inventory & planned hardware profiles
 .\sync-geniex.ps1                                    # Read-only runtime alignment check (-Apply to sync)
 .\benchmark-hexagon.ps1                              # Auto-discover & benchmark local GGUFs with PMIC telemetry

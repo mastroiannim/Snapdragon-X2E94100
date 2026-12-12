@@ -146,12 +146,15 @@ The plugin exposes 7 tools during a Kilo session:
 
 ```powershell
 # Direct mode (default — loads one model)
-.\launch-hexagon.ps1                                 # or double-click llama-server.bat
+.\launch-hexagon.ps1
 .\launch-hexagon.ps1 -Model "<model-name>.gguf"
 .\launch-hexagon.ps1 -ModelsDir "D:\Models\GGUF" -Model "<model-name>.gguf"
 
+# Multi-model orchestrator (llama-swap on 127.0.0.1:18803; falls back to Router if llama-swap.exe is absent)
+.\llama-server-all.bat
+
 # Router mode (loads all models on-demand via generated hexagon-models.ini)
-.\launch-hexagon.ps1 -Mode Router                    # or double-click llama-server-all.bat
+.\launch-hexagon.ps1 -Mode Router
 .\launch-hexagon.ps1 -Mode Router -ModelsDir "D:\Models\GGUF" -ModelsMax 2 -Port 18803
 
 # Inspection / preview without modifying disk or starting a server
@@ -263,7 +266,7 @@ node .\plugins\hexagon-runtime\dist\cli.js validate [--workspace [dir]] [--confi
 | `.\setup-kilo.ps1 [-CheckOnly] [-VerifyOffline] [-Port <N>] [-BindHost <host>] [-ModelsDir <dir>] [-Backend <kind>] [-BinPath <dir>] [-Orchestrator <kind>] [-LlamaSwapExe <path>]` | Check prerequisites, runtime alignment, and offline loopback compliance. |
 | `.\launch-kilo.ps1 [-CheckOnly] [-GenerateConfigOnly] [-NoAutoStart] [-Pure] [-Model <id>] [-SmallModel <id>] [-Agent <role>] [-Message <text>] [-ModelsDir <dir>] [-Backend <kind>] [-BinPath <dir>] [-Orchestrator <kind>] [-LlamaSwapExe <path>]` | Integrated router (`llama-server` / `llama-swap`) + Kilo Code launcher. |
 | `.\launch-hexagon.ps1 [-Mode Direct \| Router] [-ListOnly] [-DryRun] [-Json] [-CheckRuntime] [-SkipSync] [-Model <file>] [-ModelsDir <dir>] [-BinPath <dir>] [-ModelsMax <N>] [-HeavyMoePolicy <policy>] [-CpuRange <range>] [-CpuStrict <0\|1>]` | Standalone `llama-server.exe` launcher via `cli.js plan` (`-Qwen4Mode` kept as deprecated alias). |
-| `.\sync-geniex.ps1 [-Apply] [-UpdateGenieX] [-CheckOnly] [-Force] [-NoStopServer] [-UseHardLinks] [-BinPath <dir>] [-GenieXDir <dir>] [-Json]` | Manual GenieX ↔ `llama.cpp` runtime alignment (forwards to `plugins/hexagon-runtime/assets/scripts/sync-geniex.ps1`). |
+| `.\sync-geniex.ps1 [-Apply] [-UpdateGenieX] [-CheckOnly] [-Force] [-NoStopServer] [-BinPath <dir>] [-GenieXDir <dir>] [-Json]` | Manual GenieX ↔ `llama.cpp` runtime alignment (forwards to `plugins/hexagon-runtime/assets/scripts/sync-geniex.ps1`). |
 | `.\benchmark-hexagon.ps1 [-Models <list>] [-ModelsDir <dir>] [-BinPath <dir>] [-Device <dev>] [-TensorSplit <weights>] [-Depth <N>] [-OverrideKv <kv>] [-LoadMode <mode>] [-Poll <0..100>] [-CpuRange <range>] [-CpuStrict <0\|1>] [-GpuLayers <N>] [-UseBatchedBench] [-Repetitions <N>] [-Threads <N>] [-ReportPath <path>]` | `llama-bench.exe` sweep with PMIC telemetry (forwards to `plugins/hexagon-runtime/assets/scripts/benchmark-hexagon.ps1`). |
 
 ---
@@ -272,7 +275,8 @@ node .\plugins\hexagon-runtime\dist\cli.js validate [--workspace [dir]] [--confi
 
 - **Server logs:** `%LOCALAPPDATA%\Hexagon\logs\llama-server.log`
 - **Qualification registry:** `%LOCALAPPDATA%\Hexagon\models-registry.json`
-- **Generated presets:** `hexagon-models.ini` (workspace or `%LOCALAPPDATA%\Hexagon\hexagon-models.ini`) and `llama-swap.yaml`
+- **Generated presets:** `hexagon-models.ini` (workspace or `%LOCALAPPDATA%\Hexagon\hexagon-models.ini`) and `llama-swap.yaml`. On plugin startup, eligible `qwen4*` heavy MoE `Q4_0` models are reconciled agnostically into `<id>` (**Race-to-Idle**, `b13171` `GPUOpenCL`, `f16` KV, `-c 65536`, `--reasoning-budget 0`) and `<id>-Quiet` (**Thermal-Cap**, `b13041` `HTP0` + MTP) across INI, `llama-swap.yaml`, and `~/.config/kilo/kilo.jsonc`.
+- **`llama-swap` WebUI (`no model id could be identified`):** open `http://127.0.0.1:18803/ui/` (or `/upstream/<model-id>/`), not the root `/` (which triggers `GET /props` without a model ID).
 - **`geniex.exe` not found:** install Qualcomm GenieX CLI in `%LOCALAPPDATA%\GenieX CLI` or `PATH`, or switch to `--backend llamacpp-native --bin-path <dir>`.
 - **No models found:** place at least one primary `.gguf` (including `-00001-of-...` for split models) in `%USERPROFILE%\.cache\geniex\models` or pass `--models-dir` / `-ModelsDir`.
 - **Port `18803` in use:** free the port or pass `--port <N>` / `-Port <N>`.
