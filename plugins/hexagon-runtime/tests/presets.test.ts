@@ -428,4 +428,103 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     expect(fs.files.get(iniPath)).toContain("load-mode = none");
     expect(fs.files.get(iniPath)).toContain("cache-ram = 0");
   });
+
+  it("reconcileCertifiedPresetsOnStartup risincronizza kilo.jsonc globale se limit.output e' 16384 o manca compaction", async () => {
+    const modelsDir = "C:\\models";
+    const modelId = "Qwen4-35B-A3B-Uncensored-Q4_0";
+    const modelPath = join(modelsDir, `${modelId}.gguf`);
+    const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
+    const configDir = "C:\\Users\\tester\\.config\\kilo";
+    const globalCfgPath = join(configDir, "kilo.jsonc");
+
+    const fs = makeMemFs({
+      [modelPath]: "gguf",
+      [iniPath]: [
+        "[*]",
+        "flash-attn = on",
+        "kv-cache-type-k = f16",
+        "kv-cache-type-v = f16",
+        "",
+        `[${modelId}]`,
+        `model = ${modelPath}`,
+        "ctx-size = 65536",
+        "device = HTP0,GPUOpenCL",
+        "tensor-split = 95,5",
+        "reasoning-budget = 0",
+        "load-mode = none",
+        "cache-ram = 0",
+        "poll = 100",
+        "",
+      ].join("\n"),
+      [globalCfgPath]: JSON.stringify({
+        provider: {
+          hexagon: {
+            models: {
+              [modelId]: {
+                name: `${modelId} (HTP0,GPUOpenCL)`,
+                limit: { context: 65536, output: 16384 },
+              },
+            },
+          },
+        },
+      }),
+    });
+
+    await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      localAppData: "C:\\Users\\tester\\AppData\\Local",
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+
+    const first = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      localAppData: "C:\\Users\\tester\\AppData\\Local",
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(first.iniUpdated).toBe(false);
+    expect(first.globalConfigUpdated).toBe(true);
+
+    const synced = JSON.parse(fs.files.get(globalCfgPath)!) as {
+      compaction?: { auto?: boolean; prune?: boolean; keep?: { tokens?: number }; buffer?: number };
+      provider: { hexagon: { models: Record<string, { limit?: { context?: number; output?: number } }> } };
+    };
+    expect(synced.provider.hexagon.models[modelId]?.limit).toEqual({ context: 65536, output: 8192 });
+    expect(synced.compaction).toEqual({
+      auto: true,
+      prune: true,
+      keep: { tokens: 6000 },
+      buffer: 8192,
+    });
+
+    const second = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      localAppData: "C:\\Users\\tester\\AppData\\Local",
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(second.globalConfigUpdated).toBe(false);
+
+    delete synced.compaction;
+    fs.files.set(globalCfgPath, JSON.stringify(synced));
+    const third = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      localAppData: "C:\\Users\\tester\\AppData\\Local",
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(third.globalConfigUpdated).toBe(true);
+  });
 });

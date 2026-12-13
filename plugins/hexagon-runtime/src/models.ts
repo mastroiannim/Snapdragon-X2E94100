@@ -101,13 +101,16 @@ export function listKnownModels(
 }
 
 /**
- * Limite di output proporzionato alla context window, cosi' la configurazione
- * dinamica del plugin e' coerente con il generatore statico.
+ * Limite di output proporzionato alla context window: sui contesti <= 65.536
+ * limita la riserva di output a 8.192 token (anziche' 16.384) per lasciare
+ * spazio sufficiente al prompt e prevenire esaurimenti di compattazione su Kilo.
  */
 export function outputLimitFor(contextWindow: number): number {
-  return contextWindow > 8_192
-    ? Math.min(16_384, Math.floor(contextWindow / 4))
-    : Math.max(1_024, Math.floor(contextWindow / 2));
+  if (contextWindow <= 8_192) {
+    return Math.max(1_024, Math.floor(contextWindow / 2));
+  }
+  const maxOutput = contextWindow <= 65_536 ? 8_192 : 16_384;
+  return Math.min(maxOutput, Math.floor(contextWindow / 4));
 }
 
 export interface HexagonProviderConfig {

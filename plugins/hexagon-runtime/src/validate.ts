@@ -596,6 +596,46 @@ export async function validateKiloConfig(
     );
   }
 
+  if ("compaction" in parsed) {
+    const comp = parsed.compaction;
+    if (!isPlainObject(comp)) {
+      issues.push("Campo 'compaction' in kilo.json deve essere un oggetto JSON.");
+    } else {
+      if ("auto" in comp && typeof comp.auto !== "boolean") {
+        issues.push("Campo 'compaction.auto' in kilo.json deve essere booleano.");
+      }
+      if ("prune" in comp && typeof comp.prune !== "boolean") {
+        issues.push("Campo 'compaction.prune' in kilo.json deve essere booleano.");
+      }
+      if ("keep" in comp) {
+        if (!isPlainObject(comp.keep)) {
+          issues.push("Campo 'compaction.keep' in kilo.json deve essere un oggetto JSON.");
+        } else if (
+          "tokens" in comp.keep &&
+          (typeof comp.keep.tokens !== "number" || !Number.isInteger(comp.keep.tokens) || comp.keep.tokens < 0)
+        ) {
+          issues.push("Campo 'compaction.keep.tokens' in kilo.json deve essere un intero >= 0.");
+        }
+      }
+      if ("buffer" in comp && comp.buffer !== undefined) {
+        const validInt = typeof comp.buffer === "number" && Number.isInteger(comp.buffer) && comp.buffer >= 0;
+        const validPct =
+          typeof comp.buffer === "string" && /^([1-9]\d?(\.\d+)?)%$/.test(comp.buffer.trim());
+        if (!validInt && !validPct) {
+          issues.push(
+            "Campo 'compaction.buffer' in kilo.json deve essere un intero >= 0 o una percentuale es. '10%'.",
+          );
+        }
+      }
+      if (
+        "reserved" in comp &&
+        (typeof comp.reserved !== "number" || !Number.isInteger(comp.reserved) || comp.reserved < 0)
+      ) {
+        issues.push("Campo 'compaction.reserved' in kilo.json deve essere un intero >= 0.");
+      }
+    }
+  }
+
   if ("agent" in parsed) {
     const agentsCfg = parsed.agent;
     if (!isPlainObject(agentsCfg)) {

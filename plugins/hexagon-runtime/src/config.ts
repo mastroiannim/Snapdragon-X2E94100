@@ -400,12 +400,108 @@ export function buildHexagonProvider(
   return base;
 }
 
+export interface KiloCompactionConfig {
+  auto?: boolean;
+  prune?: boolean;
+  keep?: { tokens?: number; [key: string]: unknown };
+  buffer?: number | string;
+  reserved?: number;
+  preserve_recent_tokens?: number;
+  tail_turns?: number;
+  [key: string]: unknown;
+}
+
+/**
+ * Parametri di compattazione predefiniti per sessioni locali a contesto 65k:
+ * attiva pruning dei vecchi tool output, riduce la coda verbatim a 6.000 token
+ * e mantiene un buffer coerente col limite di output da 8.192 token.
+ */
+export const DEFAULT_COMPACTION_CONFIG: Readonly<{
+  auto: boolean;
+  prune: boolean;
+  keep: { tokens: number };
+  buffer: number;
+}> = {
+  auto: true,
+  prune: true,
+  keep: { tokens: 6_000 },
+  buffer: 8_192,
+};
+
+/**
+ * Unisce la configurazione di compattazione esistente con i default locali sicuri,
+ * preservando qualsiasi override esplicito dell'utente (inclusi alias legacy).
+ */
+export function resolveCompactionConfig(
+  existing?: KiloCompactionConfig,
+): KiloCompactionConfig {
+  const rec = existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {};
+  const hasKeepTokens =
+    (typeof rec.keep?.tokens === "number" && Number.isFinite(rec.keep.tokens)) ||
+    (typeof rec.preserve_recent_tokens === "number" && Number.isFinite(rec.preserve_recent_tokens));
+  const hasBuffer =
+    rec.buffer !== undefined ||
+    (typeof rec.reserved === "number" && Number.isFinite(rec.reserved));
+
+  const extraEntries = Object.fromEntries(
+    Object.entries(rec).filter(
+      ([k]) =>
+        k !== "auto" &&
+        k !== "prune" &&
+        k !== "keep" &&
+        k !== "preserve_recent_tokens" &&
+        k !== "buffer" &&
+        k !== "reserved",
+    ),
+  );
+
+  return {
+    auto: typeof rec.auto === "boolean" ? rec.auto : DEFAULT_COMPACTION_CONFIG.auto,
+    prune: typeof rec.prune === "boolean" ? rec.prune : DEFAULT_COMPACTION_CONFIG.prune,
+    ...(hasKeepTokens
+      ? {
+          ...(rec.keep !== undefined ? { keep: rec.keep } : {}),
+          ...(rec.preserve_recent_tokens !== undefined
+            ? { preserve_recent_tokens: rec.preserve_recent_tokens }
+            : {}),
+        }
+      : { keep: { tokens: DEFAULT_COMPACTION_CONFIG.keep.tokens } }),
+    ...(hasBuffer
+      ? {
+          ...(rec.buffer !== undefined ? { buffer: rec.buffer } : {}),
+          ...(rec.reserved !== undefined ? { reserved: rec.reserved } : {}),
+        }
+      : { buffer: DEFAULT_COMPACTION_CONFIG.buffer }),
+    ...extraEntries,
+  };
+}
+
+export function dedupePluginSpecifiers(plugins: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const spec of plugins) {
+    const trimmed = spec.trim();
+    if (!trimmed) continue;
+    const isAbsPath =
+      /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+      trimmed.startsWith("/") ||
+      trimmed.startsWith("\\\\") ||
+      trimmed.startsWith("file:");
+    const key = isAbsPath ? normalizePathForCompare(trimmed.replace(/^file:\/\/\/?/i, "")) : trimmed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 export interface KiloConfig {
   $schema?: string;
   plugin?: string[];
   provider?: Record<string, unknown>;
   model?: string;
   small_model?: string;
+  compaction?: KiloCompactionConfig;
   agent?: Record<string, { model?: string; [key: string]: unknown }>;
   [key: string]: unknown;
 }
@@ -739,15 +835,15 @@ export async function installProviderConfig(
     ...options,
     exists: () => hasWorkspacePlugin,
   });
-  // Sostituisce eventuali specifier astratti non risolvibili ("@hexagon/kilo-plugin") con il percorso effettivo
-  const cleanedPlugins = existingPlugins.map((p) =>
-    p === "@hexagon/kilo-plugin" && defaultPlugin !== "@hexagon/kilo-plugin"
-      ? defaultPlugin
-      : p,
+  // Sostituisce eventuali specifier astratti non risolvibili ("@hexagon/kilo-plugin") e deduplica path su Windows
+  const cleanedPlugins = dedupePluginSpecifiers(
+    existingPlugins.map((p) =>
+      p === "@hexagon/kilo-plugin" && defaultPlugin !== "@hexagon/kilo-plugin"
+        ? defaultPlugin
+        : p,
+    ),
   );
-  const mergedPlugins = cleanedPlugins.includes(defaultPlugin)
-    ? cleanedPlugins
-    : [...cleanedPlugins, defaultPlugin];
+  const mergedPlugins = dedupePluginSpecifiers([...cleanedPlugins, defaultPlugin]);
 
   const pruneMissingHexagonRef =
     options.discoveredModels !== undefined ||
@@ -773,6 +869,7 @@ export async function installProviderConfig(
     provider: mergedProviders,
     model: assignments.model,
     small_model: assignments.small_model,
+    compaction: resolveCompactionConfig(existing.compaction),
     agent: assignments.agent,
     ...(existing.permission === undefined
       ? {

@@ -18,6 +18,14 @@
   },
   "model": "hexagon/default",
   "small_model": "hexagon/default",
+  "compaction": {
+    "auto": true,
+    "prune": true,
+    "keep": {
+      "tokens": 6000
+    },
+    "buffer": 8192
+  },
   "permission": {
     "read": {
       "*": "allow"

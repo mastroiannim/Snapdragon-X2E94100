@@ -400,4 +400,78 @@ describe("validateKiloConfig e validateKiloAgents", () => {
       expect(badRes.issues.some((i) => i.includes("options.timeout"))).toBe(true);
     }
   });
+
+  it("validateKiloConfig valida la sezione compaction (keep.tokens, buffer, reserved) valida e invalida", async () => {
+    const validComp = {
+      ...validConfigObject(),
+      compaction: {
+        auto: true,
+        prune: true,
+        keep: { tokens: 6000 },
+        buffer: 8192,
+      },
+    };
+    const okRes = await validateKiloConfig("/virtual/comp-ok.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify(validComp),
+      isDirectory: async () => false,
+      portable: true,
+    });
+    expect(okRes.valid).toBe(true);
+    expect(okRes.issues).toEqual([]);
+
+    const pctComp = {
+      ...validConfigObject(),
+      compaction: {
+        auto: true,
+        prune: false,
+        buffer: "10%",
+        reserved: 4096,
+      },
+    };
+    const pctRes = await validateKiloConfig("/virtual/comp-pct.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify(pctComp),
+      isDirectory: async () => false,
+    });
+    expect(pctRes.valid).toBe(true);
+
+    const notObjRes = await validateKiloConfig("/virtual/comp-str.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify({ ...validConfigObject(), compaction: "yes" }),
+      isDirectory: async () => false,
+    });
+    expect(notObjRes.valid).toBe(false);
+    expect(notObjRes.issues.some((i) => i.includes("Campo 'compaction'"))).toBe(true);
+
+    const badKeepRes = await validateKiloConfig("/virtual/comp-bad-keep.json", {
+      exists: async () => true,
+      readFile: async () => JSON.stringify({ ...validConfigObject(), compaction: { keep: "all" } }),
+      isDirectory: async () => false,
+    });
+    expect(badKeepRes.valid).toBe(false);
+    expect(badKeepRes.issues.some((i) => i.includes("compaction.keep"))).toBe(true);
+
+    const badFieldsRes = await validateKiloConfig("/virtual/comp-bad.json", {
+      exists: async () => true,
+      readFile: async () =>
+        JSON.stringify({
+          ...validConfigObject(),
+          compaction: {
+            auto: "true",
+            prune: 1,
+            keep: { tokens: -5 },
+            buffer: "invalid%",
+            reserved: -1,
+          },
+        }),
+      isDirectory: async () => false,
+    });
+    expect(badFieldsRes.valid).toBe(false);
+    expect(badFieldsRes.issues.some((i) => i.includes("compaction.auto"))).toBe(true);
+    expect(badFieldsRes.issues.some((i) => i.includes("compaction.prune"))).toBe(true);
+    expect(badFieldsRes.issues.some((i) => i.includes("compaction.keep.tokens"))).toBe(true);
+    expect(badFieldsRes.issues.some((i) => i.includes("compaction.buffer"))).toBe(true);
+    expect(badFieldsRes.issues.some((i) => i.includes("compaction.reserved"))).toBe(true);
+  });
 });

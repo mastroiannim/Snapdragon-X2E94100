@@ -30,8 +30,10 @@ import {
   buildCandidatePool,
   buildHexagonProvider,
   DEFAULT_MODEL_ID,
+  resolveCompactionConfig,
   resolveModelAssignments,
   selectBestModels,
+  type KiloCompactionConfig,
   type ModelCandidateInfo,
 } from "./config.js";
 import { scanModels, type DiscoveredModel } from "./discovery.js";
@@ -977,6 +979,9 @@ export function createHexagonHooks(options: HookOptions): Hooks {
       input.small_model = assignments.small_model;
       input.agent = assignments.agent;
     }
+
+    const inputWithCompaction = input as typeof input & { compaction?: KiloCompactionConfig };
+    inputWithCompaction.compaction = resolveCompactionConfig(inputWithCompaction.compaction);
 
     if (options.autoBootstrapOnConfig) {
       void startBootstrap();

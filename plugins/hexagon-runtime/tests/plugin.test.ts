@@ -9,6 +9,12 @@ import pluginInit, {
   resolveReasoningEffort,
 } from "../src/index.js";
 import * as pluginEntryModule from "../src/plugin.js";
+import {
+  DEFAULT_COMPACTION_CONFIG,
+  dedupePluginSpecifiers,
+  installProviderConfig,
+  resolveCompactionConfig,
+} from "../src/config.js";
 import { defaultPaths } from "../src/process.js";
 import type { WatchdogOptions } from "../src/watchdog.js";
 import type { ModelWatcherOptions } from "../src/watcher.js";
@@ -2035,5 +2041,100 @@ describe("sincronizzazione router su config e barriera chat.params", () => {
     await hooks["chat.params"]!(io.input, io.output);
     expect(unloadTargets).toEqual(["Ornith-1.5-9B-Q4_0"]);
     await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
+  });
+
+  it("hooks.config inietta compaction default quando assente e preserva compaction esplicito", async () => {
+    const hooks = createHexagonHooks({
+      workspaceDir: "/virtual/repo",
+      disableModelWatcher: true,
+      startWatchdogFn: () => ({ stop: vi.fn(), running: true }),
+      bootstrap: async () => undefined,
+      deps: {
+        fetch: async () => fakeResponse(200, { object: "list", data: [] }),
+        exists: async () => false,
+        readFile: async () => "",
+      },
+    });
+
+    const defaultInput = {} as ConfigInput & { compaction?: unknown };
+    await hooks.config!(defaultInput);
+    expect(defaultInput.compaction).toEqual(DEFAULT_COMPACTION_CONFIG);
+    expect(resolveCompactionConfig(undefined)).toEqual(DEFAULT_COMPACTION_CONFIG);
+
+    const customInput = {
+      compaction: {
+        auto: true,
+        prune: false,
+        keep: { tokens: 4000 },
+        buffer: 4096,
+      },
+    } as unknown as ConfigInput & { compaction?: unknown };
+    await hooks.config!(customInput);
+    expect(customInput.compaction).toEqual({
+      auto: true,
+      prune: false,
+      keep: { tokens: 4000 },
+      buffer: 4096,
+    });
+  });
+
+  it("installProviderConfig imposta compaction di default e deduplica plugin path con drive-letter Windows diverse", async () => {
+    const files = new Map<string, string>();
+    const configDir = "C:\\Users\\tester\\.config\\kilo";
+    const globalPath = join(configDir, "kilo.jsonc");
+    const modelsDir = "C:\\models";
+    const modelPath = join(modelsDir, "Qwen4-35B-A3B-Q4_0.gguf");
+    const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
+
+    const rawPluginDir = join(import.meta.dirname, "..").replace(/\\/g, "/");
+    const upperVariant = rawPluginDir.replace(/^[a-z]:/i, (m) => m.toUpperCase());
+    const lowerVariant = `${rawPluginDir.replace(/^[a-z]:/i, (m) => m.toLowerCase())}/`;
+
+    files.set(
+      globalPath,
+      JSON.stringify({
+        plugin: [upperVariant, lowerVariant, "@other/plugin"],
+      }),
+    );
+    files.set(
+      iniPath,
+      `[Qwen4-35B-A3B-Q4_0]\nmodel = ${modelPath}\nctx-size = 65536\ndevice = HTP0,GPUOpenCL\n`,
+    );
+    files.set(modelPath, "gguf");
+
+    expect(
+      dedupePluginSpecifiers([
+        "C:/Users/demo/plugin",
+        "c:/Users/demo/plugin",
+        "@other/plugin",
+      ]),
+    ).toEqual(["C:/Users/demo/plugin", "@other/plugin"]);
+
+    await installProviderConfig({
+      configDir,
+      modelsDir,
+      iniPath,
+      exists: async (p) => files.has(p) || p === modelsDir || p === modelPath,
+      listDir: async (p) => (p === modelsDir ? ["Qwen4-35B-A3B-Q4_0.gguf"] : []),
+      isDirectory: async (p) => p === modelsDir,
+      readFile: async (p) => files.get(p) ?? "",
+      writeFile: async (p, c) => {
+        files.set(p, c);
+      },
+      mkdir: async () => undefined,
+    });
+
+    const written = JSON.parse(files.get(globalPath)!) as {
+      plugin?: string[];
+      compaction?: unknown;
+      provider?: { hexagon?: { models?: Record<string, { limit?: { context?: number; output?: number } }> } };
+    };
+    expect(written.plugin).toHaveLength(2);
+    expect(written.plugin).toContain("@other/plugin");
+    expect(written.compaction).toEqual(DEFAULT_COMPACTION_CONFIG);
+    expect(written.provider?.hexagon?.models?.["Qwen4-35B-A3B-Q4_0"]?.limit).toEqual({
+      context: 65_536,
+      output: 8_192,
+    });
   });
 });

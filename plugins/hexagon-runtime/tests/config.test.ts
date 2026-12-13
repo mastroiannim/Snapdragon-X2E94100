@@ -58,7 +58,7 @@ afterEach(() => {
 
 describe("config.ts — Calcolo limiti e parsing", () => {
   it("calculateOutputLimit: formula per contesti lunghi e corti", () => {
-    expect(calculateOutputLimit(65_536)).toBe(16_384);
+    expect(calculateOutputLimit(65_536)).toBe(8_192);
     expect(calculateOutputLimit(131_072)).toBe(16_384);
     expect(calculateOutputLimit(16_384)).toBe(4_096);
     expect(calculateOutputLimit(4_096)).toBe(2_048);
@@ -155,7 +155,7 @@ describe("buildHexagonProvider", () => {
     });
     expect(withLive.models["live-extra-model"]).toEqual({
       name: "live-extra-model (HTP0)",
-      limit: { context: 65_536, output: 16_384 },
+      limit: { context: 65_536, output: 8_192 },
     });
     expect(withLive.models["incompat-live"]).toBeUndefined();
   });

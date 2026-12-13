@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { installProviderConfig } from "./config.js";
 import type { DiscoveredModel } from "./discovery.js";
+import { DEFAULT_CONTEXT_WINDOW, outputLimitFor } from "./models.js";
 import { parseModelsIni } from "./process.js";
 
 type IniModelEntry = ReturnType<typeof parseModelsIni>["models"][string];
@@ -391,18 +392,27 @@ export async function reconcileCertifiedPresetsOnStartup(
     if (!needsGlobalSync && rawGlobal) {
       try {
         const parsedCfg = parseJsonc(rawGlobal) as {
-          provider?: { hexagon?: { models?: Record<string, { name?: unknown }> } };
+          compaction?: unknown;
+          provider?: {
+            hexagon?: {
+              models?: Record<string, { name?: unknown; limit?: { context?: unknown; output?: unknown } }>;
+            };
+          };
         };
         const modelsObj = parsedCfg?.provider?.hexagon?.models;
         if (
+          !parsedCfg?.compaction ||
           !modelsObj ||
           matchedModelIds.some((id) => {
             const baseCfg = modelsObj[id];
             const legacyQuietCfg = modelsObj[`${id}${LEGACY_QUIET_SUFFIX}`];
+            const ctx = typeof baseCfg?.limit?.context === "number" ? baseCfg.limit.context : DEFAULT_CONTEXT_WINDOW;
+            const expectedOut = outputLimitFor(ctx);
             return (
               !baseCfg ||
               Boolean(legacyQuietCfg) ||
-              (typeof baseCfg.name === "string" && !baseCfg.name.includes("HTP0,GPUOpenCL"))
+              (typeof baseCfg.name === "string" && !baseCfg.name.includes("HTP0,GPUOpenCL")) ||
+              baseCfg.limit?.output !== expectedOut
             );
           })
         ) {

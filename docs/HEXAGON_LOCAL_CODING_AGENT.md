@@ -234,6 +234,11 @@ Precedence: programmatic `tuning` options > `HEXAGON_*` environment variables > 
 
 Defaults to `reasoning_effort: "none"` on `hexagon/*` models to keep tool calling deterministic. Precedence: plugin option `reasoningEffort` > `HEXAGON_REASONING_EFFORT*` env vars > `provider.hexagon.options.reasoningEffort` > `"none"`, and within the policy: `agents[agent] > models[modelId] > default`. Allowed values: `none`, `low`, `medium`, `high`, `preserve`.
 
+### Context Budget & Compaction Defaults (`65k` Long-Context Safety)
+
+- **Output limit (`limit.output`):** models with `contextWindow <= 65,536` cap output reservation at `Math.min(8_192, Math.floor(contextWindow / 4))` (`8,192` tokens on `65,536`-context models, preserving `57,344` usable input tokens instead of `49,152`; `131,072` keeps `16,384`).
+- **Compaction defaults (`compaction`):** [kilo.json](../kilo.json), `cli.js setup`, and the runtime `config` hook default to `{ "auto": true, "prune": true, "keep": { "tokens": 6000 }, "buffer": 8192 }` so Kilo prunes old tool outputs and compacts proactively before exceeding the 3-compaction safety limit.
+
 ---
 
 ## 10. Command Reference

@@ -95,7 +95,7 @@ describe("outputLimitFor", () => {
     expect(outputLimitFor(4096)).toBe(2048);
     expect(outputLimitFor(8192)).toBe(4096);
     expect(outputLimitFor(32768)).toBe(8192);
-    expect(outputLimitFor(65536)).toBe(16384);
+    expect(outputLimitFor(65536)).toBe(8192);
     expect(outputLimitFor(131072)).toBe(16384);
   });
   it("contesti piccoli: minimo 1024", () => {
@@ -224,7 +224,7 @@ describe("buildHexagonProvider", () => {
     });
     expect(provider.models["registry-only-cert"]).toEqual({
       name: "registry-only-cert (GPUOpenCL)",
-      limit: { context: 65_536, output: 16_384 },
+      limit: { context: 65_536, output: 8_192 },
     });
   });
 });
