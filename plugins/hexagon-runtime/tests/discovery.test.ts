@@ -1286,7 +1286,7 @@ ctx-size = 32768
   it("formatIniHeader, renderModelsIni e syncDiscoveredModelsToIni supportano RuntimeTuningConfig ed env HEXAGON_*", async () => {
     const defaultIni = formatIniHeader("2026-11-28T00:00:00Z");
     expect(defaultIni).toContain("load-mode = none");
-    expect(defaultIni).toContain("cache-ram = 8192");
+    expect(defaultIni).toContain("cache-ram = 2048");
     expect(defaultIni).toContain("threads = 12");
     expect(defaultIni).not.toContain("cache-type-k");
     expect(defaultIni).not.toContain("cache-type-v");

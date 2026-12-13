@@ -222,7 +222,7 @@ Precedence: programmatic `tuning` options > `HEXAGON_*` environment variables > 
 | Variable | Values / Default | Effect |
 | :--- | :--- | :--- |
 | `HEXAGON_LOAD_MODE` | `none` *(default)* \| `mmap` \| `mlock` | Weight loading mode (`none` avoids redundant mmap/mlock overhead; `mmap` helps swap paging on lower-RAM hosts). |
-| `HEXAGON_CACHE_RAM` | `8192` *(default, MiB)* \| `0` \| `-1` | RAM prompt-cache limit in MiB (`-cram`; `0` disables RAM cache, `-1` unbounded). |
+| `HEXAGON_CACHE_RAM` | `2048` *(default, MiB)* \| `0` \| `-1` | RAM prompt-cache limit in MiB (`-cram`; `0` disables RAM cache — default on `~30 GB` `qwen4* Q4_0` presets, `-1` unbounded). |
 | `HEXAGON_KV_CACHE_TYPE` | `f16` *(default)* \| `q8_0` \| `q4_0` | KV cache quantization (per-tensor overrides: `HEXAGON_KV_CACHE_TYPE_K`, `HEXAGON_KV_CACHE_TYPE_V`). Keep `f16` on `HTP0` (see [COMPATIBILITY.md](COMPATIBILITY.md)). |
 | `HEXAGON_THREADS` / `HEXAGON_THREADS_BATCH` | `12` *(default)* | CPU threads for generation and prompt batching. |
 | `HEXAGON_BATCH_SIZE` / `HEXAGON_UBATCH_SIZE` | `4096` / `512` *(default)* | Logical batch (`-b`) and micro-batch (`-ub`) sizes. |
@@ -276,7 +276,7 @@ node .\plugins\hexagon-runtime\dist\cli.js validate [--workspace [dir]] [--confi
 
 - **Server logs:** `%LOCALAPPDATA%\Hexagon\logs\llama-server.log`
 - **Qualification registry:** `%LOCALAPPDATA%\Hexagon\models-registry.json`
-- **Generated presets:** `hexagon-models.ini` (workspace or `%LOCALAPPDATA%\Hexagon\hexagon-models.ini`) and `llama-swap.yaml`. On plugin startup, eligible `qwen4*` heavy MoE `Q4_0` models are reconciled agnostically into `<id>` (**Long-Context Coding**, `b13041` / `56354d9` `HTP0,GPUOpenCL 95,5`, `f16` KV, `-c 65536`, `-lm none`, `-cram 8192`, `--reasoning-budget 0`, `--poll 100`) and `<id>-Quiet` (**Thermal-Cap**, `b13041` / `56354d9` `HTP0` + MTP) across INI, `llama-swap.yaml`, and `~/.config/kilo/kilo.jsonc`.
+- **Generated presets:** `hexagon-models.ini` (workspace or `%LOCALAPPDATA%\Hexagon\hexagon-models.ini`) and `llama-swap.yaml`. On plugin startup, eligible `qwen4*` heavy MoE `Q4_0` models are reconciled agnostically into `<id>` (**Long-Context Coding**, `b13041` / `56354d9` `HTP0,GPUOpenCL 95,5`, `f16` KV, `-c 65536`, `-lm none`, `-cram 0`, `--reasoning-budget 0`, `--poll 100`) across INI, `llama-swap.yaml`, and `~/.config/kilo/kilo.jsonc`.
 - **`llama-swap` WebUI (`no model id could be identified`):** open `http://127.0.0.1:18803/ui/` (or `/upstream/<model-id>/`), not the root `/` (which triggers `GET /props` without a model ID).
 - **`geniex.exe` not found:** install Qualcomm GenieX CLI in `%LOCALAPPDATA%\GenieX CLI` or `PATH`, or switch to `--backend llamacpp-native --bin-path <dir>`.
 - **No models found:** place at least one primary `.gguf` (including `-00001-of-...` for split models) in `%USERPROFILE%\.cache\geniex\models` or pass `--models-dir` / `-ModelsDir`.

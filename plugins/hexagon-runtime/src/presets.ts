@@ -1,15 +1,16 @@
 /**
- * presets.ts — Verifica e riconciliazione agnostica dei profili certificati all'avvio del plugin.
+ * presets.ts — Verifica e riconciliazione agnostica del profilo certificato all'avvio del plugin.
  *
  * Seleziona i modelli idonei esclusivamente per **famiglia/architettura, versione/taglia e quantizzazione**
  * (senza dipendere da ID o nomi file specifici):
  *   - Famiglia/versione: `qwen4` / `qwen4exp` (MoE heavy nella banda `22.5–31.0 GB`)
  *   - Quantizzazione: `Q4_0` (non K-Quant / non sub-byte)
  *
- * Per ogni modello idoneo trovato nell'INI garantisce:
- *   1. Profilo `<id>` Default "Long-Context Coding" (`b13041` / `56354d9`, `HTP0,GPUOpenCL`, `-ts 95,5`, KV `f16`, `-c 65536`, `-lm none`, `-cram 8192`, `-ot`, `--reasoning-budget 0`, `--poll 100`)
- *   2. Profilo `<id>-Quiet` Secondario "Quiet / Thermal-Cap" (`b13041` / `56354d9`, `HTP0` + MTP, KV `f16`, `-c 65536`, `-lm none`, `-cram 8192`, `-ot`, `--poll 100`)
- * e allinea la configurazione globale Kilo (`~/.config/kilo/kilo.jsonc` / `kilo.json`) se mancante o obsoleta.
+ * Per ogni modello idoneo trovato nell'INI garantisce il profilo certificato `<id>`
+ * "Long-Context Coding" (`b13041` / `56354d9`, `HTP0,GPUOpenCL`, `-ts 95,5`, KV `f16`,
+ * `-c 65536`, `-lm none`, `-cram 0`, `-ot`, `--reasoning-budget 0`, `--poll 100`),
+ * rimuove eventuali sezioni legacy `<id>-Quiet` derivate e allinea la configurazione
+ * globale Kilo (`~/.config/kilo/kilo.jsonc` / `kilo.json`) se mancante o obsoleta.
  */
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,7 +19,7 @@ import type { DiscoveredModel } from "./discovery.js";
 import { parseModelsIni } from "./process.js";
 
 type IniModelEntry = ReturnType<typeof parseModelsIni>["models"][string];
-import { DEFAULT_CACHE_RAM_MIB, getHardwarePolicy } from "./tuning.js";
+import { getHardwarePolicy } from "./tuning.js";
 import type {
   ExistsFn,
   MkdirFn,
@@ -29,8 +30,10 @@ import type {
 } from "./types.js";
 import { estimateSizeGbFromId, parseJsonc } from "./utils.js";
 
-const QUIET_SUFFIX = "-Quiet";
+const LEGACY_QUIET_SUFFIX = "-Quiet";
 const OT_EMBEDDING_CPU = "^(per_layer_token_embd|token_embd)\\.weight$=CPU";
+/** Disabilita gli snapshot prompt-cache extra in RAM sui modelli ~30 GB per evitare saturazione commit/pagefile e reset CDSP. */
+export const DEFAULT_QWEN4_CACHE_RAM_MIB = 0;
 
 export interface ReconcilePresetsOptions {
   iniPath: string;
@@ -63,11 +66,11 @@ export interface ReconcilePresetsResult {
  * Classifica agnostica basata su famiglia/architettura (`qwen4*`), banda di taglia heavy MoE
  * (`22.5–31.0 GB`) e quantizzazione (`Q4_0`), usando metadati GGUF se disponibili o fallback su INI.
  */
-export function isEligibleForDualQwen4Preset(
+export function isEligibleForQwen4Preset(
   entry: IniModelEntry,
   discovered?: DiscoveredModel,
 ): boolean {
-  if (!entry.model || entry.name.endsWith(QUIET_SUFFIX)) return false;
+  if (!entry.model || entry.name.endsWith(LEGACY_QUIET_SUFFIX)) return false;
 
   const { moeGpuMax, heavyMoeMax } = getHardwarePolicy().memoryBandsGb;
   const meta = discovered?.metadata;
@@ -111,14 +114,13 @@ function renderPresetSection(
   return lines.join("\n");
 }
 
-function upsertIniSection(iniText: string, sectionName: string, renderedSection: string): string {
-  const lines = iniText.replace(/\r\n/g, "\n").split("\n");
+function splitIniSectionAround(
+  lines: string[],
+  sectionName: string,
+): { before: string[]; after: string[] } | null {
   const headerRe = new RegExp(`^\\s*\\[${sectionName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]\\s*$`);
   const startIdx = lines.findIndex((l) => headerRe.test(l));
-  if (startIdx < 0) {
-    const trimmed = iniText.replace(/\s+$/, "");
-    return trimmed ? `${trimmed}\n\n${renderedSection}\n` : `${renderedSection}\n`;
-  }
+  if (startIdx < 0) return null;
   let commentStart = startIdx;
   while (commentStart > 0 && /^\s*[#;]/.test(lines[commentStart - 1])) {
     commentStart--;
@@ -130,10 +132,26 @@ function upsertIniSection(iniText: string, sectionName: string, renderedSection:
   while (endIdx > startIdx + 1 && /^\s*(?:[#;].*)?$/.test(lines[endIdx - 1])) {
     endIdx--;
   }
-  const before = lines.slice(0, commentStart);
-  const after = lines.slice(endIdx);
-  const out = [...before, ...renderedSection.split("\n"), ...after].join("\n").replace(/\n{3,}/g, "\n\n");
-  return out.endsWith("\n") ? out : `${out}\n`;
+  return {
+    before: lines.slice(0, commentStart),
+    after: lines.slice(endIdx),
+  };
+}
+
+function replaceOrRemoveIniSection(
+  iniText: string,
+  sectionName: string,
+  renderedSection?: string,
+): string {
+  const lines = iniText.replace(/\r\n/g, "\n").split("\n");
+  const split = splitIniSectionAround(lines, sectionName);
+  if (!split) return iniText;
+  const middle = renderedSection ? renderedSection.split("\n") : [];
+  const trimmed = [...split.before, ...middle, ...split.after]
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/\s+$/, "");
+  return `${trimmed}\n`;
 }
 
 function sectionMatches(
@@ -174,7 +192,7 @@ const DEFAULT_QWEN4_SHARED_FLAGS: Record<string, string | undefined> = {
   "cache-type-k": "f16",
   "cache-type-v": "f16",
   "load-mode": "none",
-  "cache-ram": String(DEFAULT_CACHE_RAM_MIB),
+  "cache-ram": String(DEFAULT_QWEN4_CACHE_RAM_MIB),
   "override-tensor": OT_EMBEDDING_CPU,
   "reasoning-budget": "0",
   "cache-prompt": "true",
@@ -186,11 +204,11 @@ const DEFAULT_QWEN4_SHARED_FLAGS: Record<string, string | undefined> = {
  * sul profilo Default "Long-Context Coding" (`HTP0,GPUOpenCL` `-ts 95,5`), cosi'
  * `syncDiscoveredModelsToIni` non la sovrascrive.
  */
-export function isReconciledDualQwen4DefaultSection(
+export function isReconciledQwen4DefaultSection(
   entry: IniModelEntry | undefined,
   discovered?: DiscoveredModel,
 ): boolean {
-  if (!entry || !isEligibleForDualQwen4Preset(entry, discovered)) return false;
+  if (!entry || !isEligibleForQwen4Preset(entry, discovered)) return false;
   return sectionMatches(entry, {
     device: "HTP0,GPUOpenCL",
     ctxSize: 65536,
@@ -200,8 +218,9 @@ export function isReconciledDualQwen4DefaultSection(
 }
 
 /**
- * Riconcilia in memoria il contenuto di `hexagon-models.ini` applicando i due profili
- * certificati (`<id>` HTP0,GPUOpenCL 95,5 Long-Context Coding e `<id>-Quiet` HTP0 + MTP) ai modelli idonei.
+ * Riconcilia in memoria il contenuto di `hexagon-models.ini` applicando il profilo
+ * certificato `<id>` (`HTP0,GPUOpenCL 95,5` Long-Context Coding) ai modelli idonei
+ * e rimuovendo eventuali sezioni legacy `<id>-Quiet`.
  */
 export async function reconcileIniTextWithCertifiedPresets(
   iniText: string,
@@ -214,7 +233,7 @@ export async function reconcileIniTextWithCertifiedPresets(
   const parsed = parseModelsIni(iniText);
   const discoveredById = new Map((options.discoveredModels ?? []).map((m) => [m.id, m]));
   const eligibleEntries = Object.values(parsed.models).filter((entry) =>
-    isEligibleForDualQwen4Preset(entry, discoveredById.get(entry.name)),
+    isEligibleForQwen4Preset(entry, discoveredById.get(entry.name)),
   );
 
   if (eligibleEntries.length === 0) {
@@ -230,42 +249,21 @@ export async function reconcileIniTextWithCertifiedPresets(
     ...DEFAULT_QWEN4_SHARED_FLAGS,
     ...(presetExe ? { "server-exe": presetExe } : {}),
   };
-  const quietExpectedFlags: Record<string, string | undefined> = {
-    "cache-type-k": "f16",
-    "cache-type-v": "f16",
-    "load-mode": "none",
-    "cache-ram": String(DEFAULT_CACHE_RAM_MIB),
-    "override-tensor": OT_EMBEDDING_CPU,
-    "spec-type": "draft-mtp",
-    "spec-draft-n-max": "2",
-    "cache-prompt": "true",
-    poll: "100",
-    ...(presetExe ? { "server-exe": presetExe } : {}),
-  };
 
   let nextIniText = iniText;
   const matchedModelIds: string[] = [];
 
   for (const baseEntry of eligibleEntries) {
     const baseId = baseEntry.name;
-    const quietId = `${baseId}${QUIET_SUFFIX}`;
+    const legacyQuietId = `${baseId}${LEGACY_QUIET_SUFFIX}`;
     matchedModelIds.push(baseId);
 
-    const quietEntry = parsed.models[quietId];
     const defaultOk = sectionMatches(baseEntry, {
       device: "HTP0,GPUOpenCL",
       ctxSize: 65536,
       tensorSplit: "95,5",
       flags: defaultExpectedFlags,
     });
-    const quietOk =
-      quietEntry?.model === baseEntry.model &&
-      sectionMatches(quietEntry, {
-        device: "HTP0",
-        ctxSize: 65536,
-        tensorSplit: undefined,
-        flags: quietExpectedFlags,
-      });
 
     if (!defaultOk) {
       const renderedDefault = renderPresetSection(
@@ -279,7 +277,7 @@ export async function reconcileIniTextWithCertifiedPresets(
           ["cache-type-k", "f16"],
           ["cache-type-v", "f16"],
           ["load-mode", "none"],
-          ["cache-ram", String(DEFAULT_CACHE_RAM_MIB)],
+          ["cache-ram", String(DEFAULT_QWEN4_CACHE_RAM_MIB)],
           ["override-tensor", OT_EMBEDDING_CPU],
           ["reasoning-budget", "0"],
           ["cache-prompt", "true"],
@@ -288,30 +286,12 @@ export async function reconcileIniTextWithCertifiedPresets(
           ["mmproj", baseEntry.mmproj],
         ],
       );
-      nextIniText = upsertIniSection(nextIniText, baseId, renderedDefault);
+      nextIniText = replaceOrRemoveIniSection(nextIniText, baseId, renderedDefault);
     }
-    if (!quietOk) {
-      const renderedQuiet = renderPresetSection(
-        quietId,
-        '# Profilo Secondario "Quiet / Thermal-Cap" (b13041 / 56354d9, 100% HTP0 + MTP, -31% W SoC)',
-        [
-          ["model", baseEntry.model],
-          ["device", "HTP0"],
-          ["ctx-size", "65536"],
-          ["cache-type-k", "f16"],
-          ["cache-type-v", "f16"],
-          ["load-mode", "none"],
-          ["cache-ram", String(DEFAULT_CACHE_RAM_MIB)],
-          ["override-tensor", OT_EMBEDDING_CPU],
-          ["spec-type", "draft-mtp"],
-          ["spec-draft-n-max", "2"],
-          ["cache-prompt", "true"],
-          ["poll", "100"],
-          ["server-exe", presetExe],
-          ["mmproj", baseEntry.mmproj],
-        ],
-      );
-      nextIniText = upsertIniSection(nextIniText, quietId, renderedQuiet);
+
+    const legacyQuietEntry = parsed.models[legacyQuietId];
+    if (legacyQuietEntry && legacyQuietEntry.model === baseEntry.model) {
+      nextIniText = replaceOrRemoveIniSection(nextIniText, legacyQuietId);
     }
   }
 
@@ -418,10 +398,10 @@ export async function reconcileCertifiedPresetsOnStartup(
           !modelsObj ||
           matchedModelIds.some((id) => {
             const baseCfg = modelsObj[id];
-            const quietCfg = modelsObj[`${id}${QUIET_SUFFIX}`];
+            const legacyQuietCfg = modelsObj[`${id}${LEGACY_QUIET_SUFFIX}`];
             return (
               !baseCfg ||
-              !quietCfg ||
+              Boolean(legacyQuietCfg) ||
               (typeof baseCfg.name === "string" && !baseCfg.name.includes("HTP0,GPUOpenCL"))
             );
           })

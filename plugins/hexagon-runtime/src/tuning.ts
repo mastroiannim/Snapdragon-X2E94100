@@ -64,12 +64,12 @@ export type KvCacheType = (typeof KV_CACHE_TYPES)[number];
 export const HEAVY_MOE_POLICIES = ["efficiency", "balanced", "throughput"] as const;
 export type HeavyMoePolicy = (typeof HEAVY_MOE_POLICIES)[number];
 
-export const DEFAULT_CACHE_RAM_MIB = 8192;
+export const DEFAULT_CACHE_RAM_MIB = 2048;
 
 export interface RuntimeTuningConfig {
   /** Modalita' caricamento pesi: "none" (default, evita mmap/mlock redundante), "mmap" o "mlock". */
   loadMode?: LoadMode;
-  /** Limite RAM (MiB) per cache stato/KV in llama-server (`-cram`): 8192 default, 0 disabilita, -1 illimitato. */
+  /** Limite RAM (MiB) per cache stato/KV in llama-server (`-cram`): 2048 default, 0 disabilita, -1 illimitato. */
   cacheRam?: number;
   threads?: number;
   threadsBatch?: number;
@@ -117,8 +117,8 @@ export function detectDefaultPrimeCpuRange(): string | undefined {
 
 /**
  * Default allineati a `launch-hexagon.ps1` e al profilo certificato `Qwen4` long-context:
- * `loadMode: "none"` evita il sovraccarico/paging di mmap/mlock su modelli pesanti, e `cacheRam: 8192`
- * limita la cache prompt RAM in modo sicuro su sistemi da 48 GB mantenendo il prefisso lungo in cache.
+ * `loadMode: "none"` evita il sovraccarico/paging di mmap/mlock su modelli pesanti, e `cacheRam: 2048`
+ * limita la cache prompt RAM su sistemi da 48 GB evitando saturazione di commit/pagefile.
  */
 export const DEFAULT_RUNTIME_TUNING: Readonly<ResolvedRuntimeTuningConfig> = {
   loadMode: "none",

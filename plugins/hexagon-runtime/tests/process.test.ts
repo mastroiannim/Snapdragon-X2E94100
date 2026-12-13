@@ -162,13 +162,13 @@ poll = 100
     expect(args[args.indexOf("-c") + 1]).toBe("131072");
   });
 
-  it("default senza globals: ctx 65536, load-mode none, cache-ram 8192, threads 12", () => {
+  it("default senza globals: ctx 65536, load-mode none, cache-ram 2048, threads 12", () => {
     const args = buildDirectArgs({
       name: "x", model: "x.gguf", device: "HTP0", flags: {},
     });
     expect(args[args.indexOf("-c") + 1]).toBe("65536");
     expect(args[args.indexOf("-lm") + 1]).toBe("none");
-    expect(args[args.indexOf("-cram") + 1]).toBe("8192");
+    expect(args[args.indexOf("-cram") + 1]).toBe("2048");
     expect(args[args.indexOf("-t") + 1]).toBe("12");
     expect(args[args.indexOf("--port") + 1]).toBe("18803");
     expect(args).not.toContain("-ctk");
@@ -1413,7 +1413,7 @@ describe("unloadConflictingRouterModels (protezione doppio pesante / doppio HTP0
     ).toEqual(["Qwen4-35B-A3B-Uncensored-Q4_0"]);
   });
 
-  it("buildDirectArgs inoltra flag per-modello per Race-to-Idle e Quiet MTP", () => {
+  it("buildDirectArgs inoltra flag per-modello per Race-to-Idle e speculative MTP", () => {
     const raceArgs = buildDirectArgs(
       {
         name: "Qwen4-35B-A3B-Uncensored-Q4_0",
@@ -1437,9 +1437,9 @@ describe("unloadConflictingRouterModels (protezione doppio pesante / doppio HTP0
     expect(raceArgs).toContain("--reasoning-budget");
     expect(raceArgs).toContain("--cache-prompt");
 
-    const quietArgs = buildDirectArgs(
+    const mtpArgs = buildDirectArgs(
       {
-        name: "Qwen4-35B-A3B-Uncensored-Q4_0-Quiet",
+        name: "Sample-MTP-Model",
         model: "C:\\models\\qwen4.gguf",
         device: "HTP0",
         ctxSize: 65536,
@@ -1455,12 +1455,12 @@ describe("unloadConflictingRouterModels (protezione doppio pesante / doppio HTP0
       },
       { "flash-attn": "on", fit: "off" },
     );
-    expect(quietArgs).toContain("--spec-type");
-    expect(quietArgs).toContain("draft-mtp");
-    expect(quietArgs).toContain("--spec-draft-n-max");
-    expect(quietArgs).toContain("2");
-    expect(quietArgs).toContain("--no-cache-prompt");
-    expect(quietArgs).toContain("--poll");
-    expect(quietArgs).toContain("100");
+    expect(mtpArgs).toContain("--spec-type");
+    expect(mtpArgs).toContain("draft-mtp");
+    expect(mtpArgs).toContain("--spec-draft-n-max");
+    expect(mtpArgs).toContain("2");
+    expect(mtpArgs).toContain("--no-cache-prompt");
+    expect(mtpArgs).toContain("--poll");
+    expect(mtpArgs).toContain("100");
   });
 });

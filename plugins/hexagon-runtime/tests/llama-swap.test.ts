@@ -186,7 +186,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
     // Verifica cmd con buildDirectArgs, --port ${PORT}, --host 127.0.0.1, tensor-split, mmproj e backslash/spazi escapati
     expect(yaml1).toContain("--host 127.0.0.1 --port ${PORT}");
     expect(yaml1).toContain("-lm mmap");
-    expect(yaml1).toContain("-cram 8192");
+    expect(yaml1).toContain("-cram 2048");
     expect(yaml1).toContain("-ctk q8_0 -ctv q4_0");
     expect(yaml1).toContain("-dev HTP0,GPUOpenCL");
     expect(yaml1).toContain("-ts 85,15");
@@ -267,7 +267,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
         env: {},
       },
     );
-    expect(qwenYaml).toContain("-lm none -cram 8192");
+    expect(qwenYaml).toContain("-lm none -cram 2048");
     expect(qwenYaml).toContain(String.raw`-ot \"^(per_layer_token_embd|token_embd)\\.weight$=CPU\"`);
     expect(qwenYaml).toContain("-ts 95,5");
     expect(qwenYaml).toContain("--poll 100");
@@ -438,8 +438,10 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
 
     // syncLlamaSwapConfigFromIni: tensorSplit, mmproj, idempotenza
     const iniMem = new Map<string, string>();
+    const iniTextWithCram =
+      "[*]\ncache-ram = 2048\n[m]\nmodel = C:\\m\\m.gguf\ndevice = HTP0,GPUOpenCL\ntensor-split = 80,20\ncache-ram = 0\nmmproj = C:\\m\\mm.gguf\n";
     const iniSync1 = await syncLlamaSwapConfigFromIni({
-      iniText: "[m]\nmodel = C:\\m\\m.gguf\ndevice = HTP0,GPUOpenCL\ntensor-split = 80,20\nmmproj = C:\\m\\mm.gguf\n",
+      iniText: iniTextWithCram,
       configPath: "/virtual/ini-swap.yaml",
       runtimeDir: "C:\\bin",
       env: {},
@@ -452,10 +454,11 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
       },
     });
     expect(iniSync1.updated).toBe(true);
+    expect(iniSync1.yamlContent).toContain("-cram 0");
     expect(iniSync1.yamlContent).toContain("-ts 80,20");
     expect(iniSync1.yamlContent).toContain("--mmproj");
     const iniSync2 = await syncLlamaSwapConfigFromIni({
-      iniText: "[m]\nmodel = C:\\m\\m.gguf\ndevice = HTP0,GPUOpenCL\ntensor-split = 80,20\nmmproj = C:\\m\\mm.gguf\n",
+      iniText: iniTextWithCram,
       configPath: "/virtual/ini-swap.yaml",
       runtimeDir: "C:\\bin",
       env: {},
