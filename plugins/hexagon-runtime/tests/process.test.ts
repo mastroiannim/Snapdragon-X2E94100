@@ -162,16 +162,46 @@ poll = 100
     expect(args[args.indexOf("-c") + 1]).toBe("131072");
   });
 
-  it("default senza globals: ctx 65536, mmap, threads 12", () => {
+  it("default senza globals: ctx 65536, load-mode none, cache-ram 8192, threads 12", () => {
     const args = buildDirectArgs({
       name: "x", model: "x.gguf", device: "HTP0", flags: {},
     });
     expect(args[args.indexOf("-c") + 1]).toBe("65536");
-    expect(args[args.indexOf("-lm") + 1]).toBe("mmap");
+    expect(args[args.indexOf("-lm") + 1]).toBe("none");
+    expect(args[args.indexOf("-cram") + 1]).toBe("8192");
     expect(args[args.indexOf("-t") + 1]).toBe("12");
     expect(args[args.indexOf("--port") + 1]).toBe("18803");
     expect(args).not.toContain("-ctk");
     expect(args).not.toContain("-ctv");
+  });
+
+  it("buildDirectArgs supporta override load-mode e cache-ram per-modello, tuning, env e INI", () => {
+    const modelFlagsArgs = buildDirectArgs(
+      {
+        name: "m",
+        model: "m.gguf",
+        device: "HTP0,GPUOpenCL",
+        flags: { "load-mode": "mmap", "cache-ram": "0" },
+      },
+      { "load-mode": "mlock", "cache-ram": "4096" },
+      { tuning: { loadMode: "none", cacheRam: 2048 } },
+    );
+    expect(modelFlagsArgs[modelFlagsArgs.indexOf("-lm") + 1]).toBe("mmap");
+    expect(modelFlagsArgs[modelFlagsArgs.indexOf("-cram") + 1]).toBe("0");
+
+    const fromIniAndEnv = buildDirectArgs(
+      { name: "m", model: "m.gguf", device: "HTP0", flags: {} },
+      { "cache-ram": "4096" },
+      { env: { HEXAGON_CACHE_RAM: "-1" } },
+    );
+    expect(fromIniAndEnv[fromIniAndEnv.indexOf("-cram") + 1]).toBe("-1");
+
+    const fromIniOnly = buildDirectArgs(
+      { name: "m", model: "m.gguf", device: "HTP0", flags: {} },
+      { "cache-ram": "4096" },
+      { env: {} },
+    );
+    expect(fromIniOnly[fromIniOnly.indexOf("-cram") + 1]).toBe("4096");
   });
 
   it("buildDirectArgs supporta loadMode mmap, cacheTypeK/V q8_0/q4_0 e thread/batch override", () => {
@@ -287,6 +317,14 @@ describe("serverEnv e resolveRuntimeTuningConfig", () => {
     expect(() =>
       resolveRuntimeTuningConfig(undefined, { HEXAGON_THREADS: "abc" }),
     ).toThrow(/HEXAGON_THREADS/);
+    expect(() =>
+      resolveRuntimeTuningConfig({ cacheRam: -2 }),
+    ).toThrow(/cacheRam/);
+    expect(() =>
+      resolveRuntimeTuningConfig(undefined, { HEXAGON_CACHE_RAM: "abc" }),
+    ).toThrow(/HEXAGON_CACHE_RAM/);
+    expect(resolveRuntimeTuningConfig({ cacheRam: 0 }).cacheRam).toBe(0);
+    expect(resolveRuntimeTuningConfig(undefined, { HEXAGON_CACHE_RAM: "-1" }).cacheRam).toBe(-1);
     expect(() =>
       resolveRuntimeTuningConfig({ cacheTypeK: "bf16" as never }),
     ).toThrow(/cacheTypeK/);

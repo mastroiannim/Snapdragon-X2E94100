@@ -7,9 +7,9 @@
  *   - Quantizzazione: `Q4_0` (non K-Quant / non sub-byte)
  *
  * Per ogni modello idoneo trovato nell'INI garantisce:
- *   1. Profilo `<id>` Default "Race-to-Idle" (`b13171`, `GPUOpenCL`, KV `f16`, `-c 65536`, `-ot`, `--reasoning-budget 0`)
- *   2. Profilo `<id>-Quiet` Secondario "Quiet / Thermal-Cap" (`b13041`, `HTP0` + MTP, KV `f16`, `-c 65536`, `-ot`, `--poll 100`)
- * e allinea la configurazione globale Kilo (`~/.config/kilo/kilo.jsonc` / `kilo.json`) se mancante.
+ *   1. Profilo `<id>` Default "Long-Context Coding" (`b13041` / `56354d9`, `HTP0,GPUOpenCL`, `-ts 95,5`, KV `f16`, `-c 65536`, `-lm none`, `-cram 8192`, `-ot`, `--reasoning-budget 0`, `--poll 100`)
+ *   2. Profilo `<id>-Quiet` Secondario "Quiet / Thermal-Cap" (`b13041` / `56354d9`, `HTP0` + MTP, KV `f16`, `-c 65536`, `-lm none`, `-cram 8192`, `-ot`, `--poll 100`)
+ * e allinea la configurazione globale Kilo (`~/.config/kilo/kilo.jsonc` / `kilo.json`) se mancante o obsoleta.
  */
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,7 +18,7 @@ import type { DiscoveredModel } from "./discovery.js";
 import { parseModelsIni } from "./process.js";
 
 type IniModelEntry = ReturnType<typeof parseModelsIni>["models"][string];
-import { getHardwarePolicy } from "./tuning.js";
+import { DEFAULT_CACHE_RAM_MIB, getHardwarePolicy } from "./tuning.js";
 import type {
   ExistsFn,
   MkdirFn,
@@ -35,6 +35,7 @@ const OT_EMBEDDING_CPU = "^(per_layer_token_embd|token_embd)\\.weight$=CPU";
 export interface ReconcilePresetsOptions {
   iniPath: string;
   workspaceDir?: string;
+  localAppData?: string;
   discoveredModels?: DiscoveredModel[];
   configDir?: string;
   userHome?: string;
@@ -169,10 +170,21 @@ export interface ReconcileIniTextResult {
   matchedModelIds: string[];
 }
 
+const DEFAULT_QWEN4_SHARED_FLAGS: Record<string, string | undefined> = {
+  "cache-type-k": "f16",
+  "cache-type-v": "f16",
+  "load-mode": "none",
+  "cache-ram": String(DEFAULT_CACHE_RAM_MIB),
+  "override-tensor": OT_EMBEDDING_CPU,
+  "reasoning-budget": "0",
+  "cache-prompt": "true",
+  poll: "100",
+};
+
 /**
  * Verifica se una sezione INI di un modello qwen4 heavy Q4_0 e' gia' riconciliata
- * sul profilo Default "Race-to-Idle" (GPUOpenCL), cosi' `syncDiscoveredModelsToIni`
- * non la sovrascrive con l'euristica base `HTP0,GPUOpenCL`.
+ * sul profilo Default "Long-Context Coding" (`HTP0,GPUOpenCL` `-ts 95,5`), cosi'
+ * `syncDiscoveredModelsToIni` non la sovrascrive.
  */
 export function isReconciledDualQwen4DefaultSection(
   entry: IniModelEntry | undefined,
@@ -180,23 +192,16 @@ export function isReconciledDualQwen4DefaultSection(
 ): boolean {
   if (!entry || !isEligibleForDualQwen4Preset(entry, discovered)) return false;
   return sectionMatches(entry, {
-    device: "GPUOpenCL",
+    device: "HTP0,GPUOpenCL",
     ctxSize: 65536,
-    tensorSplit: undefined,
-    flags: {
-      "cache-type-k": "f16",
-      "cache-type-v": "f16",
-      "override-tensor": OT_EMBEDDING_CPU,
-      "reasoning-budget": "0",
-      "cache-prompt": "true",
-      poll: undefined,
-    },
+    tensorSplit: "95,5",
+    flags: DEFAULT_QWEN4_SHARED_FLAGS,
   });
 }
 
 /**
  * Riconcilia in memoria il contenuto di `hexagon-models.ini` applicando i due profili
- * certificati (`<id>` GPUOpenCL Race-to-Idle e `<id>-Quiet` HTP0 + MTP) ai modelli idonei.
+ * certificati (`<id>` HTP0,GPUOpenCL 95,5 Long-Context Coding e `<id>-Quiet` HTP0 + MTP) ai modelli idonei.
  */
 export async function reconcileIniTextWithCertifiedPresets(
   iniText: string,
@@ -218,29 +223,24 @@ export async function reconcileIniTextWithCertifiedPresets(
 
   const userHome = options.userHome ?? homedir();
   const includeServerExe = options.includeServerExe ?? true;
-  const b13171Exe = join(userHome, "llama-cpp", "llama-b13171-bin-win-opencl-adreno-arm64", "llama-server.exe");
-  const b13041Exe = join(userHome, "llama-cpp", "llama-bin-win-cpu-arm64", "llama-server.exe");
-  const defaultExe = includeServerExe && (await options.exists(b13171Exe)) ? b13171Exe : undefined;
-  const quietExe = includeServerExe && (await options.exists(b13041Exe)) ? b13041Exe : undefined;
+  const hybridNpuExe = join(userHome, "llama-cpp", "llama-bin-win-cpu-arm64", "llama-server.exe");
+  const presetExe = includeServerExe && (await options.exists(hybridNpuExe)) ? hybridNpuExe : undefined;
 
   const defaultExpectedFlags: Record<string, string | undefined> = {
-    "cache-type-k": "f16",
-    "cache-type-v": "f16",
-    "override-tensor": OT_EMBEDDING_CPU,
-    "reasoning-budget": "0",
-    "cache-prompt": "true",
-    poll: undefined,
-    ...(defaultExe ? { "server-exe": defaultExe } : {}),
+    ...DEFAULT_QWEN4_SHARED_FLAGS,
+    ...(presetExe ? { "server-exe": presetExe } : {}),
   };
   const quietExpectedFlags: Record<string, string | undefined> = {
     "cache-type-k": "f16",
     "cache-type-v": "f16",
+    "load-mode": "none",
+    "cache-ram": String(DEFAULT_CACHE_RAM_MIB),
     "override-tensor": OT_EMBEDDING_CPU,
     "spec-type": "draft-mtp",
     "spec-draft-n-max": "2",
     "cache-prompt": "true",
     poll: "100",
-    ...(quietExe ? { "server-exe": quietExe } : {}),
+    ...(presetExe ? { "server-exe": presetExe } : {}),
   };
 
   let nextIniText = iniText;
@@ -252,14 +252,12 @@ export async function reconcileIniTextWithCertifiedPresets(
     matchedModelIds.push(baseId);
 
     const quietEntry = parsed.models[quietId];
-    const defaultOk =
-      baseEntry.mmproj === undefined &&
-      sectionMatches(baseEntry, {
-        device: "GPUOpenCL",
-        ctxSize: 65536,
-        tensorSplit: undefined,
-        flags: defaultExpectedFlags,
-      });
+    const defaultOk = sectionMatches(baseEntry, {
+      device: "HTP0,GPUOpenCL",
+      ctxSize: 65536,
+      tensorSplit: "95,5",
+      flags: defaultExpectedFlags,
+    });
     const quietOk =
       quietEntry?.model === baseEntry.model &&
       sectionMatches(quietEntry, {
@@ -272,17 +270,22 @@ export async function reconcileIniTextWithCertifiedPresets(
     if (!defaultOk) {
       const renderedDefault = renderPresetSection(
         baseId,
-        '# Profilo Default "Race-to-Idle" (b13171, 100% GPUOpenCL, f16 KV, no MTP, reasoning off per editing rapido)',
+        '# Profilo Default "Long-Context Coding" (56354d9 / b13041, HTP0,GPUOpenCL 95,5, f16 KV, reasoning off)',
         [
           ["model", baseEntry.model],
-          ["device", "GPUOpenCL"],
+          ["device", "HTP0,GPUOpenCL"],
+          ["tensor-split", "95,5"],
           ["ctx-size", "65536"],
           ["cache-type-k", "f16"],
           ["cache-type-v", "f16"],
+          ["load-mode", "none"],
+          ["cache-ram", String(DEFAULT_CACHE_RAM_MIB)],
           ["override-tensor", OT_EMBEDDING_CPU],
           ["reasoning-budget", "0"],
           ["cache-prompt", "true"],
-          ["server-exe", defaultExe],
+          ["poll", "100"],
+          ["server-exe", presetExe],
+          ["mmproj", baseEntry.mmproj],
         ],
       );
       nextIniText = upsertIniSection(nextIniText, baseId, renderedDefault);
@@ -297,12 +300,14 @@ export async function reconcileIniTextWithCertifiedPresets(
           ["ctx-size", "65536"],
           ["cache-type-k", "f16"],
           ["cache-type-v", "f16"],
+          ["load-mode", "none"],
+          ["cache-ram", String(DEFAULT_CACHE_RAM_MIB)],
           ["override-tensor", OT_EMBEDDING_CPU],
           ["spec-type", "draft-mtp"],
           ["spec-draft-n-max", "2"],
           ["cache-prompt", "true"],
           ["poll", "100"],
-          ["server-exe", quietExe],
+          ["server-exe", presetExe],
           ["mmproj", baseEntry.mmproj],
         ],
       );
@@ -316,6 +321,23 @@ export async function reconcileIniTextWithCertifiedPresets(
     iniText: nextIniText,
     matchedModelIds,
   };
+}
+
+async function syncSiblingIniIfExists(
+  targetPath: string,
+  primaryIniPath: string,
+  nextIniText: string,
+  exists: ExistsFn,
+  readFile: ReadFileFn,
+  writeFile: WriteFileFn,
+): Promise<void> {
+  if (targetPath.toLowerCase() === primaryIniPath.toLowerCase() || !(await exists(targetPath))) {
+    return;
+  }
+  const existingRaw = await readFile(targetPath).catch(() => "");
+  if (existingRaw !== nextIniText) {
+    await writeFile(targetPath, nextIniText).catch(() => {});
+  }
 }
 
 /**
@@ -352,13 +374,25 @@ export async function reconcileCertifiedPresetsOnStartup(
   }
 
   if (options.workspaceDir) {
-    const wsIni = join(options.workspaceDir, "hexagon-models.ini");
-    if (wsIni.toLowerCase() !== options.iniPath.toLowerCase() && (await options.exists(wsIni))) {
-      const wsRaw = await options.readFile(wsIni).catch(() => "");
-      if (wsRaw !== nextIniText) {
-        await options.writeFile(wsIni, nextIniText).catch(() => {});
-      }
-    }
+    await syncSiblingIniIfExists(
+      join(options.workspaceDir, "hexagon-models.ini"),
+      options.iniPath,
+      nextIniText,
+      options.exists,
+      options.readFile,
+      options.writeFile,
+    );
+  }
+  const resolvedLocalAppData = options.localAppData ?? process.env.LOCALAPPDATA;
+  if (resolvedLocalAppData) {
+    await syncSiblingIniIfExists(
+      join(resolvedLocalAppData, "Hexagon", "hexagon-models.ini"),
+      options.iniPath,
+      nextIniText,
+      options.exists,
+      options.readFile,
+      options.writeFile,
+    );
   }
 
   let globalConfigUpdated = false;
@@ -377,12 +411,20 @@ export async function reconcileCertifiedPresetsOnStartup(
     if (!needsGlobalSync && rawGlobal) {
       try {
         const parsedCfg = parseJsonc(rawGlobal) as {
-          provider?: { hexagon?: { models?: Record<string, unknown> } };
+          provider?: { hexagon?: { models?: Record<string, { name?: unknown }> } };
         };
         const modelsObj = parsedCfg?.provider?.hexagon?.models;
         if (
           !modelsObj ||
-          matchedModelIds.some((id) => !modelsObj[id] || !modelsObj[`${id}${QUIET_SUFFIX}`])
+          matchedModelIds.some((id) => {
+            const baseCfg = modelsObj[id];
+            const quietCfg = modelsObj[`${id}${QUIET_SUFFIX}`];
+            return (
+              !baseCfg ||
+              !quietCfg ||
+              (typeof baseCfg.name === "string" && !baseCfg.name.includes("HTP0,GPUOpenCL"))
+            );
+          })
         ) {
           needsGlobalSync = true;
         }

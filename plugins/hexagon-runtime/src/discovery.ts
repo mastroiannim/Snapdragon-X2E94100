@@ -760,6 +760,7 @@ export function formatIniHeader(
     "n-gpu-layers = 999",
     "parallel = 1",
     `load-mode = ${resolved.loadMode}`,
+    `cache-ram = ${resolved.cacheRam}`,
     "fit = off",
     `threads = ${resolved.threads}`,
     `threads-batch = ${resolved.threadsBatch}`,
@@ -1092,6 +1093,7 @@ function hasModelMetadataChanged(
 function buildIniTuningEntries(overrides: RuntimeTuningConfig): Array<[string, string]> {
   const entries: Array<[string, string]> = [];
   if (overrides.loadMode !== undefined) entries.push(["load-mode", overrides.loadMode]);
+  if (overrides.cacheRam !== undefined) entries.push(["cache-ram", String(overrides.cacheRam)]);
   if (overrides.threads !== undefined) entries.push(["threads", String(overrides.threads)]);
   if (overrides.threadsBatch !== undefined) {
     entries.push(["threads-batch", String(overrides.threadsBatch)]);

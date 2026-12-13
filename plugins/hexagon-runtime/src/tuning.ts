@@ -55,7 +55,7 @@ export function getHardwarePolicy(): HardwarePolicy {
   return cachedPolicy;
 }
 
-export const LOAD_MODES = ["mlock", "mmap"] as const;
+export const LOAD_MODES = ["none", "mlock", "mmap"] as const;
 export type LoadMode = (typeof LOAD_MODES)[number];
 
 export const KV_CACHE_TYPES = ["f16", "q8_0", "q4_0"] as const;
@@ -64,9 +64,13 @@ export type KvCacheType = (typeof KV_CACHE_TYPES)[number];
 export const HEAVY_MOE_POLICIES = ["efficiency", "balanced", "throughput"] as const;
 export type HeavyMoePolicy = (typeof HEAVY_MOE_POLICIES)[number];
 
+export const DEFAULT_CACHE_RAM_MIB = 8192;
+
 export interface RuntimeTuningConfig {
-  /** Modalita' caricamento pesi: "mmap" (default, evita saturazione RAM su modelli grandi/split) oppure "mlock". */
+  /** Modalita' caricamento pesi: "none" (default, evita mmap/mlock redundante), "mmap" o "mlock". */
   loadMode?: LoadMode;
+  /** Limite RAM (MiB) per cache stato/KV in llama-server (`-cram`): 8192 default, 0 disabilita, -1 illimitato. */
+  cacheRam?: number;
   threads?: number;
   threadsBatch?: number;
   batchSize?: number;
@@ -85,6 +89,7 @@ export interface RuntimeTuningConfig {
 
 export interface ResolvedRuntimeTuningConfig {
   loadMode: LoadMode;
+  cacheRam: number;
   threads: number;
   threadsBatch: number;
   batchSize: number;
@@ -111,12 +116,13 @@ export function detectDefaultPrimeCpuRange(): string | undefined {
 }
 
 /**
- * Default allineati a `launch-hexagon.ps1`:
- * `loadMode: "mmap"` evita pressione/saturazione RAM fisica su modelli grandi/split,
- * mantenendo la possibilita' di attivare `"mlock"` via `RuntimeTuningConfig` o `HEXAGON_LOAD_MODE=mlock`.
+ * Default allineati a `launch-hexagon.ps1` e al profilo certificato `Qwen4` long-context:
+ * `loadMode: "none"` evita il sovraccarico/paging di mmap/mlock su modelli pesanti, e `cacheRam: 8192`
+ * limita la cache prompt RAM in modo sicuro su sistemi da 48 GB mantenendo il prefisso lungo in cache.
  */
 export const DEFAULT_RUNTIME_TUNING: Readonly<ResolvedRuntimeTuningConfig> = {
-  loadMode: "mmap",
+  loadMode: "none",
+  cacheRam: DEFAULT_CACHE_RAM_MIB,
   threads: 12,
   threadsBatch: 12,
   batchSize: 4096,
@@ -163,6 +169,19 @@ function parsePositiveIntValue(raw: unknown, fieldName: string, sourceLabel: str
   }
   throw new Error(
     `Valore ${fieldName} non valido '${String(raw)}' (${sourceLabel}): atteso intero positivo.`,
+  );
+}
+
+function parseCacheRamValue(raw: unknown, sourceLabel: string): number {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= -1) {
+    return raw;
+  }
+  if (typeof raw === "string" && /^-?\d+$/.test(raw.trim())) {
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (parsed >= -1) return parsed;
+  }
+  throw new Error(
+    `Valore cacheRam non valido '${String(raw)}' (${sourceLabel}): atteso intero >= -1 (0 disabilita, -1 illimitato).`,
   );
 }
 
@@ -229,6 +248,7 @@ interface TuningFieldSpec<K extends keyof RuntimeTuningConfig = keyof RuntimeTun
 
 const TUNING_FIELD_SPECS: readonly TuningFieldSpec[] = [
   { key: "loadMode", envKey: "HEXAGON_LOAD_MODE", iniKey: "load-mode", parse: parseLoadMode },
+  { key: "cacheRam", envKey: "HEXAGON_CACHE_RAM", iniKey: "cache-ram", parse: parseCacheRamValue },
   { key: "threads", envKey: "HEXAGON_THREADS", iniKey: "threads", parse: parseIntField("threads") },
   { key: "threadsBatch", envKey: "HEXAGON_THREADS_BATCH", iniKey: "threads-batch", parse: parseIntField("threadsBatch") },
   { key: "batchSize", envKey: "HEXAGON_BATCH_SIZE", iniKey: "batch-size", parse: parseIntField("batchSize") },
@@ -308,6 +328,7 @@ export function resolveRuntimeTuningConfig(
 ): ResolvedRuntimeTuningConfig {
   const overrides = extractExplicitTuningOverrides(tuning, env);
   const loadMode = resolveWithIni(overrides, iniGlobals, "loadMode") ?? DEFAULT_RUNTIME_TUNING.loadMode;
+  const cacheRam = resolveWithIni(overrides, iniGlobals, "cacheRam") ?? DEFAULT_RUNTIME_TUNING.cacheRam;
   const threads = resolveWithIni(overrides, iniGlobals, "threads") ?? DEFAULT_RUNTIME_TUNING.threads;
   const threadsBatch = resolveWithIni(overrides, iniGlobals, "threadsBatch") ?? DEFAULT_RUNTIME_TUNING.threadsBatch;
   const batchSize = resolveWithIni(overrides, iniGlobals, "batchSize") ?? DEFAULT_RUNTIME_TUNING.batchSize;
@@ -325,6 +346,7 @@ export function resolveRuntimeTuningConfig(
 
   return {
     loadMode,
+    cacheRam,
     threads,
     threadsBatch,
     batchSize,

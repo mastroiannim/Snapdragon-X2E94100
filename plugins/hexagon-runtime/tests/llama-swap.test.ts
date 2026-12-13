@@ -17,6 +17,7 @@ import {
   generateLlamaSwapConfig,
   isManagedLlamaSwapProcess,
   parseOrchestratorKind,
+  quoteShellCommandArg,
   renderLlamaSwapConfig,
   resolveConfiguredSmallModel,
   resolveLlamaSwapConfigPath,
@@ -167,6 +168,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
         "Model-Dense-9B-Q4_0": ["sample-default", "Model-MoE-24B-Q4_K_M"],
       },
       env: {},
+      platform: "win32" as const,
     };
 
     const yaml1 = renderLlamaSwapConfig(models, opts);
@@ -184,13 +186,20 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
     // Verifica cmd con buildDirectArgs, --port ${PORT}, --host 127.0.0.1, tensor-split, mmproj e backslash/spazi escapati
     expect(yaml1).toContain("--host 127.0.0.1 --port ${PORT}");
     expect(yaml1).toContain("-lm mmap");
+    expect(yaml1).toContain("-cram 8192");
     expect(yaml1).toContain("-ctk q8_0 -ctv q4_0");
     expect(yaml1).toContain("-dev HTP0,GPUOpenCL");
     expect(yaml1).toContain("-ts 85,15");
     expect(yaml1).toContain("-ts 50,50");
-    expect(yaml1).toContain('--mmproj \\"C:\\\\\\\\Users\\\\\\\\Mario Rossi\\\\\\\\My Models\\\\\\\\MoE35\\\\\\\\mmproj \\\\\\"vision\\\\\\"\\\\\\\\mmproj-moe35-f16.gguf\\"');
-    expect(yaml1).toContain('\\"C:\\\\\\\\Program Files\\\\\\\\Hexagon Runtime\\\\\\\\bin\\\\\\\\llama-server.exe\\"');
-    expect(yaml1).toContain('\\"C:\\\\\\\\Users\\\\\\\\Mario Rossi\\\\\\\\My Models\\\\\\\\MoE24\\\\\\\\Model-MoE-24B-Q4_K_M.gguf\\"');
+    expect(yaml1).toContain(
+      String.raw`--mmproj \"C:\\Users\\Mario Rossi\\My Models\\MoE35\\mmproj \\\"vision\\\"\\mmproj-moe35-f16.gguf\"`,
+    );
+    expect(yaml1).toContain(
+      String.raw`\"C:\\Program Files\\Hexagon Runtime\\bin\\llama-server.exe\"`,
+    );
+    expect(yaml1).toContain(
+      String.raw`\"C:\\Users\\Mario Rossi\\My Models\\MoE24\\Model-MoE-24B-Q4_K_M.gguf\"`,
+    );
 
     // Env per-modello
     expect(yaml1).toContain('"ADSP_LIBRARY_PATH=C:\\\\Program Files\\\\Hexagon Runtime\\\\bin"');
@@ -217,6 +226,51 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
       "Model-Dense-9B-Q4_0",
       "Model-Small-2B-Q4_K_M",
     ]);
+  });
+
+  it("quoteShellCommandArg applica regole CommandLineToArgvW su Windows e shlex POSIX altrove", () => {
+    expect(quoteShellCommandArg("${PORT}", "win32")).toBe("${PORT}");
+    expect(quoteShellCommandArg("", "win32")).toBe('""');
+    expect(quoteShellCommandArg("-lm", "win32")).toBe("-lm");
+    expect(
+      quoteShellCommandArg("^(per_layer_token_embd|token_embd)\\.weight$=CPU", "win32"),
+    ).toBe('"^(per_layer_token_embd|token_embd)\\.weight$=CPU"');
+    expect(quoteShellCommandArg("C:\\trailing\\dir\\", "win32")).toBe('"C:\\trailing\\dir\\\\"');
+    expect(quoteShellCommandArg('foo\\"bar', "win32")).toBe('"foo\\\\\\"bar"');
+    expect(quoteShellCommandArg('C:\\path\\with space\\"q', "linux")).toBe('"C:\\\\path\\\\with space\\\\\\"q"');
+
+    const otRegex = "^(per_layer_token_embd|token_embd)\\.weight$=CPU";
+    const qwenYaml = renderLlamaSwapConfig(
+      [
+        {
+          id: "Qwen4-35B-A3B-Uncensored-Q4_0",
+          fileName: "Qwen4-35B-A3B-Uncensored-Q4_0.gguf",
+          filePath: "C:\\models\\Qwen4.gguf",
+          sizeGb: 29.96,
+          status: "certified",
+          device: "HTP0,GPUOpenCL",
+          tensorSplit: "95,5",
+          contextWindow: 65536,
+          poll: 100,
+          extraFlags: {
+            "cache-type-k": "f16",
+            "cache-type-v": "f16",
+            "override-tensor": otRegex,
+            "reasoning-budget": "0",
+            "cache-prompt": "true",
+          },
+        },
+      ],
+      {
+        runtimeDir: "C:\\Users\\tester\\llama-cpp\\llama-bin-win-cpu-arm64",
+        platform: "win32",
+        env: {},
+      },
+    );
+    expect(qwenYaml).toContain("-lm none -cram 8192");
+    expect(qwenYaml).toContain(String.raw`-ot \"^(per_layer_token_embd|token_embd)\\.weight$=CPU\"`);
+    expect(qwenYaml).toContain("-ts 95,5");
+    expect(qwenYaml).toContain("--poll 100");
   });
 
   it("renderLlamaSwapConfig gestisce opzioni ttl/smallModelTtl/groups/chiavi speciali/lista vuota e validazione", () => {

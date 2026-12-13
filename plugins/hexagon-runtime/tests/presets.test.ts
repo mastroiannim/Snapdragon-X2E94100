@@ -146,15 +146,21 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
 
     const updatedIni = fs.files.get(iniPath)!;
     expect(updatedIni).toContain(`[${modelId}]`);
-    expect(updatedIni).toContain("device = GPUOpenCL");
+    expect(updatedIni).toContain("device = HTP0,GPUOpenCL");
+    expect(updatedIni).toContain("tensor-split = 95,5");
+    expect(updatedIni).toContain("load-mode = none");
+    expect(updatedIni).toContain("cache-ram = 8192");
     expect(updatedIni).toContain("reasoning-budget = 0");
+    expect(updatedIni).toContain("poll = 100");
+    expect(updatedIni).toContain("llama-bin-win-cpu-arm64\\llama-server.exe");
+    expect(updatedIni).not.toContain("llama-b13171-bin-win-opencl-adreno-arm64");
     expect(updatedIni).toContain(`[${modelId}-Quiet]`);
     expect(updatedIni).toContain("spec-type = draft-mtp");
-    expect(updatedIni).not.toContain("tensor-split = 95,5");
     expect(updatedIni).not.toContain("override-kv = tokenizer.ggml.pre=str:qwen35");
 
     const updatedGlobal = JSON.parse(fs.files.get(globalCfg)!);
     expect(updatedGlobal.provider.hexagon.models[modelId]).toBeDefined();
+    expect(updatedGlobal.provider.hexagon.models[modelId].name).toContain("(HTP0,GPUOpenCL)");
     expect(updatedGlobal.provider.hexagon.models[`${modelId}-Quiet`]).toBeDefined();
 
     const second = await reconcileCertifiedPresetsOnStartup({
@@ -172,6 +178,26 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
       globalConfigUpdated: false,
       matchedModelIds: [modelId],
     });
+
+    // Etichetta obsoleta "(GPUOpenCL)" in kilo.jsonc viene riallineata anche se l'INI e' gia' aggiornato
+    updatedGlobal.provider.hexagon.models[modelId].name = "Old Label (GPUOpenCL)";
+    fs.files.set(globalCfg, JSON.stringify(updatedGlobal));
+    const third = await reconcileCertifiedPresetsOnStartup({
+      iniPath,
+      configDir,
+      userHome,
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+      mkdir: fs.mkdir,
+    });
+    expect(third).toEqual({
+      hasCertifiedPresets: true,
+      iniUpdated: false,
+      globalConfigUpdated: true,
+      matchedModelIds: [modelId],
+    });
+    expect(JSON.parse(fs.files.get(globalCfg)!).provider.hexagon.models[modelId].name).toContain("(HTP0,GPUOpenCL)");
   });
 
   it("ritorna false quando INI manca, e' vuoto o non contiene modelli idonei", async () => {
@@ -217,13 +243,17 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
       [iniPath]: [
         `[${modelId}]`,
         "model = C:\\models\\Qwen4-35B-A3B-Q4_0.gguf",
-        "device = GPUOpenCL",
+        "device = HTP0,GPUOpenCL",
+        "tensor-split = 95,5",
         "ctx-size = 65536",
         "cache-type-k = f16",
         "cache-type-v = f16",
+        "load-mode = none",
+        "cache-ram = 8192",
         "override-tensor = ^(per_layer_token_embd|token_embd)\\.weight$=CPU",
         "reasoning-budget = 0",
         "cache-prompt = true",
+        "poll = 100",
         "",
         `[${modelId}-Quiet]`,
         "model = C:\\models\\Qwen4-35B-A3B-Q4_0.gguf",
@@ -231,6 +261,8 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
         "ctx-size = 65536",
         "cache-type-k = f16",
         "cache-type-v = f16",
+        "load-mode = none",
+        "cache-ram = 8192",
         "override-tensor = ^(per_layer_token_embd|token_embd)\\.weight$=CPU",
         "spec-type = draft-mtp",
         "spec-draft-n-max = 2",
@@ -292,7 +324,7 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     expect(resNoCfg.globalConfigUpdated).toBe(false);
   });
 
-  it("syncDiscoveredModelsToIni non sovrascrive un preset qwen4 riconciliato su GPUOpenCL e reconcile sincronizza il workspace INI", async () => {
+  it("syncDiscoveredModelsToIni non sovrascrive un preset qwen4 riconciliato su HTP0,GPUOpenCL 95,5 e reconcile sincronizza il workspace INI", async () => {
     const modelsDir = "C:\\models";
     const modelPath = join(modelsDir, "Qwen4-35B-A3B-Uncensored-Q4_0.gguf");
     const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
@@ -307,8 +339,7 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
         "",
         "[Qwen4-35B-A3B-Uncensored-Q4_0]",
         `model = ${modelPath}`,
-        "device = HTP0,GPUOpenCL",
-        "tensor-split = 95,5",
+        "device = GPUOpenCL",
         "ctx-size = 65536",
         "",
       ].join("\n"),
@@ -318,13 +349,31 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     const reconciled = await reconcileCertifiedPresetsOnStartup({
       iniPath,
       workspaceDir,
+      localAppData: "C:\\Users\\tester\\AppData\\Local",
       userHome: "C:\\Users\\no-binaries",
       exists: fs.exists,
       readFile: fs.readFile,
       writeFile: fs.writeFile,
     });
     expect(reconciled.iniUpdated).toBe(true);
-    expect(fs.files.get(wsIni)).toContain("device = GPUOpenCL");
+    expect(fs.files.get(wsIni)).toContain("device = HTP0,GPUOpenCL");
+    expect(fs.files.get(wsIni)).toContain("tensor-split = 95,5");
+    expect(fs.files.get(wsIni)).toContain("load-mode = none");
+    expect(fs.files.get(wsIni)).toContain("cache-ram = 8192");
+
+    // Verifica anche propagazione inversa (workspace -> %LOCALAPPDATA%\Hexagon\hexagon-models.ini)
+    const inverseIni = fs.files.get(wsIni)!;
+    fs.files.set(iniPath, "[*]\nflash-attn = on\n");
+    await reconcileCertifiedPresetsOnStartup({
+      iniPath: wsIni,
+      workspaceDir,
+      localAppData: "C:\\Users\\tester\\AppData\\Local",
+      userHome: "C:\\Users\\no-binaries",
+      exists: fs.exists,
+      readFile: fs.readFile,
+      writeFile: fs.writeFile,
+    });
+    expect(fs.files.get(iniPath)).toBe(inverseIni);
 
     const syncRes = await syncDiscoveredModelsToIni({
       modelsDir,
@@ -333,8 +382,7 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
         "Qwen4-35B-A3B-Uncensored-Q4_0": {
           modelId: "Qwen4-35B-A3B-Uncensored-Q4_0",
           status: "certified",
-          device: "HTP0,GPUOpenCL",
-          tensorSplit: "95,5",
+          device: "GPUOpenCL",
           contextWindow: 65536,
         },
       },
@@ -355,7 +403,9 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
       },
     });
     expect(syncRes.iniUpdated).toBe(false);
-    expect(fs.files.get(iniPath)).toContain("device = GPUOpenCL");
-    expect(fs.files.get(iniPath)).not.toContain("tensor-split = 95,5");
+    expect(fs.files.get(iniPath)).toContain("device = HTP0,GPUOpenCL");
+    expect(fs.files.get(iniPath)).toContain("tensor-split = 95,5");
+    expect(fs.files.get(iniPath)).toContain("load-mode = none");
+    expect(fs.files.get(iniPath)).toContain("cache-ram = 8192");
   });
 });

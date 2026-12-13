@@ -85,10 +85,12 @@ export interface LlamaSwapConfigOptions {
   includeDefaultAliases?: boolean;
   /** Globali INI [*] propagati a buildDirectArgs. */
   globals?: Record<string, string>;
-  /** Override tuning runtime (threads, batch, loadMode, opbatch, vtcm). */
+  /** Override tuning runtime (threads, batch, loadMode, cacheRam, opbatch, vtcm). */
   tuning?: RuntimeTuningConfig;
   /** Ambiente usato per risolvere eventuali HEXAGON_* (default: process.env). */
   env?: NodeJS.ProcessEnv;
+  /** Piattaforma target per il quoting `cmd:` (default: process.platform). */
+  platform?: NodeJS.Platform;
 }
 
 export interface LlamaSwapArgsOptions {
@@ -423,26 +425,44 @@ function formatYamlKey(key: string): string {
 }
 
 /**
- * Quota un argomento per la stringa `cmd:` di `llama-swap` (parsata da `go-shlex`):
- * lascia invariato `${PORT}`, mantiene leggibili flag/numeri semplici e racchiude
- * tra doppi apici con escape `\\` / `\"` percorsi Windows con spazi o backslash.
+ * Quota un argomento per la stringa `cmd:` di `llama-swap`:
+ * lascia invariato `${PORT}`, mantiene leggibili flag/numeri semplici e applica
+ * le regole `CommandLineToArgvW` su Windows (backslash letterale salvo prima di `"`
+ * o alla fine della stringa quotata) oppure l'escaping shlex POSIX altrove.
  */
-function quoteShellCommandArg(arg: string): string {
+export function quoteShellCommandArg(
+  arg: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (arg === "${PORT}") return "${PORT}";
   if (arg === "") return '""';
   if (/^[A-Za-z0-9_./:=,@+-]+$/.test(arg)) {
     return arg;
   }
+  if (platform !== "win32") {
+    let out = '"';
+    for (let i = 0; i < arg.length; i++) {
+      const ch = arg[i];
+      out += ch === "\\" || ch === '"' ? `\\${ch}` : ch;
+    }
+    out += '"';
+    return out;
+  }
   let out = '"';
+  let backslashes = 0;
   for (let i = 0; i < arg.length; i++) {
     const ch = arg[i];
-    if (ch === "\\" || ch === '"') {
-      out += `\\${ch}`;
+    if (ch === "\\") {
+      backslashes++;
+    } else if (ch === '"') {
+      out += `${"\\".repeat(backslashes * 2 + 1)}"`;
+      backslashes = 0;
     } else {
-      out += ch;
+      out += `${"\\".repeat(backslashes)}${ch}`;
+      backslashes = 0;
     }
   }
-  out += '"';
+  out += `${"\\".repeat(backslashes * 2)}"`;
   return out;
 }
 
@@ -610,7 +630,7 @@ export function renderLlamaSwapConfig(
       );
       const effectiveServerExe = model.serverExe ?? serverExe;
       const cmdString = [effectiveServerExe, ...directArgs]
-        .map((arg) => quoteShellCommandArg(arg))
+        .map((arg) => quoteShellCommandArg(arg, options.platform))
         .join(" ");
 
       const modelEnv = [

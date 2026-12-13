@@ -1285,13 +1285,15 @@ ctx-size = 32768
 
   it("formatIniHeader, renderModelsIni e syncDiscoveredModelsToIni supportano RuntimeTuningConfig ed env HEXAGON_*", async () => {
     const defaultIni = formatIniHeader("2026-11-28T00:00:00Z");
-    expect(defaultIni).toContain("load-mode = mmap");
+    expect(defaultIni).toContain("load-mode = none");
+    expect(defaultIni).toContain("cache-ram = 8192");
     expect(defaultIni).toContain("threads = 12");
     expect(defaultIni).not.toContain("cache-type-k");
     expect(defaultIni).not.toContain("cache-type-v");
 
     const customHeader = formatIniHeader("2026-11-28T00:00:00Z", {
       loadMode: "mmap",
+      cacheRam: 4096,
       threads: 8,
       threadsBatch: 6,
       batchSize: 2048,
@@ -1302,6 +1304,7 @@ ctx-size = 32768
       cacheTypeV: "q4_0",
     });
     expect(customHeader).toContain("load-mode = mmap");
+    expect(customHeader).toContain("cache-ram = 4096");
     expect(customHeader).toContain("threads = 8");
     expect(customHeader).toContain("threads-batch = 6");
     expect(customHeader).toContain("batch-size = 2048");
@@ -1320,11 +1323,13 @@ ctx-size = 32768
     expect(rendered).toContain("cache-type-k = q8_0");
     expect(rendered).toContain("cache-type-v = q8_0");
 
-    // Aggiorna [*] di un INI esistente tramite env HEXAGON_LOAD_MODE / HEXAGON_KV_CACHE_TYPE / HEXAGON_THREADS senza edit manuale
+    // Aggiorna [*] di un INI esistente tramite env HEXAGON_LOAD_MODE / HEXAGON_CACHE_RAM / HEXAGON_KV_CACHE_TYPE / HEXAGON_THREADS senza edit manuale
     const savedLoad = process.env.HEXAGON_LOAD_MODE;
+    const savedCacheRam = process.env.HEXAGON_CACHE_RAM;
     const savedKv = process.env.HEXAGON_KV_CACHE_TYPE;
     const savedThreads = process.env.HEXAGON_THREADS;
     process.env.HEXAGON_LOAD_MODE = "mmap";
+    process.env.HEXAGON_CACHE_RAM = "4096";
     process.env.HEXAGON_KV_CACHE_TYPE = "q8_0";
     process.env.HEXAGON_THREADS = "8";
     try {
@@ -1365,12 +1370,15 @@ ctx-size = 32768
       expect(res.iniUpdated).toBe(true);
       const updated = storage.get("/virtual/models/hexagon-models.ini")!;
       expect(updated).toContain("load-mode = mmap");
+      expect(updated).toContain("cache-ram = 4096");
       expect(updated).toContain("threads = 8");
       expect(updated).toContain("cache-type-k = q8_0");
       expect(updated).toContain("cache-type-v = q8_0");
     } finally {
       if (savedLoad === undefined) delete process.env.HEXAGON_LOAD_MODE;
       else process.env.HEXAGON_LOAD_MODE = savedLoad;
+      if (savedCacheRam === undefined) delete process.env.HEXAGON_CACHE_RAM;
+      else process.env.HEXAGON_CACHE_RAM = savedCacheRam;
       if (savedKv === undefined) delete process.env.HEXAGON_KV_CACHE_TYPE;
       else process.env.HEXAGON_KV_CACHE_TYPE = savedKv;
       if (savedThreads === undefined) delete process.env.HEXAGON_THREADS;
