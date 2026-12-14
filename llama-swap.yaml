@@ -296,8 +296,5 @@ groups:
       - "granite-4.2-8b-Q4_0"
       - "gemma-4-E2B-Q4_0"
       - "Spark-X2.5-4B-Q4_K_M"
-      - "MiniCPM5-2B-Q4_K_M"
-      - "LFM3-1.7B-QAD-Q4_0"
-      - "Qwen3.5-0.8B-Q4_0"
       - "gpt-oss-20b-Q4_0"
       - "LFM2.5-24B-A2B-QAD-Q4_0"
