@@ -32,7 +32,7 @@ macros:
 
 # Preset modelli ottimizzati per caso d'uso
 models:
-  # 1. QWEN4 35B A3B UNCENSORED — CODING & AGENTI (64k, thinking off, no mmproj, -cram 0 su 30 GiB)
+  # 1. QWEN4 35B A3B UNCENSORED — CODING & AGENTI (48k, thinking off, no mmproj, -cram 8192)
   "Qwen4-35B-A3B-Agent":
     aliases:
       - "hexagon/Qwen4-35B-A3B-Agent"
@@ -42,11 +42,11 @@ models:
       - "GGML_HEXAGON_OPBATCH=512"
       - "GGML_HEXAGON_VTCM_SIZE=8M"
     cmd: |
-      ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
+      ${srv-base} ${qwen4-hybrid} --cache-ram 8192 --cache-prompt
       -m "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
       --alias "Qwen4-35B-A3B-Agent"
-      --ctx-size 65536
-      --reasoning-budget 0
+      --ctx-size 49152
+      --reasoning-budget 0 --no-reasoning-preserve
       --temp 0.3 --top-p 0.9 --min-p 0.05 --repeat-penalty 1.05 --repeat-last-n 256 --presence-penalty 0.2
 
   # 2. QWEN4 35B A3B UNCENSORED — CHAT & REASONING (32k, thinking attivo, -cram 0 su 30 GiB)

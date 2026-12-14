@@ -5,7 +5,7 @@ model:
   default: Qwen4-35B-A3B-Agent
   provider: custom
   base_url: http://127.0.0.1:8080/v1
-  context_length: 65536
+  context_length: 49152
 
 auxiliary:
   model: Qwen3.5-0.8B-Helper
@@ -18,6 +18,53 @@ auxiliary:
     api_key: sk-local
   title_generation:
     enabled: true
+    model_upgrade_enabled: true
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  approval:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  mcp:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  memory_query_rewrite:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  background_review:
+    enabled: true
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  profile_describer:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  goal_judge:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  group_router:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  curator:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  monitor:
     provider: custom
     model: Qwen3.5-0.8B-Helper
     base_url: http://127.0.0.1:8080/v1
@@ -26,12 +73,21 @@ auxiliary:
 compression:
   enabled: true
   threshold: 0.70
+  threshold_tokens: 34000
   summary_model: Qwen3.5-0.8B-Helper
   summary_provider: custom
   summary_base_url: http://127.0.0.1:8080/v1
+
+delegation:
+  model: Qwen3.5-0.8B-Helper
+  provider: custom
+  base_url: http://127.0.0.1:8080/v1
+  api_key: sk-local
+  max_iterations: 20
 
 terminal:
   backend: local
 
 agent:
   tool_calling: openai
+  max_turns: 20
