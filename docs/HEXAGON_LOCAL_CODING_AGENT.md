@@ -53,17 +53,18 @@ This script:
 
 ## 3. Model Architecture (`llama-swap.yaml` + Hermes)
 
-- **Primary model (`Qwen4-35B-A3B-Agent`):** runs in the `snapdragon-exclusive` group (`swap: true`, `exclusive: true`) on `HTP0,GPUOpenCL` (`-ts 95,5`, `--ctx-size 65536`, `--jinja` for native OpenAI tool calling).
+- **Primary model (`Qwen4-35B-A3B-Agent`):** runs in the `snapdragon-exclusive` group (`swap: true`, `exclusive: true`) on `HTP0,GPUOpenCL` (`-ts 95,5`, `--ctx-size 49152`, `--cache-ram 8192`, `--reasoning-budget 0 --no-reasoning-preserve`, `--jinja` for native OpenAI tool calling, and anti-loop sampling `--temp 0.3 --repeat-penalty 1.05 --repeat-last-n 256 --presence-penalty 0.2`, no `--mmproj`).
 - **Secondary / Compression model (`Qwen3.5-0.8B-Helper`):** runs **strictly outside** `snapdragon-exclusive` on Oryon CPU (`--device none -ngl 0 -t 4 -fa on`, `--ctx-size 32768`, `--batch-size 1024 --ubatch-size 256`, `--temp 0.2`).
-  - *Why CPU-isolated:* placing `Qwen3.5-0.8B-Helper` on `HTP0` or inside `snapdragon-exclusive` would unload `Qwen4-35B-A3B-Agent` on every `auxiliary` or `compression` call, wiping the primary KV cache and risking DSP queue instability (`dspqueue_read failed`).
-- **Context compression:** configured in `%USERPROFILE%\.hermes\config.yaml` with `compression.enabled: true`, `threshold: 0.70`, `summary_model: Qwen3.5-0.8B-Helper`.
+  - *Why CPU-isolated:* placing `Qwen3.5-0.8B-Helper` on `HTP0` or inside `snapdragon-exclusive` would unload `Qwen4-35B-A3B-Agent` on every `auxiliary`, `delegation`, or `compression` call, wiping the primary KV cache and risking DSP queue instability (`dspqueue_read failed`).
+- **Context compression & turn caps:** configured in `%USERPROFILE%\.hermes\config.yaml` with `model.context_length: 49152`, `compression.enabled: true`, `threshold: 0.70`, `threshold_tokens: 34000`, `summary_model: Qwen3.5-0.8B-Helper`, `agent.max_turns: 20`, `delegation.max_iterations: 20`, and all `auxiliary.*` tasks (`compression`, `title_generation`, `approval`, `mcp`, `memory_query_rewrite`, `background_review`, `profile_describer`, `goal_judge`, `group_router`, `curator`, `monitor`) explicitly routed to `Qwen3.5-0.8B-Helper`.
+  - *Note (`< 64K` local context floor):* `hermes-agent` (`agent/agent_init.py`, `_enforce_minimum_context`) enforces a 64,000-token floor by default unless `model.context_length > 0` is explicitly configured for a local OpenAI-compatible server (`is_local_server`).
 
 ---
 
 ## 4. Windows Native Shell Compatibility
 
 On Windows 11 ARM64, Hermes executes shell commands via `subprocess` / PowerShell (not POSIX `pty`/`termios`).
-Use native PowerShell cmdlets (`Get-ChildItem`, `Select-String`, `Get-Content`, `Test-Path`, `;`) instead of Unix utilities (`grep`, `sed`, `awk`, `&&`). See [hermes/SYSTEM_PROMPT_WINDOWS_ARM64.md](../hermes/SYSTEM_PROMPT_WINDOWS_ARM64.md).
+Use native PowerShell cmdlets (`Get-ChildItem`, `Select-String`, `Get-Content`, `Test-Path`, `;`) instead of Unix utilities (`grep`, `sed`, `awk`, `&&`), never suppress `stderr` or stack traces, stop after 2 identical consecutive failures to diagnose root causes, and truncate long terminal outputs (`Select-Object -First 60` / `-Last 60`). See [AGENTS.md](../AGENTS.md) and [hermes/SYSTEM_PROMPT_WINDOWS_ARM64.md](../hermes/SYSTEM_PROMPT_WINDOWS_ARM64.md).
 
 ---
 
