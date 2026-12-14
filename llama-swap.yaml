@@ -47,7 +47,7 @@ models:
       --alias "Qwen4-35B-A3B-Agent"
       --ctx-size 65536
       --reasoning-budget 0
-      --temp 0.2 --top-p 0.9 --min-p 0.05
+      --temp 0.3 --top-p 0.9 --min-p 0.05 --repeat-penalty 1.05 --repeat-last-n 256 --presence-penalty 0.2
 
   # 2. QWEN4 35B A3B UNCENSORED — CHAT & REASONING (32k, thinking attivo, -cram 0 su 30 GiB)
   "Qwen4-35B-A3B-Uncensored-Q4_0":
