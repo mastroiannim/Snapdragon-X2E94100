@@ -1,0 +1,37 @@
+# Configurazione Hermes Agent nativa Windows ARM64 (Snapdragon X2 Elite)
+# Modello primario su NPU Hexagon + GPUOpenCL (95,5) e helper isolato su CPU
+
+model:
+  default: Qwen4-35B-A3B-Agent
+  provider: custom
+  base_url: http://127.0.0.1:8080/v1
+  context_length: 65536
+
+auxiliary:
+  model: Qwen3.5-0.8B-Helper
+  provider: custom
+  base_url: http://127.0.0.1:8080/v1
+  compression:
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+  title_generation:
+    enabled: true
+    provider: custom
+    model: Qwen3.5-0.8B-Helper
+    base_url: http://127.0.0.1:8080/v1
+    api_key: sk-local
+
+compression:
+  enabled: true
+  threshold: 0.70
+  summary_model: Qwen3.5-0.8B-Helper
+  summary_provider: custom
+  summary_base_url: http://127.0.0.1:8080/v1
+
+terminal:
+  backend: local
+
+agent:
+  tool_calling: openai

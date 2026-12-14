@@ -23,7 +23,10 @@ benchmark-logs/
 models/
 *.gguf
 
-# Plugin Kilo (plugins/hexagon-runtime): dipendenze, build e coverage
+# Runtime Hexagon (plugins/hexagon-runtime): dipendenze, build e coverage
 node_modules/
 plugins/*/dist/
 plugins/*/coverage/
+
+# Ambiente virtuale Python ARM64 per Hermes Agent
+.venv/

@@ -73,7 +73,6 @@ import {
   type HeavyMoePolicy,
   type RuntimeTuningConfig,
 } from "./tuning.js";
-import { validateKiloConfig } from "./validate.js";
 
 export interface ParsedFlags {
   hasWorkspace: boolean;
@@ -1015,25 +1014,6 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "validate") {
-    const configPath = flags.configPath ?? join(activeWorkspace, "kilo.json");
-    const result = await validateKiloConfig(configPath, { portable: flags.portable });
-    if (flags.json) {
-      console.log(JSON.stringify(result, null, 2));
-    } else if (result.valid) {
-      console.log("Configurazione kilo.json VALIDA e conforme alle regole di sicurezza offline.");
-    } else {
-      console.log("Errori rilevati in kilo.json:");
-      for (const issue of result.issues) {
-        console.log(` - ${issue}`);
-      }
-    }
-    if (!result.valid) {
-      process.exitCode = 1;
-    }
-    return;
-  }
-
   if (command === "plan") {
     const plan = await buildLaunchPlan(flags, activeWorkspace);
     console.log(JSON.stringify(plan, null, 2));
@@ -1041,7 +1021,7 @@ async function main(): Promise<void> {
   }
 
   console.error(
-    `Comando sconosciuto: ${command}. Comandi disponibili: setup, sync, llama-swap, status, validate, plan`,
+    `Comando sconosciuto: ${command}. Comandi disponibili: setup, sync, llama-swap, status, plan`,
   );
   process.exit(1);
 }

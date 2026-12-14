@@ -9,4 +9,3 @@ coverage/
 tests/
 tsconfig.json
 vitest.config.ts
-kilo.json

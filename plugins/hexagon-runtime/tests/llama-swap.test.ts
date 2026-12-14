@@ -3,9 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeBackend, resolveBackendConfig } from "../src/backend.js";
-import { runBootstrapCycle } from "../src/bootstrap.js";
 import type { DiscoveredModel } from "../src/discovery.js";
-import { bootstrapRuntime, createHexagonHooks } from "../src/index.js";
+import { bootstrapRuntime, runBootstrapCycle } from "../src/bootstrap.js";
 import {
   buildLlamaSwapArgs,
   DEFAULT_HEAVY_MODEL_THRESHOLD_GB,
@@ -36,9 +35,7 @@ import {
   restartServer,
   stopServer,
 } from "../src/process.js";
-import { createHexagonTools } from "../src/tools.js";
 import type { SpawnFn } from "../src/types.js";
-import { validateKiloConfig } from "../src/validate.js";
 import { startModelWatcher } from "../src/watcher.js";
 import {
   ALL_RUNTIME_FILES,
@@ -1167,7 +1164,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     expect(res.loadedModels).toEqual(["Model-Dense-9B-Q4_0"]);
   });
 
-  it("bootstrapRuntime, runBootstrapCycle, watcher, tools e hooks funzionano end-to-end con orchestrator llama-swap e validateKiloConfig resta valido", async () => {
+  it("bootstrapRuntime, runBootstrapCycle e watcher funzionano end-to-end con orchestrator llama-swap", async () => {
     const binPath = "D:/llama-bin";
     const swapExe = "C:/tools/llama-swap.exe";
     const swapConfigPath = "/virtual/repo/llama-swap.yaml";
@@ -1286,10 +1283,14 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
       d.includes("models") ? ["Model-MoE-24B-Q4_K_M.gguf", "Model-Small-2B-Q4_K_M.gguf"] : [];
 
     // 1. Bootstrap completo con orchestrator llama-swap
-    const bootRes = await bootstrapRuntime({
+    const bootRes = await runBootstrapCycle({
       workspaceDir: "/virtual/repo",
       backend: "llamacpp-native",
       binPath,
+      runtimeDir: binPath,
+      geniexDir: "/virtual/genie",
+      geniexExe: "/virtual/genie/geniex.exe",
+      serverExe: `${binPath}/llama-server.exe`,
       modelsDir,
       iniPath,
       configDir: "/virtual/cfg",
@@ -1324,51 +1325,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     expect(writtenYaml).toContain("heavy:");
     expect(writtenYaml).toContain("small:\n    persistent: true");
 
-    // kilo.json continua a validare senza modifiche allo schema
-    const valRes = await validateKiloConfig(kiloPath, {
-      exists,
-      readFile,
-      isDirectory: async () => false,
-    });
-    expect(valRes.valid).toBe(true);
-    expect(valRes.issues).toEqual([]);
-
-    // 2. Tools con orchestrator: "llama-swap"
-    const tools = createHexagonTools({
-      workspaceDir: "/virtual/repo",
-      backend: "llamacpp-native",
-      binPath,
-      modelsDir,
-      iniPath,
-      configDir: "/virtual/cfg",
-      registryPath: "/virtual/reg.json",
-      orchestrator: "llama-swap",
-      llamaSwapExe: swapExe,
-      llamaSwapConfigPath: swapConfigPath,
-      fetch,
-      exec,
-      spawn,
-      exists,
-      readFile,
-      writeFile,
-      listDir,
-      parseGguf,
-      mkdir: async () => {},
-      sleep: async () => {},
-      now: () => 0,
-    });
-    const statusJson = JSON.parse(await tools.hexagon_status.execute({}, undefined as never));
-    expect(statusJson.orchestrator).toBe("llama-swap");
-    expect(statusJson.router.ready).toBe(true);
-
-    const syncJson = JSON.parse(await tools.hexagon_sync.execute({}, undefined as never));
-    expect(syncJson.orchestrator).toBe("llama-swap");
-
-    const restartJson = JSON.parse(await tools.hexagon_restart.execute({}, undefined as never));
-    expect(restartJson.restarted).toBe(true);
-    expect(restartJson.stopped).toBe(true);
-
-    // 3. Watcher aggiorna llama-swap.yaml e sfrutta --watch-config senza uccidere llama-swap
+    // 2. Watcher aggiorna llama-swap.yaml e sfrutta --watch-config senza uccidere llama-swap
     storage.delete(swapConfigPath);
     const watcher = startModelWatcher({
       modelsDir,
@@ -1477,7 +1434,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     });
     expect(safeCycle.orchestrator).toBe("llama-swap");
 
-    // 5. resolveBackendConfig con orchestrator e createHexagonHooks con orchestrator llama-swap
+    // 5. resolveBackendConfig con orchestrator llama-swap
     const resolvedCfg = await resolveBackendConfig({
       orchestrator: "llama-swap",
       env: { HEXAGON_LLAMA_SWAP_EXE: swapExe },
@@ -1486,14 +1443,6 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     });
     expect(resolvedCfg.orchestrator).toBe("llama-swap");
     expect(resolvedCfg.llamaSwapExe).toBe(swapExe);
-
-    const hooks = createHexagonHooks({
-      workspaceDir: "/virtual/repo",
-      orchestrator: "llama-swap",
-      llamaSwapExe: swapExe,
-      llamaSwapConfigPath: swapConfigPath,
-    });
-    expect(hooks.tool?.hexagon_sync).toBeDefined();
 
     // 6. GeniexGraftBackend con geniex-graft + orchestrator: "llama-swap" su sync fallito ripristina llama-swap
     let graftRunning = true;

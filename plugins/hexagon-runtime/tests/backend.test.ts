@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Hooks } from "@kilocode/plugin";
 import {
   assertLoopbackHost,
   createRuntimeBackend,
@@ -16,14 +15,11 @@ import {
   resolveBackendConfig,
   RUNTIME_BACKEND_KINDS,
 } from "../src/backend.js";
-import { runBootstrapCycle } from "../src/bootstrap.js";
+import { bootstrapRuntime, runBootstrapCycle } from "../src/bootstrap.js";
 import { buildHexagonProvider, installProviderConfig } from "../src/config.js";
 import { collectStatus } from "../src/health.js";
-import { bootstrapRuntime, createHexagonHooks } from "../src/index.js";
 import { defaultPaths } from "../src/process.js";
-import { createHexagonTools } from "../src/tools.js";
 import type { SpawnFn } from "../src/types.js";
-import { validateKiloConfig } from "../src/validate.js";
 import {
   ALL_RUNTIME_FILES,
   fakeResponse,
@@ -36,8 +32,6 @@ import {
   routerResponse,
 } from "./helpers.js";
 
-type EventInput = Parameters<NonNullable<Hooks["event"]>>[0]["event"];
-type ConfigInput = Parameters<NonNullable<Hooks["config"]>>[0];
 
 const savedEnvBackend = process.env.HEXAGON_BACKEND;
 const savedEnvBinPath = process.env.HEXAGON_BIN_PATH;
@@ -934,10 +928,14 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
       return spawnBase(cmd, args, opts);
     };
 
-    const res = await bootstrapRuntime({
+    const res = await runBootstrapCycle({
       workspaceDir: "/virtual/repo",
       backend: "llamacpp-native",
       binPath,
+      runtimeDir: binPath,
+      geniexDir: "/virtual/genie",
+      geniexExe: "/virtual/genie/geniex.exe",
+      serverExe: `${binPath}/llama-server.exe`,
       modelsDir: "/virtual/models",
       iniPath: "/virtual/repo/hexagon-models.ini",
       configDir: "/virtual/cfg",
@@ -1034,71 +1032,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     expect(parsedKilo.model).toBe("hexagon/GenieX-Model-8B");
   });
 
-  it("createHexagonTools espone backend in hexagon_status e gestisce sync/restart/bench/qualify/setup", async () => {
-    const files = memoryFiles({
-      "/virtual/repo/kilo.json": JSON.stringify({
-        provider: {
-          hexagon: {
-            options: {
-              baseURL: "http://127.0.0.1:19400/v1",
-              apiKey: "local",
-              backend: "geniex-native",
-            },
-          },
-        },
-      }),
-    });
-    const { fn: exec } = recordingExec(() => okExec(GENIEX_VERSION_OUTPUT));
-    const { fn: fetch } = recordingFetch((call) => {
-      if (call.url.endsWith("/v1/models")) {
-        return fakeResponse(200, { object: "list", data: [{ id: "GenieX-Model-A" }] });
-      }
-      return fakeResponse(200, { status: "ok" });
-    });
-
-    const tools = createHexagonTools({
-      fetch,
-      exec,
-      readFile: files.readFile,
-      writeFile: files.writeFile,
-      exists: async (p) => (p.endsWith("geniex.exe") ? true : files.exists(p)),
-      mkdir: async () => {},
-      workspaceDir: "/virtual/repo",
-      configDir: "/virtual/cfg",
-      registryPath: "/virtual/reg.json",
-    });
-
-    const status = JSON.parse(await tools.hexagon_status.execute({}, undefined as never));
-    expect(status.backend).toBe("geniex-native");
-    expect(status.router.port).toBe(19400);
-    expect(status.router.ready).toBe(true);
-    expect(status.loadedModels).toEqual(["GenieX-Model-A"]);
-    expect(status.runtime.endpointReady).toBe(true);
-
-    const syncOut = JSON.parse(await tools.hexagon_sync.execute({}, undefined as never));
-    expect(syncOut.backend).toBe("geniex-native");
-    expect(syncOut.updated).toBe(false);
-    expect(syncOut.catalog.addedModels).toEqual(["GenieX-Model-A"]);
-
-    const restartOut = JSON.parse(await tools.hexagon_restart.execute({}, undefined as never));
-    expect(restartOut.backend).toBe("geniex-native");
-    expect(restartOut.stopped).toBe(false);
-    expect(restartOut.restarted).toBe(false);
-
-    const benchOut = JSON.parse(await tools.hexagon_bench.execute({}, undefined as never));
-    expect(benchOut.error).toContain("non supportato dal backend 'geniex-native'");
-
-    const qualOut = JSON.parse(
-      await tools.hexagon_qualify.execute({ model: "GenieX-Model-A" }, undefined as never),
-    );
-    expect(qualOut.error).toContain("non supportato dal backend 'geniex-native'");
-
-    const setupOut = JSON.parse(
-      await tools.hexagon_setup.execute({ workspace: true }, undefined as never),
-    );
-    expect(setupOut.backend).toBe("geniex-native");
-  });
-
   it("collectStatus con backend geniex-native gestisce /health down o 404 con /v1/models attivo", async () => {
     const statusModelsOnly = await collectStatus({
       backend: "geniex-native",
@@ -1125,75 +1058,7 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     expect(statusAllDown.error).toBe("ECONNREFUSED");
   });
 
-  it("createHexagonHooks: config e event hook usano geniex-native e llamacpp-native", async () => {
-    const { fn: exec } = recordingExec(() => okExec(GENIEX_VERSION_OUTPUT));
-    const { fn: fetch } = recordingFetch((call) => {
-      if (call.url.endsWith("/v1/models")) {
-        return fakeResponse(200, { object: "list", data: [{ id: "GenieX-Live-1" }] });
-      }
-      return fakeResponse(200, { status: "ok" });
-    });
-
-    const watcherFactory = vi.fn(() => ({ stop: vi.fn(), checkNow: vi.fn(async () => []) }));
-    const watchdogFactory = vi.fn(() => ({ stop: vi.fn(), running: true }));
-
-    const hooks = createHexagonHooks({
-      workspaceDir: "/virtual/repo",
-      backend: "geniex-native",
-      host: "localhost",
-      port: 19777,
-      startWatchdogFn: watchdogFactory,
-      startModelWatcherFn: watcherFactory,
-      deps: {
-        exec,
-        fetch,
-        exists: async (p) => p.endsWith("geniex.exe"),
-        readFile: async () => "",
-        writeFile: async () => {},
-        sleep: async () => {},
-        now: () => 0,
-      },
-    });
-
-    const cfgInput = {} as ConfigInput;
-    await hooks.config!(cfgInput);
-    expect(cfgInput.provider?.hexagon?.options?.baseURL).toBe("http://localhost:19777/v1");
-    expect(cfgInput.provider?.hexagon?.models?.["GenieX-Live-1"]).toBeDefined();
-    expect(cfgInput.model).toBe("hexagon/GenieX-Live-1");
-
-    await hooks.event!({ event: { type: "session.created" } as EventInput });
-    await new Promise((r) => setTimeout(r, 15));
-    // Su geniex-native restano disattivati sia il watchdog di recovery sia il model watcher locale
-    expect(watchdogFactory).not.toHaveBeenCalled();
-    expect(watcherFactory).not.toHaveBeenCalled();
-    await hooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
-
-    // Su llamacpp-native il watchdog viene avviato e sonda /health
-    const llamaWatchdog = vi.fn(() => ({ stop: vi.fn(), running: true }));
-    const llamaHooks = createHexagonHooks({
-      workspaceDir: "/virtual/repo",
-      backend: "llamacpp-native",
-      binPath: "D:/llama-bin",
-      bootstrap: async () => undefined,
-      disableModelWatcher: true,
-      startWatchdogFn: llamaWatchdog,
-      deps: {
-        exec,
-        fetch,
-        exists: async () => true,
-        readFile: async () => "",
-        writeFile: async () => {},
-        sleep: async () => {},
-        now: () => 0,
-      },
-    });
-    await llamaHooks.event!({ event: { type: "session.created" } as EventInput });
-    await vi.waitFor(() => expect(llamaWatchdog).toHaveBeenCalledTimes(1));
-    expect(await llamaWatchdog.mock.calls[0][0].probe()).toBe("ready");
-    await llamaHooks.event!({ event: { type: "server.instance.disposed" } as EventInput });
-  });
-
-  it("buildHexagonProvider, installProviderConfig e validateKiloConfig mantengono loopback su tutti i backend", async () => {
+  it("buildHexagonProvider e installProviderConfig mantengono loopback su tutti i backend", async () => {
     const prov = buildHexagonProvider(undefined, {
       host: "::1",
       port: 19888,
@@ -1237,77 +1102,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     expect(updatedCfg.provider.hexagon.options.baseURL).toBe("http://127.0.0.1:19888/v1");
     expect(updatedCfg.provider.hexagon.options.backend).toBe("llamacpp-native");
     expect(updatedCfg.provider.hexagon.options.binPath).toBe("C:/llama-bin");
-
-    // Validazione loopback su tutti i backend + reject backend/binPath invalidi
-    for (const backend of RUNTIME_BACKEND_KINDS) {
-      const ok = await validateKiloConfig("/v/kilo.json", {
-        exists: async () => true,
-        isDirectory: async () => false,
-        readFile: async () =>
-          JSON.stringify({
-            provider: {
-              hexagon: {
-                npm: "@ai-sdk/openai-compatible",
-                options: {
-                  baseURL: "http://127.0.0.1:18803/v1",
-                  backend,
-                  ...(backend === "llamacpp-native" ? { binPath: "C:/llama" } : {}),
-                },
-              },
-            },
-            model: "hexagon/m1",
-            small_model: "hexagon/m1",
-            permission: { edit: "ask" },
-          }),
-      });
-      expect(ok.valid).toBe(true);
-
-      const badLoopback = await validateKiloConfig("/v/kilo.json", {
-        exists: async () => true,
-        isDirectory: async () => false,
-        readFile: async () =>
-          JSON.stringify({
-            provider: {
-              hexagon: {
-                npm: "@ai-sdk/openai-compatible",
-                options: {
-                  baseURL: "http://192.168.1.10:18803/v1",
-                  backend,
-                },
-              },
-            },
-            model: "hexagon/m1",
-            small_model: "hexagon/m1",
-            permission: { edit: "ask" },
-          }),
-      });
-      expect(badLoopback.valid).toBe(false);
-      expect(badLoopback.issues.some((i) => i.includes("loopback"))).toBe(true);
-    }
-
-    const badMeta = await validateKiloConfig("/v/kilo.json", {
-      exists: async () => true,
-      isDirectory: async () => false,
-      readFile: async () =>
-        JSON.stringify({
-          provider: {
-            hexagon: {
-              npm: "@ai-sdk/openai-compatible",
-              options: {
-                baseURL: "http://127.0.0.1:18803/v1",
-                backend: "unknown-backend",
-                binPath: "   ",
-              },
-            },
-          },
-          model: "hexagon/m1",
-          small_model: "hexagon/m1",
-          permission: { edit: "ask" },
-        }),
-    });
-    expect(badMeta.valid).toBe(false);
-    expect(badMeta.issues.some((i) => i.includes("options.backend"))).toBe(true);
-    expect(badMeta.issues.some((i) => i.includes("options.binPath"))).toBe(true);
   });
 
   it("copre edge case resolveBackendConfig, fallback Unix llamacpp-native, geniex-native warm-up/sync e bootstrap object", async () => {
@@ -1460,18 +1254,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
       }),
     ).rejects.toThrow(/write denied/);
 
-    // tools con oggetto RuntimeBackend diretto (copre ramo deps.backend === "object")
-    const objTools = createHexagonTools({
-      backend: explicitBackend,
-      fetch: async () => fakeResponse(200, { status: "ok", object: "list", data: [] }),
-      exec: async () => okExec(GENIEX_VERSION_OUTPUT),
-      readFile: async () => "",
-      exists: async () => true,
-      workspaceDir: "/virtual/repo",
-    });
-    const objStatus = JSON.parse(await objTools.hexagon_status.execute({}, undefined as never));
-    expect(objStatus.backend).toBe("geniex-native");
-
     // 5. buildHexagonProvider con registry incompatible su geniex-native e certified con device/context
     const customProv = buildHexagonProvider(undefined, {
       backend: "geniex-native",
@@ -1603,8 +1385,12 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     );
     const { fn: fetch } = recordingFetch((call) => routerResponse(call.url));
 
-    await bootstrapRuntime({
+    await runBootstrapCycle({
       workspaceDir: "/virtual/repo",
+      runtimeDir: "/virtual/llama-bin-win-cpu-arm64",
+      geniexDir: "/virtual/genie",
+      geniexExe: "/virtual/genie/geniex.exe",
+      serverExe: "/virtual/llama-bin-win-cpu-arm64/llama-server.exe",
       modelsDir: "/virtual/models",
       iniPath: "/virtual/repo/hexagon-models.ini",
       configDir: "/virtual/cfg",
@@ -1659,24 +1445,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
         },
       }),
     });
-    const toolsIso = createHexagonTools({
-      fetch,
-      exec,
-      readFile: scopedFiles.readFile,
-      writeFile: scopedFiles.writeFile,
-      exists: scopedFiles.exists,
-      mkdir: async () => {},
-      workspaceDir: "/virtual/ws-iso",
-      configDir: "/virtual/cfg-iso",
-      iniPath: "/virtual/missing.ini",
-      registryPath: "/virtual/missing-reg.json",
-    });
-    await toolsIso.hexagon_setup.execute({ workspace: false }, undefined as never);
-    const updatedGlobalIso = JSON.parse(scopedFiles.map.get("/virtual/cfg-iso/kilo.jsonc")!);
-    expect(updatedGlobalIso.provider.hexagon.options.binPath).toBeUndefined();
-    expect(updatedGlobalIso.provider.hexagon.options.backend).toBeUndefined();
-    expect(updatedGlobalIso.provider.hexagon.options.orchestrator).toBeUndefined();
-    expect(updatedGlobalIso.provider.hexagon.options.llamaSwapExe).toBeUndefined();
   });
 
   it("runBootstrapCycle rispetta HEXAGON_BIN_PATH e binPath da kilo.json senza options.binPath esplicito e aggiorna serverExe", async () => {

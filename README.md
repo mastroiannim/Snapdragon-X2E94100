@@ -1,41 +1,46 @@
 # llama.cpp on Windows ARM64 / Snapdragon (Hexagon NPU + Adreno GPU)
 
-Experimental integration for running **any GGUF model offline** with `llama.cpp` across Oryon CPU, Adreno GPU (`GPUOpenCL`), and Hexagon NPU (`HTP0`), via the **Kilo Code** plugin (`@hexagon/kilo-plugin` in [plugins/hexagon-runtime/](plugins/hexagon-runtime/package.json)) and PowerShell helpers. This is not an official product and is not supported by Qualcomm or Kilo Code.
+Local offline inference and coding-agent stack for **Windows 11 ARM64 (Snapdragon X2 Elite)** across Oryon CPU, Adreno GPU (`GPUOpenCL`), and Hexagon NPU (`HTP0`), combining **Hermes Agent** (native Windows ARM64 Python), **`llama-swap`**, and **GenieX (`llama-server.exe`)**.
 
-The project is **100% model-agnostic**: it inspects the binary header of `.gguf` files on disk (architecture, quantization, size, layers, MoE, Sliding Window Attention, multi-shard splits, and pre-tokenizer) against [hardware-policy.json](plugins/hexagon-runtime/assets/hardware-policy.json) to compute optimal hardware allocation without static model lists.
+The runtime planner in [plugins/hexagon-runtime/](plugins/hexagon-runtime/package.json) inspects `.gguf` binary headers against [hardware-policy.json](plugins/hexagon-runtime/assets/hardware-policy.json) to compute optimal hardware allocation without static model lists, while [llama-swap.yaml](llama-swap.yaml) provides curated presets for `Qwen4-35B-A3B-Agent` (NPU/GPU hybrid `95,5`) and `Qwen3.5-0.8B-Helper` (CPU-isolated auxiliary/compression model).
 
 - **Operational guide (setup, backends, tools, tuning):** [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md)
 - **Hardware compatibility contract & policy:** [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
+- **Hermes Windows ARM64 templates:** [hermes/config.yaml](hermes/config.yaml), [hermes/env.template](hermes/env.template), [hermes/SYSTEM_PROMPT_WINDOWS_ARM64.md](hermes/SYSTEM_PROMPT_WINDOWS_ARM64.md)
 
-## Quickstart
-
-Both modes run 100% locally on `http://127.0.0.1:18803/v1` with strict loopback enforcement:
+## Quickstart (Native Windows ARM64 — No WSL2)
 
 ### Prerequisites
 
 - **Windows 11 ARM64** on a supported Qualcomm Snapdragon SoC with working NPU (MCDM/FastRPC) and OpenCL drivers.
-- **Node.js (v20+)** (required for both `@hexagon/kilo-plugin` and `launch-hexagon.ps1` via `cli.js plan`).
-- **At least one `.gguf` file** in `%USERPROFILE%\.cache\geniex\models` or any custom directory via `--models-dir` / `-ModelsDir` / `HEXAGON_MODELS_DIR`.
-- **Inference runtime:** `geniex-graft` *(default, requires Qualcomm GenieX CLI)*, `llamacpp-native` *(standalone `llama.cpp` ARM64 build)*, or `geniex-native` *(external GenieX OpenAI-compatible loopback endpoint)*.
-- **For Kilo Code mode:** **Kilo Code CLI** (`kilo` / `kilo.cmd` from `@kilocode/cli` in `PATH`).
+- **Python ARM64** (`python -c "import platform; assert platform.machine() == 'ARM64'"`) for Hermes Agent (`.venv`).
+- **Node.js (v20+)** (required for `launch-hexagon.ps1` and `@hexagon/runtime` CLI).
+- **GenieX + `llama-server.exe`** in `%USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64` and **`llama-swap.exe`** in `%LOCALAPPDATA%\Hexagon\llama-swap.exe`.
+- **GGUF models** in `%USERPROFILE%\.cache\geniex\models` (or custom directory via `HEXAGON_MODELS_DIR`).
 
-### Option A — Local Coding Agent with Kilo Code
+### Option A — Local Coding Agent with Hermes Agent (Native Windows ARM64)
 
 ```powershell
-cd plugins\hexagon-runtime
-npm install
-npm run build
-cd ..\..
+# 1. Verifica prerequisiti, crea .venv ARM64, installa hermes-agent (se -HermesRepoDir fornito)
+#    e genera %USERPROFILE%\.hermes\.env + %USERPROFILE%\.hermes\config.yaml
+.\setup-hermes.ps1 -HermesRepoDir C:\path\to\hermes-agent -VerifyOffline
 
-.\setup-kilo.ps1 -VerifyOffline
-.\launch-kilo.ps1        # or double-click launch-kilo.bat
+# 2. Avvia l'orchestratore llama-swap (127.0.0.1:8080)
+.\llama-server-all.bat
+
+# 3. In un secondo terminale, avvia Hermes Agent nativo
+.\launch-hermes.ps1
 ```
 
-### Option B — Standalone OpenAI-Compatible Server
+- **Modello primario (`model.default`):** `Qwen4-35B-A3B-Agent` (`HTP0,GPUOpenCL 95,5`, `--ctx-size 65536`, `--jinja` OpenAI tool calling).
+- **Modello secondario (`auxiliary.model` e `compression.summary_model`):** `Qwen3.5-0.8B-Helper` isolato su CPU (`--device none -ngl 0 -t 4`, `--ctx-size 32768`), **fuori** dal gruppo `snapdragon-exclusive` per non scaricare mai la KV cache del modello primario dall'NPU.
+- **Compressione automatica:** `compression.enabled: true` con `threshold: 0.70`.
+
+### Option B — Standalone OpenAI-Compatible Server & Utilities
 
 ```powershell
-.\launch-hexagon.ps1                                 # Direct mode
-.\llama-server-all.bat                               # llama-swap multi-binary orchestrator (fallback: Router)
+.\launch-hexagon.ps1                                 # Direct mode (llama-server.exe)
+.\llama-server-all.bat                               # llama-swap orchestrator (default 127.0.0.1:8080)
 .\launch-hexagon.ps1 -Mode Router                    # Standalone llama-server Router mode
 .\launch-hexagon.ps1 -ListOnly                       # Inventory & planned hardware profiles
 .\sync-geniex.ps1                                    # Read-only runtime alignment check (-Apply to sync)
@@ -47,18 +52,12 @@ See [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md) for
 ## Architecture (GGML Hexagon Backend)
 
 ```text
-GGUF -> llama-server.exe / GGML
-                 |
-                 v
-    ggml-hexagon.dll (ARM64 host)
-                 |
-         stub / FastRPC interface
-                 |
-           skel & dispatcher
-                 |
-    libggml-htp-vNN.so (HTP kernels)
-                 |
-            Hexagon NPU
+Hermes Agent (Python ARM64 .venv)
+         |  http://127.0.0.1:8080/v1 (OpenAI tool calling)
+         v
+llama-swap.exe (llama-swap.yaml)
+   ├── [snapdragon-exclusive] Qwen4-35B-A3B-Agent -> llama-server.exe (HTP0 + GPUOpenCL)
+   └── [CPU isolated]         Qwen3.5-0.8B-Helper -> llama-server.exe (--device none -ngl 0)
 ```
 
 ## Primary References

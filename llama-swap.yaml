@@ -1,0 +1,303 @@
+# Impostazioni globali
+healthCheckTimeout: 180
+logLevel: info
+sendLoadingState: true
+includeAliasesInList: true
+
+# Macro modulari
+macros:
+  # Binario reale llama-server.exe (commit 56354d9, grafted con i runtime GenieX) e cache modelli
+  "llama-bin": '${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64\llama-server.exe'
+  "models-dir": '${env.USERPROFILE}\.cache\geniex\models'
+
+  # Tuning CPU/runtime per Snapdragon X2 Elite (12 Prime core 6-17, nessuna mmap ridondante)
+  "srv-base": >
+    "${llama-bin}" --host 127.0.0.1 --port ${PORT}
+    --jinja --slots --metrics
+    -np 1 -lm none -fit off --context-shift
+    --batch-size 4096 --ubatch-size 512
+    -t 12 -tb 12 -Cr 6-17 -Crb 6-17 --cpu-strict 1 --cpu-strict-batch 1
+
+  # Backend NPU compatti (<= 6 GB: 100% NPU HTP0, KV f16 per evitare il degrado di q8_0 su HTP0)
+  "npu-compact": "--device HTP0 -ngl 999 -fa on -ctk f16 -ctv f16"
+
+  # Backend GPU Adreno (MoE <= 13.5 GB e lfm2moe: evita split ibridi 80/20 e crash 0xC0000005 su lfm2moe)
+  "gpu-moe": "--device GPUOpenCL -ngl 999 -fa on -ctk f16 -ctv f16"
+
+  # Profilo ibrido certificato Qwen4-35B-A3B Q4_0 (HTP0 + coda GPUOpenCL 95,5, embedding CPU, KV f16)
+  "qwen4-hybrid": >
+    --device HTP0,GPUOpenCL -ts 95,5 -ngl 999 --poll 100
+    -ot "^(per_layer_token_embd|token_embd)\.weight$=CPU"
+    -fa on -ctk f16 -ctv f16
+
+# Preset modelli ottimizzati per caso d'uso
+models:
+  # 1. QWEN4 35B A3B UNCENSORED — CODING & AGENTI (64k, thinking off, no mmproj, -cram 0 su 30 GiB)
+  "Qwen4-35B-A3B-Agent":
+    aliases:
+      - "hexagon/Qwen4-35B-A3B-Agent"
+    ttl: 900
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
+      -m "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
+      --alias "Qwen4-35B-A3B-Agent"
+      --ctx-size 65536
+      --reasoning-budget 0
+      --temp 0.2 --top-p 0.9 --min-p 0.05
+
+  # 2. QWEN4 35B A3B UNCENSORED — CHAT & REASONING (32k, thinking attivo, -cram 0 su 30 GiB)
+  "Qwen4-35B-A3B-Uncensored-Q4_0":
+    aliases:
+      - "hexagon/Qwen4-35B-A3B-Uncensored-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
+      -m "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
+      --alias "Qwen4-35B-A3B-Uncensored-Q4_0"
+      --ctx-size 32768
+      --temp 0.7 --top-p 0.9 --min-p 0.05
+
+  # 3. QWEN4 35B A3B UNCENSORED — VISION / MULTIMODALE (carica mmproj f16 solo su richiesta)
+  "Qwen4-35B-A3B-Vision":
+    aliases:
+      - "hexagon/Qwen4-35B-A3B-Vision"
+    ttl: 300
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
+      -m "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
+      --mmproj "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\mmproj-OpenUncensored_Qwen4-35B-A3B-Uncensored-f16.gguf"
+      --image-min-tokens 1024
+      --alias "Qwen4-35B-A3B-Vision"
+      --ctx-size 16384
+      --temp 0.4
+
+  # 4. QWEN4 35B A3B Q4_0 — LONG-CONTEXT CODING CERTIFICATO (64k, thinking off, -cram 0 su 30 GiB)
+  "Qwen4-35B-A3B-Q4_0":
+    aliases:
+      - "hexagon/Qwen4-35B-A3B-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
+      -m "${models-dir}\bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q4_0.gguf"
+      --alias "Qwen4-35B-A3B-Q4_0"
+      --ctx-size 65536
+      --reasoning-budget 0
+      --temp 0.2 --top-p 0.9 --min-p 0.05
+
+  # 5. QWEN4 35B A3B Q3_K_S — IBRIDO 95,5 CON OVERRIDE PRE-TOKENIZER (26.65 GiB, -cram 0)
+  "Qwen4-35B-A3B-Q3_K_S":
+    aliases:
+      - "hexagon/Qwen4-35B-A3B-Q3_K_S"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} --device HTP0,GPUOpenCL -ts 95,5 -ngl 999 --poll 100
+      -fa on -ctk f16 -ctv f16 --cache-ram 0 --cache-prompt
+      --override-kv tokenizer.ggml.pre=str:qwen35
+      -m "${models-dir}\bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q3_K_S.gguf"
+      --alias "Qwen4-35B-A3B-Q3_K_S"
+      --ctx-size 65536
+      --temp 0.4
+
+  # 6. ORNITH 1.5 9B Q4_0 — DENSE VLM SU NPU (5.11 GiB + mmproj f16)
+  "Ornith-1.5-9B-Q4_0":
+    aliases:
+      - "hexagon/Ornith-1.5-9B-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 2048 --cache-prompt
+      -m "${models-dir}\Ornith-1.5-9B-Q4_0.gguf"
+      --mmproj "${models-dir}\mmproj-Ornith-1.5-9B-f16.gguf"
+      --alias "Ornith-1.5-9B-Q4_0"
+      --ctx-size 65536
+      --temp 0.5
+
+  # 7. GRANITE 4.2 8B Q4_0 — DENSE SU NPU (4.71 GiB)
+  "granite-4.2-8b-Q4_0":
+    aliases:
+      - "hexagon/granite-4.2-8b-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 2048 --cache-prompt
+      -m "${models-dir}\granite-4.2-8b-Q4_0.gguf"
+      --alias "granite-4.2-8b-Q4_0"
+      --ctx-size 65536
+      --temp 0.5
+
+  # 8. GEMMA 4 E2B Q4_0 — VLM COMPATTO SU NPU (3.12 GiB + mmproj)
+  "gemma-4-E2B-Q4_0":
+    aliases:
+      - "hexagon/gemma-4-E2B-Q4_0"
+      - "gemma-4-E2B_q4_0-it"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 2048 --cache-prompt
+      -m "${models-dir}\google\gemma-4-E2B-it-qat-q4_0-gguf\gemma-4-E2B_q4_0-it.gguf"
+      --mmproj "${models-dir}\google\gemma-4-E2B-it-qat-q4_0-gguf\gemma-4-E2B-it-mmproj.gguf"
+      --alias "gemma-4-E2B-Q4_0"
+      --ctx-size 16384
+      --temp 0.5
+
+  # 9. SPARK-X2.5 4B Q4_K_M — DENSE COMPATTO NON-Q4_0 SU NPU (2.42 GiB, ~3500 pp / 43.5 tg su HTP0)
+  "Spark-X2.5-4B-Q4_K_M":
+    aliases:
+      - "hexagon/Spark-X2.5-4B-Q4_K_M"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 2048 --cache-prompt
+      -m "${models-dir}\Spark-X2.5-4B-Q4_K_M.gguf"
+      --alias "Spark-X2.5-4B-Q4_K_M"
+      --ctx-size 16384
+      --temp 0.5
+
+  # 10. MINICPM5 2.6B Q4_K_M — DENSE COMPATTO SU NPU (1.45 GiB, ~5492 pp / 73.3 tg su HTP0)
+  "MiniCPM5-2B-Q4_K_M":
+    aliases:
+      - "hexagon/MiniCPM5-2B-Q4_K_M"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 1024 --cache-prompt
+      -m "${models-dir}\MiniCPM5-2B-Q4_K_M.gguf"
+      --alias "MiniCPM5-2B-Q4_K_M"
+      --ctx-size 65536
+      --temp 0.4
+
+  # 11. LFM3 1.7B QAD Q4_0 — ULTRA-COMPATTO SU NPU (0.98 GiB, ~9040 pp / 89.8 tg su HTP0)
+  "LFM3-1.7B-QAD-Q4_0":
+    aliases:
+      - "hexagon/LFM3-1.7B-QAD-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 1024 --cache-prompt
+      -m "${models-dir}\LFM3-1.7B-QAD-Q4_0.gguf"
+      --alias "LFM3-1.7B-QAD-Q4_0"
+      --ctx-size 65536
+      --temp 0.4
+
+  # 12. QWEN3.5 0.8B Q4_0 — ULTRA-VELOCE / SUB-AGENTI LEGGERI SU NPU (0.48 GiB)
+  "Qwen3.5-0.8B-Q4_0":
+    aliases:
+      - "hexagon/Qwen3.5-0.8B-Q4_0"
+      - "Qwen3.5-0.8B-WSP-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 1024 --cache-prompt
+      -m "${models-dir}\Qwen3.5-0.8B-WSP-Q4_0.gguf"
+      --alias "Qwen3.5-0.8B-Q4_0"
+      --ctx-size 16384
+      --temp 0.3
+
+  # 13. GPT-OSS 20B Q4_0 — MOE SU GPU ADRENO (10.71 GiB, 100% GPUOpenCL, ~40.7 tg)
+  "gpt-oss-20b-Q4_0":
+    aliases:
+      - "hexagon/gpt-oss-20b-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${gpu-moe} --cache-ram 2048 --cache-prompt
+      -m "${models-dir}\gpt-oss-20b-Q4_0.gguf"
+      --alias "gpt-oss-20b-Q4_0"
+      --ctx-size 65536
+      --temp 0.6
+
+  # 14. LFM2.5 24B A2B Q4_0 — MOE SU GPU ADRENO (12.65 GiB, 100% GPUOpenCL: evita crash 0xC0000005 ibrido)
+  "LFM2.5-24B-A2B-QAD-Q4_0":
+    aliases:
+      - "hexagon/LFM2.5-24B-A2B-QAD-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${gpu-moe} --cache-ram 2048 --cache-prompt
+      -m "${models-dir}\LFM2.5-24B-A2B-QAD-Q4_0.gguf"
+      --alias "LFM2.5-24B-A2B-QAD-Q4_0"
+      --ctx-size 65536
+      --temp 0.5
+
+  # 15. QWEN3.5 0.8B HELPER — MODELLO SECONDARIO ISOLATO SU CPU (fuori da snapdragon-exclusive)
+  # Usato da Hermes Agent per auxiliary/compression senza scaricare Qwen4-35B-A3B-Agent da HTP0
+  "Qwen3.5-0.8B-Helper":
+    ttl: 0
+    cmd: |
+      "${llama-bin}" --host 127.0.0.1 --port ${PORT}
+      --jinja --slots --metrics
+      -np 1 -lm none -fit off --context-shift
+      --device none -ngl 0 -t 4 -fa on
+      --ctx-size 32768 --batch-size 1024 --ubatch-size 256
+      --temp 0.2
+      -m "${models-dir}\Qwen3.5-0.8B-WSP-Q4_0.gguf"
+      --alias "Qwen3.5-0.8B-Helper"
+
+# Gruppo esclusivo: scarica sempre il modello precedente prima di caricare il nuovo
+# Evita conflitti di sessione DSP sull'NPU Hexagon e saturazione memoria unificata
+groups:
+  "snapdragon-exclusive":
+    swap: true
+    exclusive: true
+    members:
+      - "Qwen4-35B-A3B-Agent"
+      - "Qwen4-35B-A3B-Uncensored-Q4_0"
+      - "Qwen4-35B-A3B-Vision"
+      - "Qwen4-35B-A3B-Q4_0"
+      - "Qwen4-35B-A3B-Q3_K_S"
+      - "Ornith-1.5-9B-Q4_0"
+      - "granite-4.2-8b-Q4_0"
+      - "gemma-4-E2B-Q4_0"
+      - "Spark-X2.5-4B-Q4_K_M"
+      - "MiniCPM5-2B-Q4_K_M"
+      - "LFM3-1.7B-QAD-Q4_0"
+      - "Qwen3.5-0.8B-Q4_0"
+      - "gpt-oss-20b-Q4_0"
+      - "LFM2.5-24B-A2B-QAD-Q4_0"
