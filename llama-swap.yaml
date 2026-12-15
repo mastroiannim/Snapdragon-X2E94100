@@ -269,7 +269,7 @@ models:
   # 15. QWEN3.5 0.8B HELPER — MODELLO SECONDARIO ISOLATO SU CPU (fuori da snapdragon-exclusive)
   # Usato da Hermes Agent per auxiliary/compression senza scaricare Qwen4-35B-A3B-Agent da HTP0
   "Qwen3.5-0.8B-Helper":
-    ttl: 900
+    ttl: 120
     cmd: |
       "${llama-bin}" --host 127.0.0.1 --port ${PORT}
       --jinja --slots --metrics

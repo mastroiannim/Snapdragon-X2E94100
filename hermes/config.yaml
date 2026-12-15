@@ -8,12 +8,13 @@ model:
   context_length: 49152
 
 auxiliary:
-  model: Qwen3.5-0.8B-Helper
+  model: Qwen4-35B-A3B-Agent
   provider: custom
   base_url: http://127.0.0.1:8080/v1
   compression:
     provider: custom
     model: Qwen3.5-0.8B-Helper
+    context_length: 65536
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   title_generation:
@@ -25,12 +26,12 @@ auxiliary:
     api_key: sk-local
   approval:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   mcp:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   memory_query_rewrite:
@@ -39,34 +40,35 @@ auxiliary:
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   background_review:
-    enabled: true
+    enabled: false
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   profile_describer:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   goal_judge:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   group_router:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   curator:
+    enabled: false
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   monitor:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Qwen4-35B-A3B-Agent
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
 
@@ -79,7 +81,7 @@ compression:
   summary_base_url: http://127.0.0.1:8080/v1
 
 delegation:
-  model: Qwen3.5-0.8B-Helper
+  model: Qwen4-35B-A3B-Agent
   provider: custom
   base_url: http://127.0.0.1:8080/v1
   api_key: sk-local
@@ -91,3 +93,15 @@ terminal:
 agent:
   tool_calling: openai
   max_turns: 20
+  reasoning_effort: "low"
+
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false
+    offer_version: 2
+onboarding:
+  seen:
+    tool_progress_prompt: true
+approvals:
+  destructive_slash_confirm: false
