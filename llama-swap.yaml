@@ -280,12 +280,12 @@ models:
       -m "${models-dir}\Qwen3.5-0.8B-WSP-Q4_0.gguf"
       --alias "Qwen3.5-0.8B-Helper"
 
-# Gruppo esclusivo: scarica sempre il modello precedente prima di caricare il nuovo
-# Evita conflitti di sessione DSP sull'NPU Hexagon e saturazione memoria unificata
+# I modelli pesanti NPU/GPU si alternano tra loro (swap: true),
+# ma non terminano i modelli leggeri su CPU (exclusive: false)
 groups:
   "snapdragon-exclusive":
     swap: true
-    exclusive: true
+    exclusive: false
     members:
       - "Qwen4-35B-A3B-Agent"
       - "Qwen4-35B-A3B-Uncensored-Q4_0"
@@ -296,5 +296,15 @@ groups:
       - "granite-4.2-8b-Q4_0"
       - "gemma-4-E2B-Q4_0"
       - "Spark-X2.5-4B-Q4_K_M"
+      - "MiniCPM5-2B-Q4_K_M"
+      - "LFM3-1.7B-QAD-Q4_0"
+      - "Qwen3.5-0.8B-Q4_0"
       - "gpt-oss-20b-Q4_0"
       - "LFM2.5-24B-A2B-QAD-Q4_0"
+
+  # Resta sempre residente in RAM su CPU accanto al modello NPU attivo
+  "cpu-helpers":
+    swap: false
+    exclusive: false
+    members:
+      - "Qwen3.5-0.8B-Helper"
