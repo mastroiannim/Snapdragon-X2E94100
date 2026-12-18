@@ -33,7 +33,7 @@ The runtime planner in [plugins/hexagon-runtime/](plugins/hexagon-runtime/packag
 ```
 
 - **Modello primario (`model.default`):** `Qwen4-35B-A3B-Agent` (`HTP0,GPUOpenCL 95,5`, `--ctx-size 49152`, `--jinja` OpenAI tool calling).
-- **Modello secondario (`auxiliary.model` e `compression.summary_model`):** `Qwen3.5-0.8B-Helper` isolato su CPU (`--device none -ngl 0 -t 4`, `--ctx-size 32768`), **fuori** dal gruppo `snapdragon-exclusive` per non scaricare mai la KV cache del modello primario dall'NPU.
+- **Modello secondario (`compression.summary_model`, `title_generation`, `memory_query_rewrite`):** `Qwen3.5-0.8B-Helper` isolato su CPU (`--device none -ngl 0 -t 8`, KV `q8_0`, `--ctx-size 65536`, `ttl 120`), nel gruppo `cpu-helpers` (`swap: false`), **fuori** dal gruppo `snapdragon-exclusive` per non scaricare mai la KV cache del modello primario dall'NPU. `model.default` e `auxiliary.model` restano `Qwen4-35B-A3B-Agent`.
 - **Compressione automatica:** `compression.enabled: true` con `threshold: 0.70` e `threshold_tokens: 34000`.
 
 ### Option B — Standalone OpenAI-Compatible Server & Utilities

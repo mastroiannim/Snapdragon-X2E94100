@@ -13,4 +13,4 @@ Queste regole valgono per tutte le sessioni di **Hermes Agent** e per ogni strum
 
 ## Architettura inferenza locale
 - Modello primario (`Qwen4-35B-A3B-Agent`): `HTP0,GPUOpenCL` (`--ctx-size 49152`, `--cache-ram 8192`).
-- Modello secondario (`Qwen3.5-0.8B-Helper`): CPU isolata (`--device none -ngl 0 -t 4`), **fuori** dal gruppo `snapdragon-exclusive` per evitare ri-prefill del 35B sull'NPU.
+- Modello secondario (`Qwen3.5-0.8B-Helper`): CPU isolata (`--device none -ngl 0 -t 8`, KV `q8_0`, `--ctx-size 65536`, `ttl 120`), nel gruppo `cpu-helpers` (`swap: false`), **fuori** dal gruppo `snapdragon-exclusive` per evitare ri-prefill del 35B sull'NPU.

@@ -407,7 +407,7 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
       }),
     ).rejects.toThrow(/Nessun modello GGUF valido/);
 
-    // resolveConfiguredSmallModel: esplicito, BOM/jsonc, corrotto, assente
+    // resolveConfiguredSmallModel: solo override esplicito (nessuna lettura di file di config)
     expect(
       await resolveConfiguredSmallModel({
         explicitSmallModel: "hexagon/explicit-small",
@@ -420,16 +420,8 @@ describe("llama-swap.ts — YAML deterministico, escaping Windows, gruppi RAM e 
       await resolveConfiguredSmallModel({
         workspaceDir: "/ws",
         configDir: "/cfg",
-        exists: async (p) => p.replace(/\\/g, "/").endsWith("/cfg/kilo.jsonc"),
-        readFile: async () => '\uFEFF{\n  // commento\n  "small_model": "hexagon/from-bom",\n}',
-      }),
-    ).toBe("hexagon/from-bom");
-    expect(
-      await resolveConfiguredSmallModel({
-        workspaceDir: "/ws",
-        configDir: "/cfg",
         exists: async () => true,
-        readFile: async () => "{broken json",
+        readFile: async () => JSON.stringify({ small_model: "hexagon/ignored" }),
       }),
     ).toBeUndefined();
 
@@ -1298,6 +1290,7 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
       orchestrator: "llama-swap",
       llamaSwapExe: swapExe,
       llamaSwapConfigPath: swapConfigPath,
+      smallModel: "Model-Small-2B-Q4_K_M",
       mkdir: async () => {},
       deps: {
         exec,
@@ -1551,17 +1544,12 @@ describe("Lifecycle process/bootstrap/watcher/tools con orchestrator llama-swap"
     expect(safeYaml).not.toContain("  small:\n    persistent: true");
     expect(safeYaml).toContain('  standard:\n    swap: true\n    exclusive: true\n    members:\n      - "Model-Dense-12B-Q4_0"');
 
-    // resolveConfiguredSmallModel salta hexagon/default in workspace/kilo.json e risolve kilo.jsonc globale
+    // resolveConfiguredSmallModel usa solo l'override esplicito
     const resolvedSmall = await resolveConfiguredSmallModel({
+      explicitSmallModel: "hexagon/MiniCPM5-2B-Q4_K_M",
       workspaceDir: "/ws",
-      configDir: "/cfg",
-      exists: async (p) =>
-        p.replace(/\\/g, "/").endsWith("/ws/kilo.json") ||
-        p.replace(/\\/g, "/").endsWith("/cfg/kilo.jsonc"),
-      readFile: async (p) =>
-        p.replace(/\\/g, "/").endsWith("/ws/kilo.json")
-          ? JSON.stringify({ small_model: "hexagon/default" })
-          : JSON.stringify({ small_model: "hexagon/MiniCPM5-2B-Q4_K_M" }),
+      exists: async () => false,
+      readFile: async () => "",
     });
     expect(resolvedSmall).toBe("hexagon/MiniCPM5-2B-Q4_K_M");
   });

@@ -93,11 +93,9 @@ describe("isEligibleForQwen4Preset (selezione agnostica)", () => {
 });
 
 describe("reconcileCertifiedPresetsOnStartup", () => {
-  it("aggiorna INI obsoleto e kilo.jsonc globale per qualsiasi modello qwen4 heavy Q4_0, restando idempotente", async () => {
+  it("aggiorna INI obsoleto per qualsiasi modello qwen4 heavy Q4_0, restando idempotente", async () => {
     const userHome = "C:\\Users\\tester";
-    const configDir = "C:\\Users\\tester\\.config\\kilo";
     const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
-    const globalCfg = join(configDir, "kilo.jsonc");
     const b13171 = join(userHome, "llama-cpp", "llama-b13171-bin-win-opencl-adreno-arm64", "llama-server.exe");
     const b13041 = join(userHome, "llama-cpp", "llama-bin-win-cpu-arm64", "llama-server.exe");
     const modelId = "My-Qwen4-35B-A3B-Q4_0";
@@ -126,24 +124,10 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
         "ctx-size = 65536",
         "",
       ].join("\n"),
-      [globalCfg]: JSON.stringify({
-        provider: {
-          hexagon: {
-            name: "Hexagon Local Runtime",
-            npm: "@ai-sdk/openai-compatible",
-            options: { baseURL: "http://127.0.0.1:18803/v1", apiKey: "local" },
-            models: {
-              [modelId]: { name: "old", limit: { context: 65536, output: 16384 } },
-              [`${modelId}-Quiet`]: { name: "old quiet", limit: { context: 65536, output: 16384 } },
-            },
-          },
-        },
-      }),
     });
 
     const first = await reconcileCertifiedPresetsOnStartup({
       iniPath,
-      configDir,
       userHome,
       exists: fs.exists,
       readFile: fs.readFile,
@@ -154,7 +138,7 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     expect(first).toEqual({
       hasCertifiedPresets: true,
       iniUpdated: true,
-      globalConfigUpdated: true,
+      globalConfigUpdated: false,
       matchedModelIds: [modelId],
     });
 
@@ -173,14 +157,8 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     expect(updatedIni).not.toContain("spec-type = draft-mtp");
     expect(updatedIni).not.toContain("override-kv = tokenizer.ggml.pre=str:qwen35");
 
-    const updatedGlobal = JSON.parse(fs.files.get(globalCfg)!);
-    expect(updatedGlobal.provider.hexagon.models[modelId]).toBeDefined();
-    expect(updatedGlobal.provider.hexagon.models[modelId].name).toContain("(HTP0,GPUOpenCL)");
-    expect(updatedGlobal.provider.hexagon.models[`${modelId}-Quiet`]).toBeUndefined();
-
     const second = await reconcileCertifiedPresetsOnStartup({
       iniPath,
-      configDir,
       userHome,
       exists: fs.exists,
       readFile: fs.readFile,
@@ -193,26 +171,6 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
       globalConfigUpdated: false,
       matchedModelIds: [modelId],
     });
-
-    // Etichetta obsoleta "(GPUOpenCL)" in kilo.jsonc viene riallineata anche se l'INI e' gia' aggiornato
-    updatedGlobal.provider.hexagon.models[modelId].name = "Old Label (GPUOpenCL)";
-    fs.files.set(globalCfg, JSON.stringify(updatedGlobal));
-    const third = await reconcileCertifiedPresetsOnStartup({
-      iniPath,
-      configDir,
-      userHome,
-      exists: fs.exists,
-      readFile: fs.readFile,
-      writeFile: fs.writeFile,
-      mkdir: fs.mkdir,
-    });
-    expect(third).toEqual({
-      hasCertifiedPresets: true,
-      iniUpdated: false,
-      globalConfigUpdated: true,
-      matchedModelIds: [modelId],
-    });
-    expect(JSON.parse(fs.files.get(globalCfg)!).provider.hexagon.models[modelId].name).toContain("(HTP0,GPUOpenCL)");
   });
 
   it("ritorna false quando INI manca, e' vuoto o non contiene modelli idonei", async () => {
@@ -252,96 +210,55 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     ).toEqual({ hasCertifiedPresets: false, iniUpdated: false, iniText: "", matchedModelIds: [] });
   });
 
-  it("sincronizza kilo.json se mancante del preset o con legacy Quiet e gestisce JSONC corrotto o assente", async () => {
-    const configDir = "C:\\Users\\tester\\.config\\kilo";
+  it("reconcile riallinea un preset INI con override-kv legacy anche senza configurazione globale", async () => {
     const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
-    const globalJson = join(configDir, "kilo.json");
     const modelId = "Qwen4-35B-A3B-Q4_0";
+    const alignedIni = [
+      `[${modelId}]`,
+      "model = C:\\models\\Qwen4-35B-A3B-Q4_0.gguf",
+      "device = HTP0,GPUOpenCL",
+      "tensor-split = 95,5",
+      "ctx-size = 65536",
+      "cache-type-k = f16",
+      "cache-type-v = f16",
+      "load-mode = none",
+      "cache-ram = 0",
+      "override-tensor = ^(per_layer_token_embd|token_embd)\\.weight$=CPU",
+      "reasoning-budget = 0",
+      "cache-prompt = true",
+      "poll = 100",
+      "",
+    ].join("\n");
+    const fs = makeMemFs({ [iniPath]: alignedIni });
 
-    const fs = makeMemFs({
-      [iniPath]: [
-        `[${modelId}]`,
-        "model = C:\\models\\Qwen4-35B-A3B-Q4_0.gguf",
-        "device = HTP0,GPUOpenCL",
-        "tensor-split = 95,5",
-        "ctx-size = 65536",
-        "cache-type-k = f16",
-        "cache-type-v = f16",
-        "load-mode = none",
-        "cache-ram = 0",
-        "override-tensor = ^(per_layer_token_embd|token_embd)\\.weight$=CPU",
-        "reasoning-budget = 0",
-        "cache-prompt = true",
-        "poll = 100",
-        "",
-      ].join("\n"),
-      [globalJson]: JSON.stringify({
-        provider: {
-          hexagon: {
-            name: "Hexagon Local Runtime",
-            npm: "@ai-sdk/openai-compatible",
-            options: { baseURL: "http://127.0.0.1:18803/v1", apiKey: "local" },
-            models: {},
-          },
-        },
-      }),
-    });
-
-    const res = await reconcileCertifiedPresetsOnStartup({
+    const aligned = await reconcileCertifiedPresetsOnStartup({
       iniPath,
-      configDir,
       userHome: "C:\\Users\\no-binaries",
       exists: fs.exists,
       readFile: fs.readFile,
       writeFile: fs.writeFile,
     });
-    expect(res).toEqual({
+    expect(aligned).toEqual({
       hasCertifiedPresets: true,
       iniUpdated: false,
-      globalConfigUpdated: true,
+      globalConfigUpdated: false,
       matchedModelIds: [modelId],
     });
 
-    // Voce legacy -Quiet presente in kilo.json viene rimossa anche se INI e' gia' allineato
-    const withLegacyQuiet = JSON.parse(fs.files.get(globalJson)!);
-    withLegacyQuiet.provider.hexagon.models[`${modelId}-Quiet`] = { name: "legacy", limit: { context: 65536, output: 16384 } };
-    fs.files.set(globalJson, JSON.stringify(withLegacyQuiet));
-    const resLegacyQuiet = await reconcileCertifiedPresetsOnStartup({
-      iniPath,
-      configDir,
-      userHome: "C:\\Users\\no-binaries",
-      exists: fs.exists,
-      readFile: fs.readFile,
-      writeFile: fs.writeFile,
-    });
-    expect(resLegacyQuiet.globalConfigUpdated).toBe(true);
-    expect(JSON.parse(fs.files.get(globalJson)!).provider.hexagon.models[`${modelId}-Quiet`]).toBeUndefined();
-
-    fs.files.set(globalJson, "{ invalid");
-    const resCorrupt = await reconcileCertifiedPresetsOnStartup({
-      iniPath,
-      configDir,
-      userHome: "C:\\Users\\no-binaries",
-      exists: fs.exists,
-      readFile: fs.readFile,
-      writeFile: fs.writeFile,
-    });
-    expect(resCorrupt.globalConfigUpdated).toBe(false);
-
-    fs.files.delete(globalJson);
     fs.files.set(
       iniPath,
-      fs.files.get(iniPath)!.replace("reasoning-budget = 0", "override-kv = tokenizer.ggml.pre=str:qwen35\nreasoning-budget = 0"),
+      alignedIni.replace("reasoning-budget = 0", "override-kv = tokenizer.ggml.pre=str:qwen35\nreasoning-budget = 0"),
     );
-    const resNoCfg = await reconcileCertifiedPresetsOnStartup({
+    const fixed = await reconcileCertifiedPresetsOnStartup({
       iniPath,
       userHome: "C:\\Users\\no-binaries",
       exists: fs.exists,
       readFile: fs.readFile,
       writeFile: fs.writeFile,
     });
-    expect(resNoCfg.iniUpdated).toBe(true);
-    expect(resNoCfg.globalConfigUpdated).toBe(false);
+    expect(fixed.iniUpdated).toBe(true);
+    expect(fixed.globalConfigUpdated).toBe(false);
+    expect(fs.files.get(iniPath)!).not.toContain("override-kv = tokenizer.ggml.pre=str:qwen35");
   });
 
   it("syncDiscoveredModelsToIni non sovrascrive un preset qwen4 riconciliato su HTP0,GPUOpenCL 95,5 e reconcile sincronizza il workspace INI", async () => {
@@ -429,21 +346,18 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
     expect(fs.files.get(iniPath)).toContain("cache-ram = 0");
   });
 
-  it("reconcileCertifiedPresetsOnStartup risincronizza kilo.jsonc globale se limit.output e' 16384 o manca compaction", async () => {
+  it("reconcile corregge flag KV mancanti nel preset INI e resta idempotente", async () => {
     const modelsDir = "C:\\models";
     const modelId = "Qwen4-35B-A3B-Uncensored-Q4_0";
     const modelPath = join(modelsDir, `${modelId}.gguf`);
-    const iniPath = "C:\\Users\\tester\\AppData\\Local\\Hexagon\\hexagon-models.ini";
-    const configDir = "C:\\Users\\tester\\.config\\kilo";
-    const globalCfgPath = join(configDir, "kilo.jsonc");
+    const localAppData = "C:\\Users\\tester\\AppData\\Local";
+    const iniPath = join(localAppData, "Hexagon", "hexagon-models.ini");
 
     const fs = makeMemFs({
       [modelPath]: "gguf",
       [iniPath]: [
         "[*]",
         "flash-attn = on",
-        "kv-cache-type-k = f16",
-        "kv-cache-type-v = f16",
         "",
         `[${modelId}]`,
         `model = ${modelPath}`,
@@ -456,75 +370,35 @@ describe("reconcileCertifiedPresetsOnStartup", () => {
         "poll = 100",
         "",
       ].join("\n"),
-      [globalCfgPath]: JSON.stringify({
-        provider: {
-          hexagon: {
-            models: {
-              [modelId]: {
-                name: `${modelId} (HTP0,GPUOpenCL)`,
-                limit: { context: 65536, output: 16384 },
-              },
-            },
-          },
-        },
-      }),
-    });
-
-    await reconcileCertifiedPresetsOnStartup({
-      iniPath,
-      localAppData: "C:\\Users\\tester\\AppData\\Local",
-      userHome: "C:\\Users\\no-binaries",
-      exists: fs.exists,
-      readFile: fs.readFile,
-      writeFile: fs.writeFile,
     });
 
     const first = await reconcileCertifiedPresetsOnStartup({
       iniPath,
-      configDir,
-      localAppData: "C:\\Users\\tester\\AppData\\Local",
+      localAppData,
       userHome: "C:\\Users\\no-binaries",
       exists: fs.exists,
       readFile: fs.readFile,
       writeFile: fs.writeFile,
     });
-    expect(first.iniUpdated).toBe(false);
-    expect(first.globalConfigUpdated).toBe(true);
+    expect(first.hasCertifiedPresets).toBe(true);
+    expect(first.iniUpdated).toBe(true);
+    expect(first.globalConfigUpdated).toBe(false);
 
-    const synced = JSON.parse(fs.files.get(globalCfgPath)!) as {
-      compaction?: { auto?: boolean; prune?: boolean; keep?: { tokens?: number }; buffer?: number };
-      provider: { hexagon: { models: Record<string, { limit?: { context?: number; output?: number } }> } };
-    };
-    expect(synced.provider.hexagon.models[modelId]?.limit).toEqual({ context: 65536, output: 8192 });
-    expect(synced.compaction).toEqual({
-      auto: true,
-      prune: true,
-      keep: { tokens: 6000 },
-      buffer: 8192,
-    });
+    const updated = fs.files.get(iniPath)!;
+    expect(updated).toContain("cache-type-k = f16");
+    expect(updated).toContain("cache-type-v = f16");
+    expect(updated).toContain("cache-prompt = true");
+    expect(updated).toContain("override-tensor = ^(per_layer_token_embd|token_embd)\\.weight$=CPU");
 
     const second = await reconcileCertifiedPresetsOnStartup({
       iniPath,
-      configDir,
-      localAppData: "C:\\Users\\tester\\AppData\\Local",
+      localAppData,
       userHome: "C:\\Users\\no-binaries",
       exists: fs.exists,
       readFile: fs.readFile,
       writeFile: fs.writeFile,
     });
+    expect(second.iniUpdated).toBe(false);
     expect(second.globalConfigUpdated).toBe(false);
-
-    delete synced.compaction;
-    fs.files.set(globalCfgPath, JSON.stringify(synced));
-    const third = await reconcileCertifiedPresetsOnStartup({
-      iniPath,
-      configDir,
-      localAppData: "C:\\Users\\tester\\AppData\\Local",
-      userHome: "C:\\Users\\no-binaries",
-      exists: fs.exists,
-      readFile: fs.readFile,
-      writeFile: fs.writeFile,
-    });
-    expect(third.globalConfigUpdated).toBe(true);
   });
 });

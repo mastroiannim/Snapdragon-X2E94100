@@ -3,7 +3,7 @@
  *
  * Delega l'allineamento runtime, la readiness e il reload all'adapter `RuntimeBackend`
  * selezionato (`geniex-graft` | `llamacpp-native` | `geniex-native`), orchestrando
- * la sincronizzazione del catalogo locale (INI/GGUF) o remoto (/v1/models -> Kilo).
+ * la sincronizzazione del catalogo locale (INI/GGUF) o remoto (/v1/models).
  */
 import { basename, join } from "node:path";
 import {
@@ -12,7 +12,6 @@ import {
   type RuntimeBackend,
   type RuntimeBackendKind,
 } from "./backend.js";
-import { installProviderConfig } from "./config.js";
 import {
   needsHardRestart,
   syncDiscoveredModelsToIni,
@@ -494,23 +493,6 @@ export async function runBootstrapCycle(
       if (liveModels.length === 0) {
         return { ...EMPTY_CATALOG };
       }
-      await installProviderConfig({
-        workspaceDir: options.workspaceDir,
-        configDir: options.configDir,
-        registryPath: options.registryPath,
-        host: host !== ROUTER_HOST ? host : undefined,
-        port: port !== ROUTER_PORT ? port : undefined,
-        backend: configuredBackend,
-        orchestrator: configuredOrchestrator,
-        llamaSwapExe: configuredLlamaSwapExe,
-        skipIni: true,
-        liveModels,
-        readFile: deps.readFile,
-        writeFile: deps.writeFile!,
-        exists: deps.exists,
-        mkdir: deps.mkdir,
-        now: deps.now,
-      });
       return {
         addedModels: liveModels,
         removedModels: [],

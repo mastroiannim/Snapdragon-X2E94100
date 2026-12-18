@@ -43,7 +43,6 @@ import {
   isLoopbackUrl,
   normalizeModelRefId,
   normalizePathForCompare,
-  readKiloConfigChain,
   resolveScopedValue,
   usesHtpDevice,
 } from "./utils.js";
@@ -596,7 +595,7 @@ export function renderLlamaSwapConfig(
   const usedModelNames = new Set(validModels.map((m) => m.id));
 
   const lines: string[] = [
-    "# Configurazione llama-swap generata da @hexagon/kilo-plugin",
+    "# Configurazione llama-swap generata da @hexagon/runtime",
     `healthCheckTimeout: ${healthCheckTimeout}`,
     "",
   ];
@@ -894,8 +893,7 @@ async function writeYamlIfChanged(options: {
 }
 
 /**
- * Risolve il riferimento `small_model` da override esplicito oppure dai file
- * `kilo.json`/`kilo.jsonc` (workspace o directory globale).
+ * Risolve il riferimento `small_model` da override esplicito (`--small-model`).
  */
 export async function resolveConfiguredSmallModel(options: {
   explicitSmallModel?: string;
@@ -904,28 +902,7 @@ export async function resolveConfiguredSmallModel(options: {
   exists: ExistsFn;
   readFile: ReadFileFn;
 }): Promise<string | undefined> {
-  if (options.explicitSmallModel?.trim()) {
-    return options.explicitSmallModel.trim();
-  }
-  const chain = await readKiloConfigChain({
-    workspaceDir: options.workspaceDir,
-    configDir: options.configDir,
-    exists: options.exists,
-    readFile: options.readFile,
-  });
-  let placeholderFallback: string | undefined;
-  for (const entry of chain) {
-    const smallModel = entry.data.small_model;
-    if (typeof smallModel === "string" && smallModel.trim()) {
-      const trimmed = smallModel.trim();
-      const bare = normalizeModelRefId(trimmed);
-      if (bare && bare !== "default") {
-        return trimmed;
-      }
-      placeholderFallback ??= trimmed;
-    }
-  }
-  return placeholderFallback;
+  return options.explicitSmallModel?.trim() || undefined;
 }
 
 /**

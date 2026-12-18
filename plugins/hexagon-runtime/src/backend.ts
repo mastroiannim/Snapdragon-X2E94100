@@ -6,9 +6,7 @@
  * - `llamacpp-native`: installazione standalone di llama-server.exe / llama-bench.exe senza GenieX
  * - `geniex-native`: endpoint OpenAI-compatible servito direttamente da GenieX (solo loopback)
  */
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { GLOBAL_CONFIG_NAME } from "./config.js";
 import {
   HEALTH_INTERVAL_MS,
   HEALTH_MAX_ATTEMPTS,
@@ -68,7 +66,6 @@ import {
   assertLoopbackHost,
   formatHttpHost,
   isLoopbackUrl,
-  parseJsonc,
   resolveScopedValue,
 } from "./utils.js";
 
@@ -185,9 +182,9 @@ export interface ResolvedBackendConfig {
 
 /**
  * Filtra `configuredBackend`, `configuredBinPath`, `configuredOrchestrator` e
- * `configuredLlamaSwapExe` per la persistenza su `kilo.json` / `kilo.jsonc`:
+ * `configuredLlamaSwapExe` per uno scope target:
  * accetta solo override espliciti (`option`) o valori gia' appartenenti allo stesso scope target,
- * impedendo la propagazione di percorsi locali da config globali o variabili d'ambiente nel workspace.
+ * impedendo la propagazione di percorsi locali da variabili d'ambiente o default nel workspace.
  */
 export function pickScopedBackendOverrides(
   resolved: Pick<
@@ -260,100 +257,20 @@ export function parseBackendKind(raw: string, sourceLabel?: string): RuntimeBack
   );
 }
 
-function parseEndpointBaseUrl(rawUrl: unknown): { host: string; port: number } | undefined {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) return undefined;
-  try {
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.replace(/^\[|\]$/g, "");
-    const port = parsed.port ? Number.parseInt(parsed.port, 10) : ROUTER_PORT;
-    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-    return { host, port };
-  } catch {
-    return undefined;
-  }
-}
-
-async function readHexagonProviderOptions(
-  configPath: string,
-  deps?: { exists?: ExistsFn; readFile?: ReadFileFn },
-): Promise<Record<string, unknown> | undefined> {
-  if (!deps?.exists || !deps?.readFile) {
-    try {
-      const { nodeExists, nodeReadFile } = await import("./os.js");
-      return await readHexagonProviderOptions(configPath, {
-        exists: nodeExists,
-        readFile: nodeReadFile,
-      });
-    } catch {
-      return undefined;
-    }
-  }
-  let raw = "";
-  try {
-    if (!(await deps.exists(configPath))) return undefined;
-    raw = await deps.readFile(configPath);
-  } catch {
-    return undefined;
-  }
-  if (!raw || !raw.trim()) return undefined;
-  try {
-    const parsed = parseJsonc<unknown>(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    const provider = (parsed as Record<string, unknown>).provider;
-    if (!provider || typeof provider !== "object" || Array.isArray(provider)) return undefined;
-    const hexagon = (provider as Record<string, unknown>).hexagon;
-    if (!hexagon || typeof hexagon !== "object" || Array.isArray(hexagon)) return undefined;
-    const opts = (hexagon as Record<string, unknown>).options;
-    if (!opts || typeof opts !== "object" || Array.isArray(opts)) return undefined;
-    return opts as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
-}
-
-async function findFirstProviderOptions(
-  candidates: string[],
-  deps?: { exists?: ExistsFn; readFile?: ReadFileFn },
-): Promise<Record<string, unknown> | undefined> {
-  for (const candidate of candidates) {
-    const opts = await readHexagonProviderOptions(candidate, deps);
-    if (opts) return opts;
-  }
-  return undefined;
-}
-
 /**
  * Risolve la configurazione del backend runtime, `binPath`, `orchestrator` e `llamaSwapExe`
- * rispettando la precedenza:
- * opzione esplicita/CLI > variabile `HEXAGON_*` > configurazione workspace > configurazione globale > default.
+ * rispettando la precedenza: opzione esplicita/CLI > variabile `HEXAGON_*` > default.
  */
 export async function resolveBackendConfig(
   options: ResolveBackendConfigOptions = {},
 ): Promise<ResolvedBackendConfig> {
   const env = options.env ?? process.env;
   const wsDir = options.workspaceDir;
-  const globalBase = options.configDir ?? join(homedir(), ".config", "kilo");
-
-  const workspaceOpts =
-    options.configOptions ??
-    (wsDir
-      ? await findFirstProviderOptions(
-          [join(wsDir, "kilo.json"), join(wsDir, "kilo.jsonc")],
-          options.deps,
-        )
-      : undefined);
-
-  const globalOpts = await findFirstProviderOptions(
-    [join(globalBase, GLOBAL_CONFIG_NAME), join(globalBase, "kilo.json")],
-    options.deps,
-  );
 
   const backendRes = resolveScopedValue(
     {
       option: options.backend,
       env: env.HEXAGON_BACKEND,
-      workspace: workspaceOpts?.backend,
-      global: globalOpts?.backend,
     },
     { option: "opzione/--backend", env: "HEXAGON_BACKEND" },
     parseBackendKind,
@@ -365,25 +282,19 @@ export async function resolveBackendConfig(
     {
       option: options.binPath,
       env: env.HEXAGON_BIN_PATH,
-      workspace: workspaceOpts?.binPath,
-      global: globalOpts?.binPath,
     },
     { option: "opzione/--bin-path", env: "HEXAGON_BIN_PATH" },
     (raw) => raw,
   );
   const binPath = binPathRes.value ?? defaultPaths(wsDir).binPath;
 
-  const storedEndpoint =
-    parseEndpointBaseUrl(workspaceOpts?.baseURL) ?? parseEndpointBaseUrl(globalOpts?.baseURL);
-  const host = options.host?.trim() || storedEndpoint?.host || ROUTER_HOST;
-  const port = options.port ?? storedEndpoint?.port ?? ROUTER_PORT;
+  const host = options.host?.trim() || ROUTER_HOST;
+  const port = options.port ?? ROUTER_PORT;
 
   const orchestratorRes = resolveScopedValue(
     {
       option: options.orchestrator,
       env: env.HEXAGON_ORCHESTRATOR,
-      workspace: workspaceOpts?.orchestrator,
-      global: globalOpts?.orchestrator,
     },
     { option: "opzione/--orchestrator", env: "HEXAGON_ORCHESTRATOR" },
     parseOrchestratorKind,
@@ -394,8 +305,6 @@ export async function resolveBackendConfig(
     {
       option: options.llamaSwapExe,
       env: env.HEXAGON_LLAMA_SWAP_EXE,
-      workspace: workspaceOpts?.llamaSwapExe,
-      global: globalOpts?.llamaSwapExe,
     },
     { option: "opzione/--llama-swap-exe", env: "HEXAGON_LLAMA_SWAP_EXE" },
     (raw) => raw,

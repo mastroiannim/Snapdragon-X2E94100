@@ -16,7 +16,6 @@ import {
   RUNTIME_BACKEND_KINDS,
 } from "../src/backend.js";
 import { bootstrapRuntime, runBootstrapCycle } from "../src/bootstrap.js";
-import { buildHexagonProvider, installProviderConfig } from "../src/config.js";
 import { collectStatus } from "../src/health.js";
 import { defaultPaths } from "../src/process.js";
 import type { SpawnFn } from "../src/types.js";
@@ -95,46 +94,12 @@ describe("backend.ts — parsing, loopback e precedenza configurazione", () => {
     );
   });
 
-  it("resolveBackendConfig rispetta la precedenza: opzione > HEXAGON_BACKEND > workspace > globale > default", async () => {
-    const wsDir = "/virtual/ws";
-    const cfgDir = "/virtual/global";
-    const files = memoryFiles({
-      [join(wsDir, "kilo.json")]: JSON.stringify({
-        provider: {
-          hexagon: {
-            options: {
-              baseURL: "http://localhost:19111/v1",
-              backend: "llamacpp-native",
-              binPath: "C:/ws-llama",
-              orchestrator: "llama-swap",
-              llamaSwapExe: "C:/ws-tools/llama-swap.exe",
-            },
-          },
-        },
-      }),
-      [join(cfgDir, "kilo.jsonc")]: JSON.stringify({
-        provider: {
-          hexagon: {
-            options: {
-              baseURL: "http://127.0.0.1:19222/v1",
-              backend: "geniex-native",
-              binPath: "C:/global-llama",
-              orchestrator: "llama-swap",
-              llamaSwapExe: "C:/global-tools/llama-swap.exe",
-            },
-          },
-        },
-      }),
-    });
-
-    // 1. Default senza workspace/globale/env
+  it("resolveBackendConfig rispetta la precedenza: opzione > HEXAGON_* > default", async () => {
     const emptyFiles = memoryFiles();
-    const defRes = await resolveBackendConfig({
-      workspaceDir: "/virtual/empty",
-      configDir: "/virtual/empty-cfg",
-      env: {},
-      deps: { exists: emptyFiles.exists, readFile: emptyFiles.readFile },
-    });
+    const deps = { exists: emptyFiles.exists, readFile: emptyFiles.readFile };
+
+    // 1. Default senza env/opzioni
+    const defRes = await resolveBackendConfig({ workspaceDir: "/virtual/empty", env: {}, deps });
     expect(defRes.kind).toBe("geniex-graft");
     expect(defRes.source).toBe("default");
     expect(defRes.host).toBe("127.0.0.1");
@@ -144,50 +109,16 @@ describe("backend.ts — parsing, loopback e precedenza configurazione", () => {
     expect(defRes.orchestratorSource).toBeUndefined();
     expect(defRes.llamaSwapExeSource).toBeUndefined();
 
-    // 2. Globale quando workspace assente
-    const globalRes = await resolveBackendConfig({
-      workspaceDir: "/virtual/no-ws",
-      configDir: cfgDir,
-      env: {},
-      deps: { exists: files.exists, readFile: files.readFile },
-    });
-    expect(globalRes.kind).toBe("geniex-native");
-    expect(globalRes.source).toBe("global");
-    expect(globalRes.binPath).toBe("C:/global-llama");
-    expect(globalRes.port).toBe(19222);
-    expect(globalRes.orchestrator).toBe("llama-swap");
-    expect(globalRes.orchestratorSource).toBe("global");
-    expect(globalRes.llamaSwapExe).toBe("C:/global-tools/llama-swap.exe");
-    expect(globalRes.llamaSwapExeSource).toBe("global");
-
-    // 3. Workspace batte globale
-    const wsRes = await resolveBackendConfig({
-      workspaceDir: wsDir,
-      configDir: cfgDir,
-      env: { HEXAGON_BACKEND: "   " },
-      deps: { exists: files.exists, readFile: files.readFile },
-    });
-    expect(wsRes.kind).toBe("llamacpp-native");
-    expect(wsRes.source).toBe("workspace");
-    expect(wsRes.binPath).toBe("C:/ws-llama");
-    expect(wsRes.host).toBe("localhost");
-    expect(wsRes.port).toBe(19111);
-    expect(wsRes.orchestrator).toBe("llama-swap");
-    expect(wsRes.orchestratorSource).toBe("workspace");
-    expect(wsRes.llamaSwapExe).toBe("C:/ws-tools/llama-swap.exe");
-    expect(wsRes.llamaSwapExeSource).toBe("workspace");
-
-    // 4. HEXAGON_* battono workspace/globale
+    // 2. HEXAGON_* battono i default
     const envRes = await resolveBackendConfig({
-      workspaceDir: wsDir,
-      configDir: cfgDir,
+      workspaceDir: "/virtual/ws",
       env: {
         HEXAGON_BACKEND: "geniex-native",
         HEXAGON_BIN_PATH: "D:/env-llama",
         HEXAGON_ORCHESTRATOR: "llama-server",
         HEXAGON_LLAMA_SWAP_EXE: "D:/env-tools/llama-swap.exe",
       },
-      deps: { exists: files.exists, readFile: files.readFile },
+      deps,
     });
     expect(envRes.kind).toBe("geniex-native");
     expect(envRes.source).toBe("env");
@@ -197,7 +128,7 @@ describe("backend.ts — parsing, loopback e precedenza configurazione", () => {
     expect(envRes.llamaSwapExe).toBe("D:/env-tools/llama-swap.exe");
     expect(envRes.llamaSwapExeSource).toBe("env");
 
-    // 5. Opzione esplicita batte HEXAGON_*
+    // 3. Opzione esplicita batte HEXAGON_*
     const optRes = await resolveBackendConfig({
       backend: "geniex-graft",
       binPath: "E:/cli-llama",
@@ -205,15 +136,14 @@ describe("backend.ts — parsing, loopback e precedenza configurazione", () => {
       port: 19999,
       orchestrator: "llama-swap",
       llamaSwapExe: "E:/cli-tools/llama-swap.exe",
-      workspaceDir: wsDir,
-      configDir: cfgDir,
+      workspaceDir: "/virtual/ws",
       env: {
         HEXAGON_BACKEND: "geniex-native",
         HEXAGON_BIN_PATH: "D:/env-llama",
         HEXAGON_ORCHESTRATOR: "llama-server",
         HEXAGON_LLAMA_SWAP_EXE: "D:/env-tools/llama-swap.exe",
       },
-      deps: { exists: files.exists, readFile: files.readFile },
+      deps,
     });
     expect(optRes.kind).toBe("geniex-graft");
     expect(optRes.source).toBe("option");
@@ -1021,15 +951,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     expect(cycle.server.started).toBe(false);
     expect(cycle.health?.ready).toBe(true);
     expect(spawnCalls).toHaveLength(0);
-
-    const writtenKilo = files.map.get("/virtual/repo/kilo.json");
-    expect(writtenKilo).toBeDefined();
-    const parsedKilo = JSON.parse(writtenKilo!);
-    expect(parsedKilo.provider.hexagon.options.backend).toBe("geniex-native");
-    expect(parsedKilo.provider.hexagon.options.baseURL).toBe("http://127.0.0.1:19500/v1");
-    expect(parsedKilo.provider.hexagon.models["GenieX-Model-8B"]).toBeDefined();
-    expect(parsedKilo.provider.hexagon.models["Model-Dense-9B-Q4_0"]).toBeUndefined();
-    expect(parsedKilo.model).toBe("hexagon/GenieX-Model-8B");
   });
 
   it("collectStatus con backend geniex-native gestisce /health down o 404 con /v1/models attivo", async () => {
@@ -1058,52 +979,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     expect(statusAllDown.error).toBe("ECONNREFUSED");
   });
 
-  it("buildHexagonProvider e installProviderConfig mantengono loopback su tutti i backend", async () => {
-    const prov = buildHexagonProvider(undefined, {
-      host: "::1",
-      port: 19888,
-      backend: "llamacpp-native",
-      binPath: "C:/llama-bin",
-      includeTestedDefaults: false,
-      liveModels: ["Custom-GGUF"],
-    });
-    expect(prov.options.baseURL).toBe("http://[::1]:19888/v1");
-    expect(prov.options.backend).toBe("llamacpp-native");
-    expect(prov.options.binPath).toBe("C:/llama-bin");
-    expect(Object.keys(prov.models)).toEqual(["Custom-GGUF"]);
-
-    // Preserva baseURL/backend/binPath esistenti quando si riallinea senza override
-    const fs = memoryFiles({
-      "/ws/kilo.json": JSON.stringify({
-        provider: {
-          hexagon: {
-            name: "Hexagon Local Runtime",
-            npm: "@ai-sdk/openai-compatible",
-            options: {
-              baseURL: "http://127.0.0.1:19888/v1",
-              apiKey: "custom-key",
-              backend: "llamacpp-native",
-              binPath: "C:/llama-bin",
-            },
-          },
-        },
-      }),
-    });
-    const setupRes = await installProviderConfig({
-      workspaceDir: "/ws",
-      skipIni: true,
-      readFile: fs.readFile,
-      writeFile: fs.writeFile,
-      exists: fs.exists,
-      mkdir: async () => {},
-    });
-    expect(setupRes.backend).toBe("llamacpp-native");
-    const updatedCfg = JSON.parse(fs.map.get("/ws/kilo.json")!);
-    expect(updatedCfg.provider.hexagon.options.baseURL).toBe("http://127.0.0.1:19888/v1");
-    expect(updatedCfg.provider.hexagon.options.backend).toBe("llamacpp-native");
-    expect(updatedCfg.provider.hexagon.options.binPath).toBe("C:/llama-bin");
-  });
-
   it("copre edge case resolveBackendConfig, fallback Unix llamacpp-native, geniex-native warm-up/sync e bootstrap object", async () => {
     // 1. resolveBackendConfig con nodeExists/nodeReadFile di default su path inesistente e URL senza porta
     const wsDefault = await resolveBackendConfig({
@@ -1113,23 +988,14 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     });
     expect(wsDefault.kind).toBe("geniex-graft");
 
-    const noPortCfg = memoryFiles({
-      "/ws-noport/kilo.json": JSON.stringify({
-        provider: {
-          hexagon: {
-            options: { baseURL: "http://localhost/v1" },
-          },
-        },
-      }),
-    });
-    const noPortRes = await resolveBackendConfig({
+    const optEndpoint = await resolveBackendConfig({
       workspaceDir: "/ws-noport",
-      configDir: "/missing",
+      host: "localhost",
       env: {},
-      deps: { exists: noPortCfg.exists, readFile: noPortCfg.readFile },
+      deps: { exists: async () => false, readFile: async () => "" },
     });
-    expect(noPortRes.host).toBe("localhost");
-    expect(noPortRes.port).toBe(18803);
+    expect(optEndpoint.host).toBe("localhost");
+    expect(optEndpoint.port).toBe(18803);
 
     // 2. LlamaCppNativeBackend fallback Unix senza .exe + errori con stdout vuoto
     const unixLlama = createRuntimeBackend({
@@ -1224,63 +1090,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     });
     expect(emptyCatalogCycle.backend).toBe("geniex-native");
     expect(emptyCatalogCycle.catalog.totalModels).toBe(0);
-
-    // ignoreCatalogErrors: false su geniex-native propaga errori syncRemoteCatalog
-    await expect(
-      runBootstrapCycle({
-        backend: explicitBackend,
-        workspaceDir: "/virtual/repo",
-        runtimeDir: "/virtual/bin",
-        geniexDir: "/virtual/genie",
-        geniexExe: "/virtual/genie/geniex.exe",
-        serverExe: "/virtual/bin/llama-server.exe",
-        modelsDir: "/virtual/models",
-        iniPath: "/virtual/repo/hexagon-models.ini",
-        ignoreCatalogErrors: false,
-        deps: {
-          exec: async () => okExec(GENIEX_VERSION_OUTPUT),
-          fetch: async (url) =>
-            url.endsWith("/v1/models")
-              ? fakeResponse(200, { object: "list", data: [{ id: "m-err" }] })
-              : fakeResponse(200, { status: "ok" }),
-          exists: async () => false,
-          readFile: async () => "",
-          writeFile: async () => {
-            throw new Error("write denied");
-          },
-          sleep: async () => {},
-          now: () => 0,
-        },
-      }),
-    ).rejects.toThrow(/write denied/);
-
-    // 5. buildHexagonProvider con registry incompatible su geniex-native e certified con device/context
-    const customProv = buildHexagonProvider(undefined, {
-      backend: "geniex-native",
-      includeTestedDefaults: false,
-      liveModels: ["cert-gx", "bad-gx", ""],
-      registry: {
-        "cert-gx": {
-          modelId: "cert-gx",
-          status: "certified",
-          device: "HTP0",
-          contextWindow: 131_072,
-          timestamp: "2026-11-28T00:00:00Z",
-        },
-        "bad-gx": {
-          modelId: "bad-gx",
-          status: "incompatible",
-          device: "HTP0",
-          contextWindow: 32_768,
-          timestamp: "2026-11-28T00:00:00Z",
-        },
-      },
-    });
-    expect(customProv.models["cert-gx"]).toEqual({
-      name: "cert-gx (HTP0)",
-      limit: { context: 131_072, output: 16_384 },
-    });
-    expect(customProv.models["bad-gx"]).toBeUndefined();
   });
 
   it("pickScopedBackendOverrides e bootstrapRuntime impediscono il leak di binPath/backend/orchestrator/llamaSwapExe globali o default in kilo.json", async () => {
@@ -1447,35 +1256,18 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     });
   });
 
-  it("runBootstrapCycle rispetta HEXAGON_BIN_PATH e binPath da kilo.json senza options.binPath esplicito e aggiorna serverExe", async () => {
+  it("runBootstrapCycle rispetta HEXAGON_BIN_PATH senza options.binPath esplicito e aggiorna serverExe", async () => {
     const modelsDir = "/virtual/models";
     const iniPath = "/virtual/repo/hexagon-models.ini";
     const defaultRuntime = "/default/runtime";
     const envBinPath = "D:/env-llama-bin";
-    const wsBinPath = "E:/ws-llama-bin";
 
     const runWith = async (opts: {
-      kiloBinPath?: string;
       env?: NodeJS.ProcessEnv;
       serverExe: string;
     }) => {
       const files = memoryFiles({
         [iniPath]: "[m1]\nmodel = /virtual/models/m1.gguf\ndevice = HTP0\n",
-        ...(opts.kiloBinPath
-          ? {
-              "/virtual/repo/kilo.json": JSON.stringify({
-                provider: {
-                  hexagon: {
-                    options: {
-                      baseURL: "http://127.0.0.1:18803/v1",
-                      backend: "llamacpp-native",
-                      binPath: opts.kiloBinPath,
-                    },
-                  },
-                },
-              }),
-            }
-          : {}),
       });
       let serverDown = true;
       const { fn: spawnBase, calls: spawnCalls } = recordingSpawn(8801);
@@ -1502,7 +1294,6 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
         serverExe: opts.serverExe,
         modelsDir,
         iniPath,
-        configDir: "/virtual/missing-cfg",
         env: opts.env ?? {},
         deps: {
           exec,
@@ -1510,7 +1301,7 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
           spawn,
           exists: async (p) => {
             const norm = p.replace(/\\/g, "/");
-            if (norm.startsWith(envBinPath) || norm.startsWith(wsBinPath) || norm.startsWith(defaultRuntime)) {
+            if (norm.startsWith(envBinPath) || norm.startsWith(defaultRuntime)) {
               return true;
             }
             return files.exists(p);
@@ -1534,17 +1325,7 @@ describe("Integrazione pluggabile: bootstrap, health, tools, hooks, config e val
     expect(envRun.spawnCalls[0].command.replace(/\\/g, "/")).toBe(`${envBinPath}/llama-server.exe`);
     expect(envRun.spawnCalls[0].options?.env?.ADSP_LIBRARY_PATH).toBe(envBinPath);
 
-    // 2. binPath da kilo.json senza options.binPath -> preserva basename custom di serverExe
-    const wsRun = await runWith({
-      kiloBinPath: wsBinPath,
-      serverExe: `${defaultRuntime}/custom-llama-server`,
-    });
-    expect(wsRun.cycle.server.started).toBe(true);
-    expect(wsRun.spawnCalls).toHaveLength(1);
-    expect(wsRun.spawnCalls[0].command.replace(/\\/g, "/")).toBe(`${wsBinPath}/custom-llama-server`);
-    expect(wsRun.spawnCalls[0].options?.env?.ADSP_LIBRARY_PATH).toBe(wsBinPath);
-
-    // 3. Nessun binPath configurato -> preserva runtimeDir e serverExe custom dei test
+    // 2. Nessun binPath configurato -> preserva runtimeDir e serverExe custom dei test
     const fallbackRun = await runWith({
       serverExe: `${defaultRuntime}/custom-llama-server`,
     });

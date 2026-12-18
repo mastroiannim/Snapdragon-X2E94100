@@ -6,7 +6,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { installProviderConfig, selectBestModels } from "./config.js";
+import { selectBestModels } from "./config.js";
 import { isNonPrimarySplitFile, parseGgufMetadata, type GgufMetadata } from "./gguf.js";
 import { nodeIsDirectory, nodeListDir, nodeWriteFile } from "./os.js";
 import { isReconciledQwen4DefaultSection } from "./presets.js";
@@ -45,7 +45,6 @@ import {
   estimateSizeGbFromId,
   normalizeModelRefId,
   normalizePathForCompare,
-  readKiloConfigChain,
 } from "./utils.js";
 
 export type {
@@ -124,7 +123,7 @@ export function isMmprojFile(fileName: string): boolean {
 /**
  * Verifica se l'architettura GGUF e' un modello autonomo caricabile.
  * Non filtra a priori architetture LLM: se il runtime corrente non la supporta,
- * sara' llama-server / Kilo a sollevare l'errore in fase di caricamento.
+ * sara' llama-server a sollevare l'errore in fase di caricamento.
  */
 export function isArchitectureSupported(architecture?: string): boolean {
   if (!architecture) return true;
@@ -749,7 +748,7 @@ export function formatIniHeader(
     "version = 1",
     "",
     "# ============================================",
-    "# Generato automaticamente da @hexagon/kilo-plugin (TypeScript)",
+    "# Generato automaticamente da @hexagon/runtime (TypeScript)",
     `# Data: ${timestamp}`,
     "# Piattaforma: Snapdragon X2 Elite Extreme",
     "# ============================================",
@@ -872,35 +871,8 @@ async function resolveEffectiveSmallModelForRouting(
       mainModel: autoSelected?.mainModel ?? valid[0]?.id,
     };
   }
-  if ((options.workspaceDir || options.configDir) && options.exists && options.readFile) {
-    const chain = await readKiloConfigChain({
-      workspaceDir: options.workspaceDir,
-      configDir: options.configDir,
-      exists: options.exists,
-      readFile: options.readFile,
-    });
-    for (const entry of chain) {
-      const configuredSmall =
-        typeof entry.data.small_model === "string"
-          ? normalizeModelRefId(entry.data.small_model)
-          : undefined;
-      if (configuredSmall && configuredSmall !== "default") {
-        const configuredMain =
-          typeof entry.data.model === "string"
-            ? normalizeModelRefId(entry.data.model)
-            : undefined;
-        return {
-          smallModel: configuredSmall,
-          mainModel:
-            configuredMain && configuredMain !== "default"
-              ? configuredMain
-              : autoSelected?.mainModel ?? valid[0]?.id,
-        };
-      }
-    }
-    if (autoSelected) {
-      return autoSelected;
-    }
+  if (autoSelected) {
+    return autoSelected;
   }
   return {};
 }
@@ -1147,7 +1119,7 @@ function applyTuningToGlobalsBlock(
 
 /**
  * Sincronizza i modelli scoperti sul disco (.cache/geniex/models) con il file INI
- * e la configurazione Kilo (kilo.json/kilo.jsonc) calcolando l'allocazione hardware euristica
+ * calcolando l'allocazione hardware euristica
  * ottimale senza avviare benchmark pesanti. Aggiunge nuovi modelli, aggiorna quelli esistenti
  * se cambiano metadati rilevanti e rimuove voci i cui file non esistono piu' su disco o
  * marcate INCOMPATIBLE in models-registry.json.
@@ -1351,31 +1323,6 @@ export async function syncDiscoveredModelsToIni(
     if (wsIni.toLowerCase() !== iniPath.toLowerCase() && (await deps.exists(wsIni))) {
       await deps.writeFile(wsIni, updatedIniText).catch(() => { });
     }
-  }
-
-  // Aggiorna configurazione Kilo provider
-  try {
-    await installProviderConfig({
-      workspaceDir: options.workspaceDir,
-      configDir: options.configDir,
-      iniPath,
-      registryPath: options.registryPath,
-      registry,
-      discoveredModels: routedDiscovered,
-      preservePortableBaseline: Boolean(options.workspaceDir),
-      host: options.host,
-      port: options.port,
-      backend: options.backend,
-      binPath: options.binPath,
-      orchestrator: options.orchestrator,
-      llamaSwapExe: options.llamaSwapExe,
-      readFile: deps.readFile,
-      writeFile: deps.writeFile,
-      exists: deps.exists,
-      mkdir: deps.mkdir,
-    });
-  } catch {
-    /* fallback se la directory .config/kilo non e' accessibile */
   }
 
   return {

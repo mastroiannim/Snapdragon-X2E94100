@@ -1,8 +1,8 @@
 /**
  * benchmark.ts — Esecuzione e parsing report di benchmark-hexagon.ps1.
  *
- * Isolato da tools.ts per non trascinare la devDependency @kilocode/plugin
- * nei moduli runtime/CLI standalone (cli.js, discovery.ts, qualify.ts).
+ * Isolato per mantenere i moduli runtime/CLI standalone (cli.js, discovery.ts, qualify.ts)
+ * privi di dipendenze da plugin esterni.
  */
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";

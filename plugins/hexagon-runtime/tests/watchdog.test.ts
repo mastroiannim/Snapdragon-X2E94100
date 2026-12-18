@@ -179,6 +179,42 @@ describe("startWatchdog", () => {
     expect(timers.pending()).toBe(0);
   });
 
+  it("usa setTimeout/clearTimeout di default quando i timer non sono iniettati", async () => {
+    vi.useFakeTimers();
+    try {
+      const probe = vi.fn(async () => "ready" as const);
+      const handle = startWatchdog({ probe, recover: vi.fn(async () => undefined), intervalMs: 1000 });
+      expect(handle.running).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(probe).toHaveBeenCalledTimes(1);
+      handle.stop();
+      expect(handle.running).toBe(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(probe).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tick già pianificato che parte dopo stop: guardia stopped a inizio tick", async () => {
+    const cbs: Array<() => void> = [];
+    const probe = vi.fn(async () => "ready" as const);
+    const handle = startWatchdog({
+      probe,
+      recover: vi.fn(async () => undefined),
+      setTimer: (cb) => {
+        cbs.push(cb);
+        return cbs.length;
+      },
+      clearTimer: () => {},
+    });
+    handle.stop();
+    cbs[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(probe).not.toHaveBeenCalled();
+    expect(handle.running).toBe(false);
+  });
+
   it("nessuna sovrapposizione: il tick successivo attende il completamento del probe", async () => {
     const timers = fakeTimers();
     let release: (() => void) | undefined;

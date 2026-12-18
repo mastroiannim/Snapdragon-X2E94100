@@ -296,7 +296,7 @@ export async function checkRuntime(
 /**
  * Ispezione non distruttiva completa dello stack runtime Hexagon (GenieX + llama-server + firma .cat).
  * A differenza di checkRuntime(), non lancia eccezioni se geniex.exe o llama-server.exe mancano:
- * espone geniexInstalled/llamaServerInstalled/allFilesAligned per diagnostica CLI (setup-kilo, launch-kilo).
+ * espone geniexInstalled/llamaServerInstalled/allFilesAligned per diagnostica CLI (cli sync, launch-hexagon).
  */
 export async function inspectRuntimeStatus(
   paths: RuntimePaths,

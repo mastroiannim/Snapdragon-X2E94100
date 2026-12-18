@@ -9,14 +9,11 @@
  * Per ogni modello idoneo trovato nell'INI garantisce il profilo certificato `<id>`
  * "Long-Context Coding" (`b13041` / `56354d9`, `HTP0,GPUOpenCL`, `-ts 95,5`, KV `f16`,
  * `-c 65536`, `-lm none`, `-cram 0`, `-ot`, `--reasoning-budget 0`, `--poll 100`),
- * rimuove eventuali sezioni legacy `<id>-Quiet` derivate e allinea la configurazione
- * globale Kilo (`~/.config/kilo/kilo.jsonc` / `kilo.json`) se mancante o obsoleta.
+ * rimuove eventuali sezioni legacy `<id>-Quiet` derivate.
  */
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { installProviderConfig } from "./config.js";
 import type { DiscoveredModel } from "./discovery.js";
-import { DEFAULT_CONTEXT_WINDOW, outputLimitFor } from "./models.js";
 import { parseModelsIni } from "./process.js";
 
 type IniModelEntry = ReturnType<typeof parseModelsIni>["models"][string];
@@ -29,7 +26,7 @@ import type {
   RuntimeBackendKind,
   WriteFileFn,
 } from "./types.js";
-import { estimateSizeGbFromId, parseJsonc } from "./utils.js";
+import { estimateSizeGbFromId } from "./utils.js";
 
 const LEGACY_QUIET_SUFFIX = "-Quiet";
 const OT_EMBEDDING_CPU = "^(per_layer_token_embd|token_embd)\\.weight$=CPU";
@@ -323,7 +320,7 @@ async function syncSiblingIniIfExists(
 
 /**
  * Verifica all'avvio del plugin tutti i modelli in `iniPath` che soddisfano i criteri
- * agnostici (famiglia/taglia/quantizzazione) e aggiorna INI + configurazione globale Kilo se necessario.
+ * agnostici (famiglia/taglia/quantizzazione) e aggiorna l'INI se necessario.
  */
 export async function reconcileCertifiedPresetsOnStartup(
   options: ReconcilePresetsOptions,
@@ -376,71 +373,5 @@ export async function reconcileCertifiedPresetsOnStartup(
     );
   }
 
-  let globalConfigUpdated = false;
-  const resolvedConfigDir = options.configDir ?? join(userHome, ".config", "kilo");
-  const jsoncPath = join(resolvedConfigDir, "kilo.jsonc");
-  const jsonPath = join(resolvedConfigDir, "kilo.json");
-  const globalCfgPath = (await options.exists(jsoncPath))
-    ? jsoncPath
-    : (await options.exists(jsonPath))
-      ? jsonPath
-      : undefined;
-
-  if (globalCfgPath) {
-    const rawGlobal = await options.readFile(globalCfgPath).catch(() => "");
-    let needsGlobalSync = iniUpdated;
-    if (!needsGlobalSync && rawGlobal) {
-      try {
-        const parsedCfg = parseJsonc(rawGlobal) as {
-          compaction?: unknown;
-          provider?: {
-            hexagon?: {
-              models?: Record<string, { name?: unknown; limit?: { context?: unknown; output?: unknown } }>;
-            };
-          };
-        };
-        const modelsObj = parsedCfg?.provider?.hexagon?.models;
-        if (
-          !parsedCfg?.compaction ||
-          !modelsObj ||
-          matchedModelIds.some((id) => {
-            const baseCfg = modelsObj[id];
-            const legacyQuietCfg = modelsObj[`${id}${LEGACY_QUIET_SUFFIX}`];
-            const ctx = typeof baseCfg?.limit?.context === "number" ? baseCfg.limit.context : DEFAULT_CONTEXT_WINDOW;
-            const expectedOut = outputLimitFor(ctx);
-            return (
-              !baseCfg ||
-              Boolean(legacyQuietCfg) ||
-              (typeof baseCfg.name === "string" && !baseCfg.name.includes("HTP0,GPUOpenCL")) ||
-              baseCfg.limit?.output !== expectedOut
-            );
-          })
-        ) {
-          needsGlobalSync = true;
-        }
-      } catch {
-        // Ignora errori di parsing JSONC non fatali
-      }
-    }
-    if (needsGlobalSync) {
-      await installProviderConfig({
-        configDir: options.configDir,
-        iniPath: options.iniPath,
-        registryPath: options.registryPath,
-        host: options.host,
-        port: options.port,
-        backend: options.backend,
-        binPath: options.binPath,
-        orchestrator: options.orchestrator,
-        llamaSwapExe: options.llamaSwapExe,
-        readFile: options.readFile,
-        writeFile: options.writeFile,
-        exists: options.exists,
-        mkdir: options.mkdir,
-      });
-      globalConfigUpdated = true;
-    }
-  }
-
-  return { hasCertifiedPresets: true, iniUpdated, globalConfigUpdated, matchedModelIds };
+  return { hasCertifiedPresets: true, iniUpdated, globalConfigUpdated: false, matchedModelIds };
 }

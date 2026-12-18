@@ -1,35 +1,28 @@
 #!/usr/bin/env node
 /**
- * cli.ts — Utility CLI nativa TypeScript per @hexagon/kilo-plugin.
+ * cli.ts — Utility CLI nativa TypeScript per @hexagon/runtime.
  *
- * Gestisce configurazione Kilo, sync modelli/runtime, orchestratore (llama-server | llama-swap),
- * stato e validazione offline.
+ * Gestisce catalogo modelli, sync modelli/runtime, orchestratore (llama-server | llama-swap),
+ * stato.
  * Uso:
- *   node dist/cli.js setup [--workspace [dir]] [--global] [--backend geniex-graft|llamacpp-native|geniex-native] [--orchestrator llama-server|llama-swap] [--bin-path dir] [--llama-swap-exe path] [--port 18803] [--host 127.0.0.1] [--models-dir dir] [--ini path] [--main-model id] [--small-model id] [--json]
  *   node dist/cli.js sync [--workspace [dir]] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--models-dir dir] [--ini path] [--small-model id] [--ttl sec] [--health-check-timeout sec] [--dry-run] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--json]
  *   node dist/cli.js llama-swap [--workspace [dir]] [--models-dir dir] [--bin-path dir] [--ini path] [--swap-config path] [--small-model id] [--ttl sec] [--health-check-timeout sec] [--write] [--json]
  *   node dist/cli.js status [--check-runtime] [--backend <kind>] [--orchestrator llama-server|llama-swap] [--swap-config path] [--llama-swap-exe path] [--bin-path dir] [--port 18803] [--host 127.0.0.1] [--workspace [dir]]
- *   node dist/cli.js validate [--workspace [dir]] [--config path] [--portable] [--json]
  */
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  assertLoopbackHost,
   createResolvedBackendContext,
   formatHttpHost,
   ORCHESTRATOR_KINDS,
   parseBackendKind,
-  pickScopedBackendOverrides,
   resolveBackendConfig,
   RUNTIME_BACKEND_KINDS,
   type OrchestratorKind,
   type RuntimeBackendKind,
 } from "./backend.js";
-import {
-  installProviderConfig,
-  selectBestModels,
-} from "./config.js";
+import { selectBestModels } from "./config.js";
 import {
   applySmallModelGpuRouting,
   needsHardRestart,
@@ -529,119 +522,10 @@ async function readIniGlobalsIfPresent(iniPath: string): Promise<Record<string, 
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const command = args[0] ?? "setup";
+  const command = args[0] ?? "sync";
   const flags = parseFlags(args.slice(1));
 
-  const workspaceDir = flags.isGlobal
-    ? undefined
-    : flags.hasWorkspace
-      ? (flags.workspaceArg ?? process.cwd())
-      : undefined;
   const activeWorkspace = flags.workspaceArg ?? process.cwd();
-
-  if (command === "setup") {
-    const targetScope = workspaceDir ? "workspace" : "global";
-    const resolved = await resolveBackendConfig({
-      backend: flags.backend,
-      binPath: flags.binPath,
-      host: flags.host,
-      port: flags.port,
-      orchestrator: flags.orchestrator,
-      llamaSwapExe: flags.llamaSwapExe,
-      workspaceDir,
-      deps: { exists: nodeDeps.exists, readFile: nodeDeps.readFile },
-    });
-    const scoped = pickScopedBackendOverrides(resolved, targetScope);
-    const host = flags.host ?? resolved.host;
-    const port = flags.port ?? resolved.port;
-    if (resolved.kind === "geniex-native") {
-      assertLoopbackHost(host, port, "geniex-native");
-    }
-
-    const paths = defaultPaths(activeWorkspace);
-    const modelsDir = flags.modelsDir ?? paths.modelsDir;
-    const iniPath = flags.iniPath ?? paths.iniPath;
-    const registryPath = defaultRegistryPath();
-
-    const liveModels = await getLoadedModels({
-      fetch: nodeDeps.fetch,
-      host,
-      port,
-      timeoutMs: 1_500,
-    });
-
-    let discoveredModels: DiscoveredModel[] | undefined;
-    if (resolved.kind !== "geniex-native" && (await nodeDeps.exists(modelsDir).catch(() => false))) {
-      const scanned = await scanModels({
-        modelsDir,
-        registryPath,
-        deps: nodeDeps,
-        skipInspection: true,
-      }).catch(() => undefined);
-      if (scanned) {
-        const validScanned = scanned.filter((m) => m.status !== "incompatible");
-        const selected =
-          validScanned.length > 1
-            ? selectBestModels(
-                validScanned.map((m) => ({
-                  id: m.id,
-                  sizeGb: m.sizeGb,
-                  device: m.device,
-                  isMoE: m.metadata?.is_moe,
-                  status: m.status,
-                  genTokPerSec: m.metrics?.genTokPerSec,
-                })),
-              )
-            : undefined;
-        const smallTarget = flags.smallModel ?? selected?.smallModel;
-        const mainTarget = flags.mainModel ?? selected?.mainModel;
-        discoveredModels = applySmallModelGpuRouting(scanned, smallTarget, {
-          mainModel: mainTarget,
-        });
-      }
-    }
-
-    const result = await installProviderConfig({
-      workspaceDir,
-      iniPath,
-      registryPath,
-      host: flags.host ?? (host !== ROUTER_HOST ? host : undefined),
-      port: flags.port ?? (port !== ROUTER_PORT ? port : undefined),
-      backend: scoped.backend,
-      binPath: scoped.binPath,
-      orchestrator: scoped.orchestrator,
-      llamaSwapExe: scoped.llamaSwapExe,
-      skipIni: resolved.kind === "geniex-native",
-      mainModel: flags.mainModel,
-      smallModel: flags.smallModel,
-      liveModels,
-      discoveredModels,
-    });
-    if (flags.json) {
-      console.log(
-        JSON.stringify(
-          {
-            ...result,
-            backend: resolved.kind,
-            orchestrator: resolved.orchestrator,
-          },
-          null,
-          2,
-        ),
-      );
-      return;
-    }
-    console.log(
-      `[hexagon-plugin] Provider Hexagon configurato in: ${result.targetPath} (${workspaceDir ? "workspace" : "globale"}, backend ${resolved.kind}, orchestratore ${resolved.orchestrator}, endpoint http://${formatHttpHost(host)}:${port}/v1)`,
-    );
-    console.log(`[hexagon-plugin] Modelli registrati: ${result.modelCount}`);
-    if (result.mainModel || result.smallModel) {
-      console.log(
-        `[hexagon-plugin] Preset attivi: model=${result.mainModel ?? "N/D"}, small_model=${result.smallModel ?? "N/D"} (explore/ask)`,
-      );
-    }
-    return;
-  }
 
   if (command === "llama-swap" || command === "swap-config") {
     const resolved = await resolveBackendConfig({
@@ -782,24 +666,8 @@ async function main(): Promise<void> {
         timeoutMs: 1_500,
       });
       if (liveModels.length > 0) {
-        const scopedRemote = pickScopedBackendOverrides(
-          resolved,
-          workspaceDir ? "workspace" : "global",
-        );
-        const res = await installProviderConfig({
-          workspaceDir,
-          iniPath,
-          registryPath: defaultRegistryPath(),
-          host: resolved.host,
-          port: resolved.port,
-          backend: scopedRemote.backend,
-          orchestrator: scopedRemote.orchestrator,
-          llamaSwapExe: scopedRemote.llamaSwapExe,
-          skipIni: true,
-          liveModels,
-        });
         console.log(
-          `[hexagon-plugin] Modelli GenieX sincronizzati in Kilo (${res.targetPath}): ${liveModels.join(", ")}`,
+          `[hexagon-plugin] Modelli GenieX esposti su /v1/models: ${liveModels.join(", ")}`,
         );
       } else {
         console.log("[hexagon-plugin] Nessun modello esposto rilevato su /v1/models.");
@@ -849,7 +717,6 @@ async function main(): Promise<void> {
       console.log(`[hexagon-plugin] ${syncOutcome.message}`);
     }
 
-    const scopedLocal = pickScopedBackendOverrides(resolved, "workspace");
     const smallModel = await resolveSmallModelFromConfig(flags.smallModel, activeWorkspace);
     const res = await syncDiscoveredModelsToIni({
       modelsDir,
@@ -858,10 +725,10 @@ async function main(): Promise<void> {
       registryPath: defaultRegistryPath(),
       host: resolved.host !== ROUTER_HOST ? resolved.host : undefined,
       port: resolved.port !== ROUTER_PORT ? resolved.port : undefined,
-      backend: scopedLocal.backend,
-      binPath: scopedLocal.binPath,
-      orchestrator: scopedLocal.orchestrator,
-      llamaSwapExe: scopedLocal.llamaSwapExe,
+      backend: resolved.kind,
+      binPath: resolved.binPath,
+      orchestrator: resolved.orchestrator,
+      llamaSwapExe: resolved.llamaSwapExe,
       smallModel,
       deps: nodeDeps,
     });
@@ -871,10 +738,10 @@ async function main(): Promise<void> {
       registryPath: defaultRegistryPath(),
       host: resolved.host !== ROUTER_HOST ? resolved.host : undefined,
       port: resolved.port !== ROUTER_PORT ? resolved.port : undefined,
-      backend: scopedLocal.backend,
-      binPath: scopedLocal.binPath,
-      orchestrator: scopedLocal.orchestrator,
-      llamaSwapExe: scopedLocal.llamaSwapExe,
+      backend: resolved.kind,
+      binPath: resolved.binPath,
+      orchestrator: resolved.orchestrator,
+      llamaSwapExe: resolved.llamaSwapExe,
       exists: nodeDeps.exists,
       readFile: nodeDeps.readFile,
       writeFile: nodeDeps.writeFile,
@@ -1021,7 +888,7 @@ async function main(): Promise<void> {
   }
 
   console.error(
-    `Comando sconosciuto: ${command}. Comandi disponibili: setup, sync, llama-swap, status, plan`,
+    `Comando sconosciuto: ${command}. Comandi disponibili: sync, llama-swap, status, plan`,
   );
   process.exit(1);
 }
