@@ -21,6 +21,13 @@
 
 .PARAMETER WorkDir
     Cartella di lavoro in cui avviare Hermes Agent (passa `--in <WorkDir>` a hermes.exe).
+    Supporta autocompletamento con Tab (directory del filesystem). Se omessa al lancio
+    interattivo, si apre il picker di selezione cartella.
+
+.PARAMETER PickWorkDir
+    Forza l'apertura del picker per scegliere la cartella di lavoro, anche se -WorkDir
+    e' specificato. Picker primario: dialog grafico nativo Windows (FolderBrowserDialog,
+    processo STA). Fallback: picker console con navigazione numerica e filtro per prefisso.
 
 .PARAMETER Message
     Esegue una query singola non interattiva con `hermes chat -q <Message>` ed esce.
@@ -35,13 +42,31 @@
     Argomenti aggiuntivi passati direttamente a hermes.exe.
 #>
 
+[CmdletBinding()]
 param(
     [int]$Port = 8080,
     [string]$BindHost = "127.0.0.1",
     [string]$VenvDir = "",
     [string]$SwapConfig = "",
+    [ArgumentCompleter({
+        param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+        try {
+            $word = ([string]$wordToComplete).Trim().Trim('"').Trim("'")
+            $parent = Split-Path -Parent $word -ErrorAction SilentlyContinue
+            $leaf = Split-Path -Leaf $word -ErrorAction SilentlyContinue
+            if ([string]::IsNullOrEmpty($parent)) { $parent = '.' }
+            if (-not (Test-Path -LiteralPath $parent -PathType Container -ErrorAction SilentlyContinue)) { return }
+            Get-ChildItem -LiteralPath $parent -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like ([string]$leaf + '*') } |
+                ForEach-Object {
+                    $completed = Join-Path $parent $_.Name
+                    [System.Management.Automation.CompletionResult]::new($completed, $_.Name, 'ProviderContainer', $_.FullName)
+                }
+        } catch { }
+    })]
     [string]$WorkDir = "",
     [string]$Message = "",
+    [switch]$PickWorkDir,
     [switch]$NoAutoStart,
     [switch]$CheckOnly,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -63,6 +88,114 @@ if ($AllowedLoopback -notcontains $BindHost.Trim().ToLowerInvariant()) {
 }
 
 $BaseUrl = "http://${BindHost}:${Port}/v1"
+
+function Select-WorkingDirectory {
+    <#
+    .SYNOPSIS
+        Picker console interattivo per scegliere la cartella di lavoro di Hermes Agent.
+    .DESCRIPTION
+        Naviga le sottocartelle con selezione numerica, autocompletamento per prefisso,
+        salto a percorso assoluto/relativo e risalita alla cartella padre.
+        Invio conferma la cartella corrente; 'q' annulla (ritorna $null).
+    #>
+    param([string]$StartPath = (Get-Location).Path)
+
+    if (-not (Test-Path -LiteralPath $StartPath -PathType Container)) {
+        $StartPath = (Get-Location).Path
+    }
+    $current = (Resolve-Path -LiteralPath $StartPath).Path
+
+    while ($true) {
+        Write-Host ""
+        Write-Host "  Cartella: $current" -ForegroundColor Cyan
+        $dirs = @(Get-ChildItem -LiteralPath $current -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+        if ($dirs.Count -gt 0) {
+            for ($i = 0; $i -lt $dirs.Count; $i++) {
+                Write-Host ("    [{0,2}] {1}" -f ($i + 1), $dirs[$i].Name)
+            }
+        } else {
+            Write-Host "    (nessuna sottocartella)" -ForegroundColor DarkGray
+        }
+        Write-Host "  Invio=usa questa | n.=scendi | nome=filtra/autocomplete | ..=su | percorso=vai | q=annulla" -ForegroundColor DarkGray
+        $choice = (Read-Host "  Selezione").Trim()
+
+        if ($choice -eq 'q' -or $choice -eq 'Q') { return $null }
+        if ($choice -eq '') { return $current }
+        if ($choice -eq '..') {
+            $parent = Split-Path -Parent $current
+            if ($parent) { $current = $parent }
+            continue
+        }
+        if ($choice -match '^\d+$') {
+            $idx = [int]$choice - 1
+            if ($idx -ge 0 -and $idx -lt $dirs.Count) { $current = $dirs[$idx].FullName }
+            else { Write-Host "  Numero fuori range." -ForegroundColor Yellow }
+            continue
+        }
+        $candidate = if ([System.IO.Path]::IsPathRooted($choice)) { $choice } else { Join-Path $current $choice }
+        if (Test-Path -LiteralPath $candidate -PathType Container) {
+            $current = (Resolve-Path -LiteralPath $candidate).Path
+            continue
+        }
+        $found = @($dirs | Where-Object { $_.Name -like "$choice*" })
+        if ($found.Count -eq 1) { $current = $found[0].FullName; continue }
+        if ($found.Count -gt 1) {
+            Write-Host "  Corrispondenze:" -ForegroundColor Yellow
+            foreach ($m in $found) { Write-Host "    $($m.Name)" }
+            continue
+        }
+        Write-Host "  Nessuna corrispondenza per '$choice'." -ForegroundColor Yellow
+    }
+}
+
+function Select-WorkingDirectoryGui {
+    <#
+    .SYNOPSIS
+        Picker grafico nativo (FolderBrowserDialog) per scegliere la cartella di lavoro.
+    .DESCRIPTION
+        Esegue il dialog in un processo PowerShell STA separato (EncodedCommand) e
+        ritorna il percorso scelto. Ritorna $null se l'utente annulla; solleva un
+        errore se il picker GUI non e' disponibile (per fallback al picker console).
+        Exit code del child: 0=OK, 3=annullato, 2=errore GUI.
+    #>
+    param(
+        [string]$StartPath = (Get-Location).Path,
+        [scriptblock]$ChildRunner = $null
+    )
+    if (-not (Test-Path -LiteralPath $StartPath -PathType Container)) {
+        $StartPath = (Get-Location).Path
+    }
+    $startEsc = ((Resolve-Path -LiteralPath $StartPath).Path).Replace("'", "''")
+    $dialogCode = @"
+`$ErrorActionPreference = 'Stop'
+try {
+    Add-Type -AssemblyName System.Windows.Forms
+    `$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    `$dlg.Description = 'Seleziona la cartella di lavoro per Hermes Agent'
+    `$dlg.ShowNewFolderButton = `$true
+    `$dlg.SelectedPath = '$startEsc'
+    if (`$dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        [Console]::Out.Write(`$dlg.SelectedPath)
+        exit 0
+    }
+    exit 3
+} catch {
+    exit 2
+}
+"@
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($dialogCode))
+    if ($ChildRunner) {
+        $r = & $ChildRunner $encoded
+        $out = $r.Output
+        $exit = $r.Exit
+    } else {
+        $out = & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -EncodedCommand $encoded
+        $exit = $LASTEXITCODE
+    }
+    if ($exit -eq 0 -and $out) { return ([string]$out).Trim() }
+    if ($exit -eq 3) { return $null }
+    throw "Picker GUI non disponibile (exit $exit)."
+}
 
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host " HEXAGON + HERMES AGENT (Windows 11 ARM64 nativo)" -ForegroundColor Cyan
@@ -142,6 +275,34 @@ $env:HERMES_HOME = $HermesHome
 $env:OPENAI_BASE_URL = $BaseUrl
 if ([string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) {
     $env:OPENAI_API_KEY = "sk-local"
+}
+
+# Selezione della cartella di lavoro: picker grafico nativo (fallback console) + autocompletamento Tab.
+# Si apre automaticamente al lancio interattivo senza -WorkDir; -PickWorkDir lo forza.
+# Passare -WorkDir <percorso> (anche ".") bypassa il picker automatico.
+$isInteractive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+if ($PickWorkDir -or ([string]::IsNullOrWhiteSpace($WorkDir) -and $isInteractive -and [string]::IsNullOrWhiteSpace($Message))) {
+    $startPath = if (-not [string]::IsNullOrWhiteSpace($WorkDir)) { $WorkDir } else { $ScriptDir }
+    if (-not (Test-Path -LiteralPath $startPath -PathType Container)) { $startPath = $ScriptDir }
+    $pickedDir = $null
+    $usedGui = $false
+    if ($isInteractive) {
+        try {
+            $pickedDir = Select-WorkingDirectoryGui -StartPath $startPath
+            $usedGui = $true
+        } catch {
+            Write-Host " * Picker GUI non disponibile: fallback su picker console." -ForegroundColor Yellow
+        }
+    }
+    if (-not $usedGui) {
+        $pickedDir = Select-WorkingDirectory -StartPath $startPath
+    }
+    if ($null -eq $pickedDir) {
+        Write-Host " * Selezione cartella annullata: uscita." -ForegroundColor Yellow
+        exit 0
+    }
+    $WorkDir = $pickedDir
+    Write-Host " * Cartella di lavoro:    $WorkDir" -ForegroundColor Green
 }
 
 $hermesArgs = @()

@@ -169,23 +169,7 @@ models:
       --ctx-size 16384
       --temp 0.5
 
-  # 9. SPARK-X2.5 4B Q4_K_M — DENSE COMPATTO NON-Q4_0 SU NPU (2.42 GiB, ~3500 pp / 43.5 tg su HTP0)
-  "Spark-X2.5-4B-Q4_K_M":
-    aliases:
-      - "hexagon/Spark-X2.5-4B-Q4_K_M"
-    ttl: 600
-    env:
-      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
-      - "GGML_HEXAGON_OPBATCH=512"
-      - "GGML_HEXAGON_VTCM_SIZE=8M"
-    cmd: |
-      ${srv-base} ${npu-compact} --cache-ram 2048 --cache-prompt
-      -m "${models-dir}\Spark-X2.5-4B-Q4_K_M.gguf"
-      --alias "Spark-X2.5-4B-Q4_K_M"
-      --ctx-size 16384
-      --temp 0.5
-
-  # 10. MINICPM5 2.6B Q4_K_M — DENSE COMPATTO SU NPU (1.45 GiB, ~5492 pp / 73.3 tg su HTP0)
+  # 9. MINICPM5 2.6B Q4_K_M — DENSE COMPATTO SU NPU (1.45 GiB, ~5492 pp / 73.3 tg su HTP0)
   "MiniCPM5-2B-Q4_K_M":
     aliases:
       - "hexagon/MiniCPM5-2B-Q4_K_M"
@@ -266,6 +250,38 @@ models:
       --ctx-size 65536
       --temp 0.5
 
+  # 15. MUSE-GLIMMER 1.5 30B Q4_0 — DENSE SU NPU (15.15 GiB, 39/52 layer SWA 2048)
+  "Muse-Glimmer-1.5-30B-Q4_0":
+    aliases:
+      - "hexagon/Muse-Glimmer-1.5-30B-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 2048 --cache-prompt
+      -m "${models-dir}\bartowski\Muse-Glimmer-1.5-30B-GGUF\Muse-Glimmer-1.5-30B-Q4_0.gguf"
+      --alias "Muse-Glimmer-1.5-30B-Q4_0"
+      --ctx-size 65536
+      --temp 0.6
+
+  # 16. SPARK-X2.6 1.7B Q4_0 — ULTRA-COMPATTO SU NPU (0.97 GiB, ~10920 pp / 89.5 tg su HTP0)
+  "Spark-X2.6-1.7B-Q4_0":
+    aliases:
+      - "hexagon/Spark-X2.6-1.7B-Q4_0"
+    ttl: 600
+    env:
+      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
+      - "GGML_HEXAGON_OPBATCH=512"
+      - "GGML_HEXAGON_VTCM_SIZE=8M"
+    cmd: |
+      ${srv-base} ${npu-compact} --cache-ram 1024 --cache-prompt
+      -m "${models-dir}\bartowski\Spark-X2.6-1.7B-GGUF\Spark-X2.6-1.7B-Q4_0.gguf"
+      --alias "Spark-X2.6-1.7B-Q4_0"
+      --ctx-size 65536
+      --temp 0.4
+
   # 15. QWEN3.5 0.8B HELPER — MODELLO SECONDARIO ISOLATO SU CPU (fuori da snapdragon-exclusive)
   # Usato da Hermes Agent per auxiliary/compression senza scaricare Qwen4-35B-A3B-Agent da HTP0
   "Qwen3.5-0.8B-Helper":
@@ -297,12 +313,13 @@ groups:
       - "Ornith-1.5-9B-Q4_0"
       - "granite-4.2-8b-Q4_0"
       - "gemma-4-E2B-Q4_0"
-      - "Spark-X2.5-4B-Q4_K_M"
       - "MiniCPM5-2B-Q4_K_M"
       - "LFM3-1.7B-QAD-Q4_0"
       - "Qwen3.5-0.8B-Q4_0"
       - "gpt-oss-20b-Q4_0"
       - "LFM2.5-24B-A2B-QAD-Q4_0"
+      - "Muse-Glimmer-1.5-30B-Q4_0"
+      - "Spark-X2.6-1.7B-Q4_0"
 
   # Resta sempre residente in RAM su CPU accanto al modello NPU attivo
   "cpu-helpers":
