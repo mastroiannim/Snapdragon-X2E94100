@@ -6,7 +6,6 @@ on:
     paths:
       - 'plugins/hexagon-runtime/**'
       - 'benchmark-hexagon.ps1'
-      - 'runtime-update.psm1'
       - 'sync-geniex.ps1'
       - 'setup-hermes.ps1'
       - 'launch-hermes.ps1'
@@ -16,7 +15,6 @@ on:
     paths:
       - 'plugins/hexagon-runtime/**'
       - 'benchmark-hexagon.ps1'
-      - 'runtime-update.psm1'
       - 'sync-geniex.ps1'
       - 'setup-hermes.ps1'
       - 'launch-hermes.ps1'

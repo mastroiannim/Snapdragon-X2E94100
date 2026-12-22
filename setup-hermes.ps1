@@ -200,16 +200,24 @@ Report-Check "Binario llama-server.exe (GenieX)" (Test-Path -LiteralPath $LlamaB
 
 $SyncScript = Join-Path $ScriptDir "sync-geniex.ps1"
 if (Test-Path -LiteralPath $SyncScript -PathType Leaf) {
-    $syncRaw = & $SyncScript -CheckOnly -Json 2>$null
-    if ($LASTEXITCODE -eq 0 -and $syncRaw) {
+    $syncRaw = @(& $SyncScript -CheckOnly -Json | ForEach-Object { "$_" })
+    $syncExit = $LASTEXITCODE
+    $syncLastLine = ($syncRaw | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    if ($syncExit -eq 0 -and $syncLastLine) {
         try {
-            $syncObj = $syncRaw | ConvertFrom-Json
-            Report-Check "Allineamento runtime GenieX" ([bool]$syncObj.Aligned) "GenieX=$($syncObj.GenieXCommit) Frontend=$($syncObj.FrontendCommit)"
+            $syncObj = $syncLastLine | ConvertFrom-Json
+            if ($syncObj.PSObject.Properties['Error'] -and $syncObj.Error) {
+                Report-Warn "Verifica GenieX fallita" ([string]$syncObj.Error)
+            } else {
+                Report-Check "Allineamento runtime GenieX" ([bool]$syncObj.Aligned) "GenieX=$($syncObj.GenieXCommit) Frontend=$($syncObj.FrontendCommit)"
+            }
         } catch {
-            Report-Warn "Verifica GenieX non parsabile" $_.Exception.Message
+            Report-Warn "Verifica GenieX non parsabile" "$($_.Exception.Message) | output: $syncLastLine"
         }
     } else {
-        Report-Warn "Verifica GenieX non eseguita" "GenieX CLI o runtime non trovato"
+        $syncDetail = ($syncRaw -join " ").Trim()
+        if ([string]::IsNullOrWhiteSpace($syncDetail)) { $syncDetail = "exit $syncExit" }
+        Report-Warn "Verifica GenieX non eseguita" $syncDetail
     }
 }
 

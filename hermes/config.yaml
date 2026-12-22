@@ -5,7 +5,7 @@ model:
   default: Qwen4-35B-A3B-Agent
   provider: custom
   base_url: http://127.0.0.1:8080/v1
-  context_length: 49152
+  context_length: 65536
 
 auxiliary:
   model: Qwen4-35B-A3B-Agent
@@ -75,10 +75,7 @@ auxiliary:
 compression:
   enabled: true
   threshold: 0.70
-  threshold_tokens: 34000
-  summary_model: Qwen3.5-0.8B-Helper
-  summary_provider: custom
-  summary_base_url: http://127.0.0.1:8080/v1
+  threshold_tokens: 45000
 
 delegation:
   model: Qwen4-35B-A3B-Agent

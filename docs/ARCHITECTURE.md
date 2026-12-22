@@ -26,7 +26,7 @@ Due percorsi distinti, due porte:
 
 | Percorso | Endpoint | Orchestratore | Avvio |
 | --- | --- | --- | --- |
-| **Hermes Agent** (principale) | `http://127.0.0.1:8080/v1` | `llama-swap` (15 preset in `llama-swap.yaml`) | [llama-server-all.bat](../llama-server-all.bat) o auto-start in [launch-hermes.ps1](../launch-hermes.ps1):101-127 |
+| **Hermes Agent** (principale) | `http://127.0.0.1:8080/v1` | `llama-swap` (16 preset in `llama-swap.yaml`) | [llama-server-all.bat](../llama-server-all.bat) o auto-start in [launch-hermes.ps1](../launch-hermes.ps1):382-400 |
 | **Standalone plugin** | `http://127.0.0.1:18803/v1` (`ROUTER_PORT`, [types.ts](../plugins/hexagon-runtime/src/types.ts):21) | `llama-server` Direct/Router (default, [types.ts](../plugins/hexagon-runtime/src/types.ts):19) oppure `llama-swap` via `--orchestrator` | [launch-hexagon.ps1](../launch-hexagon.ps1) → `node dist/cli.js plan` |
 
 ```mermaid
@@ -76,9 +76,9 @@ sequenceDiagram
     Note over S: ttl 900s (Agent) / 120s (Helper):<br/>unload automatico dopo inattività
 ```
 
-- Il modello primario `Qwen4-35B-A3B-Agent` gira ibrido `HTP0,GPUOpenCL -ts 95,5 --poll 100`, embedding su CPU (`-ot`), KV `f16`, `--ctx-size 49152`, `--cache-ram 8192`, `--reasoning-budget 0` ([llama-swap.yaml](../llama-swap.yaml):36-50).
-- `Qwen3.5-0.8B-Helper` è **isolato su CPU** (`--device none -ngl 0 -t 8`, KV `q8_0`, ctx 65536, ttl 120) nel gruppo `cpu-helpers` (`swap: false`): non scarica mai il primario dalla NPU ([llama-swap.yaml](../llama-swap.yaml):271-312).
-- Gruppo `snapdragon-exclusive`: `swap: true, exclusive: false` — i 14 modelli pesanti NPU/GPU si alternano tra loro; il Helper CPU resta residente.
+- Il modello primario `Qwen4-35B-A3B-Agent` gira ibrido `HTP0,GPUOpenCL -ts 95,5 --poll 100`, embedding su CPU (`-ot`), KV `f16`, `--ctx-size 65536`, `--cache-ram 0`, `--reasoning-budget 0` ([llama-swap.yaml](../llama-swap.yaml):36-50).
+- `Qwen3.5-0.8B-Helper` è **isolato su CPU** (`--device none -ngl 0 -t 8`, KV `q8_0`, ctx 65536, ttl 120) nel gruppo `cpu-helpers` (`swap: false`): non scarica mai il primario dalla NPU ([llama-swap.yaml](../llama-swap.yaml):287-329).
+- Gruppo `snapdragon-exclusive`: `swap: true, exclusive: false` — i 15 modelli pesanti NPU/GPU si alternano tra loro; il Helper CPU resta residente.
 
 ### Flusso Data (GGUF → configurazione)
 
@@ -123,7 +123,7 @@ Contesto sempre clampato al `context_length` dichiarato nel GGUF ([discovery.ts]
 | `startModelWatcher` | 60 s (`WATCHER_DEFAULT_INTERVAL_MS`) | scansiona cache modelli; nuovi GGUF untested → qualificazione in background **solo se `enableAutoBenchmark: true` (default false, consenso esplicito)**; altrimenti log "Benchmark automatico ignorato" | [watcher.ts](../plugins/hexagon-runtime/src/watcher.ts):61-81 |
 | `startWatchdog` | 15 s (`WATCHDOG_INTERVAL_MS`) | catena `setTimeout` non sovrapposta; probe `/health`: `down` → recover (`ensureServer`+`waitForHealth`), `loading` (503 warm-up NPU) → attende senza riavviare; errori notificati, mai fatali | [watchdog.ts](../plugins/hexagon-runtime/src/watchdog.ts):29-63 |
 | `waitForHealth` | 1 s × 30 tentativi | readiness router con warm-up HTP | [health.ts](../plugins/hexagon-runtime/src/health.ts):43-46 |
-| `llama-swap --watch-config` | — | ricarica YAML a caldo (flag nei launcher) | [launch-hermes.ps1](../launch-hermes.ps1):110, [llama-server-all.bat](../llama-server-all.bat):36 |
+| `llama-swap --watch-config` | — | ricarica YAML a caldo (flag nei launcher) | [launch-hermes.ps1](../launch-hermes.ps1):383, [llama-server-all.bat](../llama-server-all.bat):36 |
 
 ## 3. Mapping dei pattern (con evidenze)
 

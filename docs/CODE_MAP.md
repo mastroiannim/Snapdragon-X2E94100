@@ -13,7 +13,7 @@
 | [`hermes/`](../hermes/) | template configurazione Hermes Agent: `config.yaml`, `env.template`, `SYSTEM_PROMPT_WINDOWS_ARM64.md` | sì |
 | [`plugins/hexagon-runtime/`](../plugins/hexagon-runtime/) | pacchetto TS `@hexagon/runtime`: planner CLI, discovery/qualify/sync, generazione INI/YAML, asset PowerShell canonical | sì (eccetto sotto) |
 | `plugins/hexagon-runtime/src/` | 21 moduli sorgente (vedi §3) | sì |
-| `plugins/hexagon-runtime/tests/` | 17 suite Vitest + `helpers.ts` (fake DI) | sì |
+| `plugins/hexagon-runtime/tests/` | 21 suite Vitest + `helpers.ts` (fake DI) | sì |
 | `plugins/hexagon-runtime/assets/` | `hardware-policy.json` (policy dichiarativa) + `scripts/` (canonical PS: `benchmark-hexagon.ps1`, `hexagon-common.psm1`, `runtime-update.psm1`, `sync-geniex.ps1`) | sì |
 | `plugins/hexagon-runtime/dist/` | build `tsc` (CLI `cli.js` + moduli ESM) | no (gitignored) |
 | `plugins/hexagon-runtime/node_modules/`, `coverage/` | dipendenze dev, report coverage | no |

@@ -21,7 +21,7 @@
    # workdir plugins/hexagon-runtime
    npx.cmd tsc --noEmit
    npm.cmd run build
-   npx.cmd vitest run            # atteso: 17 file / 320+ test PASS
+   npx.cmd vitest run            # atteso: 21 file / 335 test PASS
    # root repo (sequenza CI):
    powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\benchmark-profiles.ps1
    powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\runtime-readonly.ps1
@@ -90,8 +90,8 @@
 
 Aree dove la documentazione esistente **non corrisponde** al codice verificato (fonte di verità = file indicati):
 
-1. **Helper model**: [AGENTS.md](../AGENTS.md), [README](../README.md), [SYSTEM_PROMPT](../hermes/SYSTEM_PROMPT_WINDOWS_ARM64.md) e [HEXAGON_LOCAL_CODING_AGENT.md](HEXAGON_LOCAL_CODING_AGENT.md) descrivono `-t 4`, ctx 32768, batch 1024/256, KV f16. Reale ([llama-swap.yaml](../llama-swap.yaml):271-283): `-t 8`, ctx 65536, batch 2048/512, KV `q8_0`, ttl 120.
-2. **Gruppo exclusive**: docs dicono `exclusive: true`; reale `exclusive: false` ([llama-swap.yaml](../llama-swap.yaml):288-290).
+1. **Helper model — RISOLTO:** `AGENTS.md`, `README.md`, `SYSTEM_PROMPT_WINDOWS_ARM64.md` e `HEXAGON_LOCAL_CODING_AGENT.md` sono ora allineati a [llama-swap.yaml](../llama-swap.yaml):287-299 (`-t 8`, ctx 65536, batch 2048/512, KV `q8_0`, ttl 120).
+2. **Gruppo exclusive:** docs dicono `exclusive: false`, coerente con [llama-swap.yaml](../llama-swap.yaml):304-306 (`swap: true`, `exclusive: false`).
 3. **Routing auxiliary**: docs dicono "tutti gli auxiliary sul Helper"; reale [hermes/config.yaml](../hermes/config.yaml): `auxiliary.model = Qwen4-35B-A3B-Agent`; Helper solo per `compression`, `title_generation`, `memory_query_rewrite`.
 4. **CLI `validate`/`setup` — RISOLTO**: header stale `validate` rimosso; comando legacy `setup` eliminato. Dispatch attuale: `sync` (default), `llama-swap`, `status`, `plan`; bin rinominato `hexagon`.
 5. **Coverage gate — RISOLTO**: `npm test` ora verde, soglie `perFile 90%` rispettate da tutti i moduli (335 test / 21 file). Non abbassare le soglie.

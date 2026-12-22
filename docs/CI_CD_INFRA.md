@@ -16,7 +16,7 @@ Path filter: `plugins/hexagon-runtime/**`, `benchmark-hexagon.ps1`, `runtime-upd
 | Install | `npm ci` (workdir plugin) | lockfile riproducibile |
 | Type-check | `npx tsc --noEmit` | strict TS, zero errori |
 | Build | `npm run build` | `dist/` generabile |
-| Test | `npx vitest run` | **320 test / 17 file** (verificato PASS locale; senza coverage) |
+| Test | `npx vitest run` | **335 test / 21 file** (verificato PASS locale; senza coverage) |
 | Canonical assets | PowerShell: esistenza di `assets/scripts/{benchmark-hexagon.ps1, hexagon-common.psm1, runtime-update.psm1, sync-geniex.ps1}` + `assets/hardware-policy.json` | `throw` se mancanti |
 
 ### 1.2 [powershell-static.yml](../.github/workflows/powershell-static.yml) — "PowerShell static checks"
@@ -36,8 +36,7 @@ Path filter: `*.ps1`, `*.psm1`, `tests/**`, `plugins/hexagon-runtime/assets/scri
 
 - **Coverage locale**: `npm test` (soglie `perFile 90%`) ora verde su tutti i moduli; la CI lancia `npx vitest run` senza coverage. Il gate coverage resta un check locale pre-merge.
 - **Nessun lint/format**: non esistono ESLint/Prettier/editorconfig nel repo. **Non definito**.
-- Il path filter di `plugin-checks.yml` cita `runtime-update.psm1` a root, ma il file reale è `plugins/hexagon-runtime/assets/scripts/runtime-update.psm1` (coperto comunque dal filter `plugins/**`).
-- Nessun workflow di deploy/release/publish npm. **Non definito**.
+- **Nessun workflow di deploy/release/publish npm.** Non definito.
 
 ## 2. Quality checkpoint obbligatori prima del merge
 

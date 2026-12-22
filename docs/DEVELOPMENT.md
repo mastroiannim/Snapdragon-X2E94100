@@ -62,7 +62,7 @@
 npm.cmd ci                # install da package-lock.json
 npm.cmd run build         # tsc -> dist/ (ESM, declaration)
 npx.cmd tsc --noEmit      # type-check (gate CI)
-npx.cmd vitest run        # suite CI: 17 file, 320 test — verificato PASS (~0.7 s)
+npx.cmd vitest run        # suite CI: 21 file, 335 test — verificato PASS (~1.6 s)
 npm.cmd test              # vitest run --coverage — ⚠️ vedi sotto
 npm.cmd run test:watch    # vitest watch
 node dist/cli.js status --check-runtime   # diagnostica JSON
@@ -111,7 +111,7 @@ node dist/cli.js plan --workspace ..\.. --json
 - **Nessun database**: lo stato è su file (vedi [ARCHITECTURE.md](ARCHITECTURE.md) §6). Il registry `models-registry.json` è la fonte di verità per i modelli `certified`; l'INI è **generato** (non editarlo a mano: viene riconciliato/sovrascritto da discovery+presets).
 - `llama-swap.yaml` root è **curated/tracciato**: il plugin può rigenerare YAML in workspace (`cli.js llama-swap --write`), ma il file root corrente è mantenuto a mano (commit recenti). Non sovrascriverlo senza consenso.
 - Config Hermes effettiva: `%USERPROFILE%\.hermes\config.yaml` (generata dai template). Routing attuale: `model.default` e `auxiliary.model` = `Qwen4-35B-A3B-Agent`; Helper usato per `compression`, `title_generation`, `memory_query_rewrite` ([hermes/config.yaml](../hermes/config.yaml)).
-- Compressione contesto: `threshold: 0.70`, `threshold_tokens: 34000`, `summary_model: Qwen3.5-0.8B-Helper`; `agent.max_turns: 20`, `delegation.max_iterations: 20`.
+- Compressione contesto: `threshold: 0.70`, `threshold_tokens: 45000` (riassunto via `auxiliary.compression: Qwen3.5-0.8B-Helper`); `agent.max_turns: 20` (template default), `delegation.max_iterations: 20`.
 - Cache KV del primario su NPU: non scaricare mai il modello Agent per far posto al Helper (gruppi separati, `exclusive: false`).
 
 ## 5. Gestione errori e logging
@@ -132,7 +132,7 @@ Pattern ricorrenti verificati:
 
 ```powershell
 # workdir plugins/hexagon-runtime
-npx.cmd vitest run                     # CI-equivalente: 320 test / 17 file, PASS verificato
+npx.cmd vitest run                     # CI-equivalente: 21 file / 335 test, PASS verificato
 npx.cmd vitest run tests/backend.test.ts   # singolo file
 npm.cmd run test:watch                 # watch
 npm.cmd test                           # con coverage v8 (gate perFile 90% — oggi fallisce, vedi §2.3)
