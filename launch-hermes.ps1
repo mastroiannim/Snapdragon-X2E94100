@@ -19,6 +19,16 @@
 .PARAMETER SwapConfig
     Percorso del file llama-swap.yaml (default: .\llama-swap.yaml).
 
+.PARAMETER BinPath
+    Directory dei binari llama.cpp ARM64 (default: HEXAGON_BIN_PATH, macro llama-bin di llama-swap.yaml
+    o %USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64).
+
+.PARAMETER GenieXDir
+    Directory di installazione di Qualcomm GenieX CLI (default: %LOCALAPPDATA%\GenieX CLI).
+
+.PARAMETER SkipSync
+    Salta il controllo e l'allineamento automatico del runtime GenieX prima dell'avvio.
+
 .PARAMETER WorkDir
     Cartella di lavoro in cui avviare Hermes Agent (passa `--in <WorkDir>` a hermes.exe).
     Supporta autocompletamento con Tab (directory del filesystem). Se omessa al lancio
@@ -48,6 +58,9 @@ param(
     [string]$BindHost = "127.0.0.1",
     [string]$VenvDir = "",
     [string]$SwapConfig = "",
+    [string]$BinPath = "",
+    [string]$GenieXDir = "",
+    [switch]$SkipSync,
     [ArgumentCompleter({
         param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
         try {
@@ -197,6 +210,129 @@ try {
     throw "Picker GUI non disponibile (exit $exit)."
 }
 
+function Resolve-SwapLlamaBinDir {
+    param(
+        [string]$ConfigPath,
+        [string]$OverrideBinPath
+    )
+    if (-not [string]::IsNullOrWhiteSpace($OverrideBinPath)) {
+        return $OverrideBinPath.Trim()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:HEXAGON_BIN_PATH)) {
+        return $env:HEXAGON_BIN_PATH.Trim()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ConfigPath) -and (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+        $yaml = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
+        $yaml = [regex]::Replace($yaml, '\$\{env\.([A-Za-z_][A-Za-z0-9_]*)\}', {
+            param($m)
+            $val = [Environment]::GetEnvironmentVariable($m.Groups[1].Value)
+            if ($null -ne $val) { return $val }
+            return $m.Value
+        })
+        $binMatch = [regex]::Match($yaml, '(?m)^\s*"?llama-bin"?\s*:\s*[''"]?([^\r\n''"]+)')
+        if ($binMatch.Success) {
+            $exePath = $binMatch.Groups[1].Value.Trim()
+            $dir = Split-Path -Parent $exePath
+            if (-not [string]::IsNullOrWhiteSpace($dir)) { return $dir }
+        }
+    }
+    return (Join-Path $env:USERPROFILE "llama-cpp\llama-bin-win-cpu-arm64")
+}
+
+function Sync-GenieXRuntimeIfNeeded {
+    param(
+        [string]$WorkspaceDir,
+        [string]$ConfigPath,
+        [string]$OverrideBinPath,
+        [string]$OverrideGenieXDir,
+        [switch]$ReadOnly,
+        [switch]$BypassSync,
+        [bool]$SwapOnline = $false
+    )
+    if ($BypassSync) {
+        Write-Host " * Runtime GenieX:    Controllo saltato (-SkipSync)" -ForegroundColor Yellow
+        return
+    }
+    $syncScript = Join-Path $WorkspaceDir "sync-geniex.ps1"
+    if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
+        Write-Host " * Runtime GenieX:    Controllo saltato (sync-geniex.ps1 non presente)" -ForegroundColor Yellow
+        return
+    }
+    $defaultGenieXDir = Join-Path $env:LOCALAPPDATA "GenieX CLI"
+    $effectiveGenieXDir = if (-not [string]::IsNullOrWhiteSpace($OverrideGenieXDir)) {
+        $OverrideGenieXDir.Trim()
+    } else {
+        $defaultGenieXDir
+    }
+    $normDefault = [IO.Path]::GetFullPath($defaultGenieXDir).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $normEffective = [IO.Path]::GetFullPath($effectiveGenieXDir).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $hasGenieX = Test-Path -LiteralPath (Join-Path $effectiveGenieXDir "geniex.exe") -PathType Leaf
+    if (-not $hasGenieX -and $normEffective -eq $normDefault) {
+        $hasGenieX = $null -ne (Get-Command "geniex.exe" -ErrorAction SilentlyContinue | Select-Object -First 1)
+    }
+    if (-not $hasGenieX) {
+        Write-Host " * Runtime GenieX:    Controllo saltato (GenieX CLI non trovato in $effectiveGenieXDir)" -ForegroundColor Yellow
+        return
+    }
+
+    $resolvedBinDir = Resolve-SwapLlamaBinDir -ConfigPath $ConfigPath -OverrideBinPath $OverrideBinPath
+    $baseArgs = @{
+        BinPath   = $resolvedBinDir
+        GenieXDir = $effectiveGenieXDir
+    }
+    $rawCheck = & $syncScript @baseArgs -CheckOnly -Json
+    $checkExit = $LASTEXITCODE
+    $checkLines = @($rawCheck | ForEach-Object { "$_" })
+    $checkText = ($checkLines -join "`n").Trim()
+    $lastLine = ($checkLines | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    $status = $null
+    if ($lastLine) {
+        try { $status = $lastLine | ConvertFrom-Json } catch { $status = $null }
+    }
+    if ($checkExit -ne 0 -or $null -eq $status -or ($status.PSObject.Properties['Error'] -and $status.Error)) {
+        $errDetail = if ($status -and $status.PSObject.Properties['Error'] -and $status.Error) {
+            [string]$status.Error
+        } else {
+            $checkText
+        }
+        if ([string]::IsNullOrWhiteSpace($errDetail)) { $errDetail = "exit $checkExit" }
+        throw "Verifica allineamento GenieX fallita: $errDetail"
+    }
+
+    $genieCommit = [string]$status.GenieXCommit
+    $frontendCommit = if ($status.FrontendCommit) { [string]$status.FrontendCommit } else { "assente" }
+    $missingCount = @($status.MissingFiles).Count
+    $staleCount = @($status.StaleFiles).Count
+    if ([bool]$status.Aligned) {
+        Write-Host " * Runtime GenieX:    Allineato (GenieX=$genieCommit, Frontend=$frontendCommit)" -ForegroundColor Green
+        return
+    }
+
+    $driftDetails = "GenieX=$genieCommit, Frontend=$frontendCommit, mancanti=$missingCount, obsoleti=$staleCount"
+    if ($ReadOnly) {
+        Write-Host " * Runtime GenieX:    Disallineato ($driftDetails)" -ForegroundColor Yellow
+        return
+    }
+    if ($SwapOnline -and [bool]$status.ServerRunning) {
+        Write-Host " * Runtime GenieX:    Disallineato ($driftDetails) - llama-server.exe attivo sotto llama-swap: scarica il modello o riavvia llama-swap (oppure esegui .\sync-geniex.ps1 -Apply)." -ForegroundColor Yellow
+        return
+    }
+
+    Write-Host " * Runtime GenieX:    Disallineato ($driftDetails) - sincronizzazione in corso..." -ForegroundColor Yellow
+    $applyArgs = @{
+        BinPath   = $resolvedBinDir
+        GenieXDir = $effectiveGenieXDir
+        Apply     = $true
+    }
+    if ($SwapOnline) {
+        $applyArgs['NoStopServer'] = $true
+    }
+    & $syncScript @applyArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Allineamento runtime GenieX fallito (exit $LASTEXITCODE). Usa -SkipSync per avviare con il runtime esistente."
+    }
+}
+
 Write-Host "========================================================" -ForegroundColor Cyan
 Write-Host " HEXAGON + HERMES AGENT (Windows 11 ARM64 nativo)" -ForegroundColor Cyan
 Write-Host "========================================================" -ForegroundColor Cyan
@@ -222,6 +358,10 @@ try {
     }
 } catch {
     $IsOnline = $false
+}
+
+if ($IsOnline -or $CheckOnly -or -not $NoAutoStart) {
+    Sync-GenieXRuntimeIfNeeded -WorkspaceDir $ScriptDir -ConfigPath $SwapConfig -OverrideBinPath $BinPath -OverrideGenieXDir $GenieXDir -ReadOnly:$CheckOnly -BypassSync:$SkipSync -SwapOnline:$IsOnline
 }
 
 if (-not $IsOnline) {

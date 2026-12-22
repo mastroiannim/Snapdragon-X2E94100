@@ -6,7 +6,7 @@ includeAliasesInList: true
 
 # Macro modulari
 macros:
-  # Binario reale llama-server.exe (commit 56354d9, grafted con i runtime GenieX) e cache modelli
+  # Binario reale llama-server.exe (commit 223a76a, grafted con i runtime GenieX) e cache modelli
   "llama-bin": '${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64\llama-server.exe'
   "models-dir": '${env.USERPROFILE}\.cache\geniex\models'
 

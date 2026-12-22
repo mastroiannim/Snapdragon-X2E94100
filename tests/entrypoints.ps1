@@ -29,7 +29,7 @@ function Run-Entry([string]$Arguments) {
     } finally { $process.Dispose() }
 }
 try {
-    foreach ($name in @('launch-hexagon.ps1','sync-geniex.ps1')) {
+    foreach ($name in @('launch-hexagon.ps1','launch-hermes.ps1','sync-geniex.ps1')) {
         Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $checkout
     }
     $pluginDistDest = Join-Path $checkout 'plugins\hexagon-runtime\dist'
@@ -130,7 +130,123 @@ function Get-RuntimeProcesses($Directory) { return @() }
     $result = Run-Entry ('-NoProfile -File "' + (Join-Path $checkout 'launch-hexagon.ps1') + '" -SkipSync -CheckRuntime')
     if ($result.Code -eq 0) { throw 'SkipSync combined with CheckRuntime should fail' }
     Write-Host 'PASS launch-hexagon.ps1 -SkipSync runs standalone binary without GenieX sync'
-    Write-Host 'ENTRYPOINT_TESTS=PASS (5 Windows process scenarios)'
+
+    # Verifica launch-hermes.ps1: rilevamento drift, -SkipSync, grafting reale e guardia ServerRunning
+    $hermesHome = Join-Path $profile '.hermes'
+    $hermesBin = Join-Path $checkout '.venv\Scripts'
+    [void][IO.Directory]::CreateDirectory($hermesHome)
+    [void][IO.Directory]::CreateDirectory($hermesBin)
+    [IO.File]::WriteAllText((Join-Path $hermesHome '.env'), "OPENAI_BASE_URL=http://127.0.0.1:8080/v1`r`n")
+    [IO.File]::WriteAllText((Join-Path $hermesHome 'config.yaml'), "model:`r`n  default: test`r`n")
+    [IO.File]::WriteAllText((Join-Path $checkout 'llama-swap.yaml'), "macros:`r`n  `"llama-bin`": '`${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64\llama-server.exe'`r`n")
+    $fixtureNew = Join-Path $root 'fixture-new.exe'
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+public class HexagonExecutableFixtureNew {
+    public static int Main(string[] args) {
+        if (Array.IndexOf(args, "--version") >= 0) {
+            Console.WriteLine("GenieX CLI Version: 0.14.0\nLlamaCPP Runtime Hash: deadbeef\nversion: 13565 (deadbeef)");
+        } else if (Array.IndexOf(args, "--list-devices") >= 0) {
+            Console.WriteLine("HTP0 GPUOpenCL");
+        } else {
+            File.WriteAllText(Environment.GetEnvironmentVariable("HEXAGON_TEST_MARKER"), String.Join("\n", args));
+        }
+        return 0;
+    }
+}
+'@ -OutputAssembly $fixtureNew -OutputType ConsoleApplication
+    Copy-Item -LiteralPath $fixtureNew -Destination (Join-Path $genie 'geniex.exe') -Force
+    Copy-Item -LiteralPath $fixtureNew -Destination (Join-Path $hermesBin 'hermes.exe') -Force
+    [IO.File]::WriteAllText((Join-Path $runtime 'ggml.dll'), 'fixture-ggml.dll-v2')
+    $env:HEXAGON_TEST_FIXTURE = $fixtureNew
+
+    $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $testPort = ([Net.IPEndPoint]$listener.LocalEndpoint).Port
+    $listener.Stop()
+
+    $result = Run-Entry ('-NoProfile -File "' + (Join-Path $checkout 'launch-hermes.ps1') + '" -CheckOnly -Port ' + $testPort)
+    if ($result.Code -ne 0 -or $result.Output -notmatch 'Disallineato' -or $result.Output -notmatch 'deadbeef' -or $result.Output -notmatch '19cce6919') {
+        throw "launch-hermes -CheckOnly failed to report drift: $($result.Output) $($result.Error)"
+    }
+    $beforeManifest = Get-Content -LiteralPath (Join-Path $bin 'hexagon-runtime.json') -Raw | ConvertFrom-Json
+    if ($beforeManifest.GenieXCommit -ne '19cce6919') { throw 'launch-hermes -CheckOnly modified runtime' }
+    Write-Host 'PASS launch-hermes.ps1 -CheckOnly detects GenieX drift without modifying runtime'
+
+    $result = Run-Entry ('-NoProfile -File "' + (Join-Path $checkout 'launch-hermes.ps1') + '" -SkipSync -CheckOnly -Port ' + $testPort)
+    if ($result.Code -ne 0 -or $result.Output -notmatch '-SkipSync') {
+        throw "launch-hermes -SkipSync failed: $($result.Output) $($result.Error)"
+    }
+    Write-Host 'PASS launch-hermes.ps1 -SkipSync bypasses GenieX sync'
+
+    $serverListener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+    $serverListener.Start()
+    $onlinePort = ([Net.IPEndPoint]$serverListener.LocalEndpoint).Port
+    $rs = [Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $rs.Open()
+    $ps = [Management.Automation.PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+        param($Listener)
+        $body = [Text.Encoding]::UTF8.GetBytes('{"data":[]}')
+        $header = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n")
+        try {
+            while ($true) {
+                $client = $Listener.AcceptTcpClient()
+                try {
+                    $stream = $client.GetStream()
+                    $stream.ReadTimeout = 2000
+                    $buf = New-Object byte[] 4096
+                    try { [void]$stream.Read($buf, 0, $buf.Length) } catch { }
+                    $stream.Write($header, 0, $header.Length)
+                    $stream.Write($body, 0, $body.Length)
+                    $stream.Flush()
+                } finally { $client.Dispose() }
+            }
+        } catch { }
+    }).AddArgument($serverListener)
+    $asyncHandle = $ps.BeginInvoke()
+    try {
+        $result = Run-Entry ('-NoProfile -File "' + (Join-Path $checkout 'launch-hermes.ps1') + '" -Port ' + $onlinePort + ' -WorkDir "' + $checkout + '"')
+        if ($result.Code -ne 0 -or $result.Output -notmatch 'Disallineato' -or $result.Output -notmatch 'deadbeef') {
+            throw "launch-hermes auto-sync failed: $($result.Output) $($result.Error)"
+        }
+        $afterManifest = Get-Content -LiteralPath (Join-Path $bin 'hexagon-runtime.json') -Raw | ConvertFrom-Json
+        if ($afterManifest.GenieXCommit -ne 'deadbeef') {
+            throw "launch-hermes did not update runtime manifest: $($afterManifest.GenieXCommit)"
+        }
+        Write-Host 'PASS launch-hermes.ps1 detects and grafts updated GenieX runtime'
+
+        $spyDir = Join-Path $root 'hermes spy'
+        $spyLog = Join-Path $root 'spy-calls.txt'
+        [void][IO.Directory]::CreateDirectory($spyDir)
+        [void][IO.Directory]::CreateDirectory((Join-Path $spyDir '.venv\Scripts'))
+        Copy-Item -LiteralPath (Join-Path $repo 'launch-hermes.ps1') -Destination $spyDir
+        Copy-Item -LiteralPath (Join-Path $checkout 'llama-swap.yaml') -Destination $spyDir
+        Copy-Item -LiteralPath $fixtureNew -Destination (Join-Path $spyDir '.venv\Scripts\hermes.exe') -Force
+        [IO.File]::WriteAllText((Join-Path $spyDir 'sync-geniex.ps1'), @"
+param([string]`$BinPath, [string]`$GenieXDir, [switch]`$Apply, [switch]`$NoStopServer, [switch]`$CheckOnly, [switch]`$Json)
+Add-Content -LiteralPath '$($spyLog.Replace("'","''"))' -Value ("Apply=`$Apply CheckOnly=`$CheckOnly NoStopServer=`$NoStopServer")
+if (`$CheckOnly) {
+    '{"Aligned":false,"CommitAligned":false,"FrontendOk":false,"GenieFilesOk":false,"GenieXCommit":"deadbeef","FrontendCommit":"19cce6919","MissingFiles":[],"StaleFiles":["ggml.dll"],"ServerRunning":true,"ProcessCount":1}'
+    exit 0
+}
+exit 99
+"@)
+        $result = Run-Entry ('-NoProfile -File "' + (Join-Path $spyDir 'launch-hermes.ps1') + '" -Port ' + $onlinePort + ' -WorkDir "' + $spyDir + '"')
+        $spyText = Get-Content -LiteralPath $spyLog -Raw
+        if ($result.Code -ne 0 -or $spyText -match 'Apply=True' -or $result.Output -notmatch 'llama-server\.exe attivo') {
+            throw "launch-hermes should skip -Apply when llama-server is active under llama-swap: $($result.Output) $spyText"
+        }
+        Write-Host 'PASS launch-hermes.ps1 avoids killing active llama-server under llama-swap'
+    } finally {
+        $serverListener.Stop()
+        try { [void]$ps.EndInvoke($asyncHandle) } catch { }
+        $ps.Dispose()
+        $rs.Dispose()
+    }
+    Write-Host 'ENTRYPOINT_TESTS=PASS (9 Windows process scenarios)'
 } finally {
     $env:USERPROFILE=$savedProfile; $env:LOCALAPPDATA=$savedAppData
     $env:HEXAGON_TEST_MARKER=$savedMarker
