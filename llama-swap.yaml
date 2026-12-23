@@ -49,11 +49,13 @@ models:
       --reasoning-budget 0 --no-reasoning-preserve
       --temp 0.3 --top-p 0.9 --min-p 0.05 --repeat-penalty 1.05 --repeat-last-n 256 --presence-penalty 0.2
 
-  # 2. QWEN4 35B A3B UNCENSORED — CHAT & REASONING (32k, thinking attivo, -cram 0 su 30 GiB)
-  "Qwen4-35B-A3B-Uncensored-Q4_0":
+  # 2. QWEN4 35B A3B UNCENSORED — CODING & AGENTI 128K (131072, thinking off, -cram 0 su 30 GiB)
+  # Verificato fino a 118.380 tok (100% needle, 299.9 pp / 13.88 tg, ~33.4 GB WS, graph reallocs 0/0)
+  # Nota: KV cache shifting viene disabilitato automaticamente da llama-server a 128K (innocuo in Hermes)
+  "Qwen4-35B-A3B-Agent-128K":
     aliases:
-      - "hexagon/Qwen4-35B-A3B-Uncensored-Q4_0"
-    ttl: 600
+      - "hexagon/Qwen4-35B-A3B-Agent-128K"
+    ttl: 900
     env:
       - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
       - "GGML_HEXAGON_OPBATCH=512"
@@ -61,62 +63,10 @@ models:
     cmd: |
       ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
       -m "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
-      --alias "Qwen4-35B-A3B-Uncensored-Q4_0"
-      --ctx-size 32768
-      --temp 0.7 --top-p 0.9 --min-p 0.05
-
-  # 3. QWEN4 35B A3B UNCENSORED — VISION / MULTIMODALE (carica mmproj f16 solo su richiesta)
-  "Qwen4-35B-A3B-Vision":
-    aliases:
-      - "hexagon/Qwen4-35B-A3B-Vision"
-    ttl: 300
-    env:
-      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
-      - "GGML_HEXAGON_OPBATCH=512"
-      - "GGML_HEXAGON_VTCM_SIZE=8M"
-    cmd: |
-      ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
-      -m "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
-      --mmproj "${models-dir}\bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\mmproj-OpenUncensored_Qwen4-35B-A3B-Uncensored-f16.gguf"
-      --image-min-tokens 1024
-      --alias "Qwen4-35B-A3B-Vision"
-      --ctx-size 16384
-      --temp 0.4
-
-  # 4. QWEN4 35B A3B Q4_0 — LONG-CONTEXT CODING CERTIFICATO (64k, thinking off, -cram 0 su 30 GiB)
-  "Qwen4-35B-A3B-Q4_0":
-    aliases:
-      - "hexagon/Qwen4-35B-A3B-Q4_0"
-    ttl: 600
-    env:
-      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
-      - "GGML_HEXAGON_OPBATCH=512"
-      - "GGML_HEXAGON_VTCM_SIZE=8M"
-    cmd: |
-      ${srv-base} ${qwen4-hybrid} --cache-ram 0 --cache-prompt
-      -m "${models-dir}\bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q4_0.gguf"
-      --alias "Qwen4-35B-A3B-Q4_0"
-      --ctx-size 65536
-      --reasoning-budget 0
-      --temp 0.2 --top-p 0.9 --min-p 0.05
-
-  # 5. QWEN4 35B A3B Q3_K_S — IBRIDO 95,5 CON OVERRIDE PRE-TOKENIZER (26.65 GiB, -cram 0)
-  "Qwen4-35B-A3B-Q3_K_S":
-    aliases:
-      - "hexagon/Qwen4-35B-A3B-Q3_K_S"
-    ttl: 600
-    env:
-      - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
-      - "GGML_HEXAGON_OPBATCH=512"
-      - "GGML_HEXAGON_VTCM_SIZE=8M"
-    cmd: |
-      ${srv-base} --device HTP0,GPUOpenCL -ts 95,5 -ngl 999 --poll 100
-      -fa on -ctk f16 -ctv f16 --cache-ram 0 --cache-prompt
-      --override-kv tokenizer.ggml.pre=str:qwen35
-      -m "${models-dir}\bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q3_K_S.gguf"
-      --alias "Qwen4-35B-A3B-Q3_K_S"
-      --ctx-size 65536
-      --temp 0.4
+      --alias "Qwen4-35B-A3B-Agent-128K"
+      --ctx-size 131072
+      --reasoning-budget 0 --no-reasoning-preserve
+      --temp 0.3 --top-p 0.9 --min-p 0.05 --repeat-penalty 1.05 --repeat-last-n 256 --presence-penalty 0.2
 
   # 6. ORNITH 1.5 9B Q4_0 — DENSE VLM SU NPU (5.11 GiB + mmproj f16)
   "Ornith-1.5-9B-Q4_0":
@@ -251,6 +201,9 @@ models:
       --temp 0.5
 
   # 14. MUSE-GLIMMER 1.5 30B Q4_0 — DENSE SU NPU (15.15 GiB, 39/52 layer SWA 2048)
+  # -t 6 -Cr 6-11 e -b 2048/512: stessi t/s di -t 12, libera 12-17 per cpu-helpers
+  # reasoning_effort=low obbligatorio: il default xhigh brucia i token su to=self (0/24 fatti)
+  # Limite sicuro prompt HTP0: ~52K (corruzione peg-native oltre ~54K)
   "Muse-Glimmer-1.5-30B-Q4_0":
     aliases:
       - "hexagon/Muse-Glimmer-1.5-30B-Q4_0"
@@ -259,12 +212,18 @@ models:
       - 'ADSP_LIBRARY_PATH=${env.USERPROFILE}\llama-cpp\llama-bin-win-cpu-arm64'
       - "GGML_HEXAGON_OPBATCH=512"
       - "GGML_HEXAGON_VTCM_SIZE=8M"
+      - 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"reasoning_effort":"low"}'
     cmd: |
-      ${srv-base} ${npu-compact} --cache-ram 2048 --cache-prompt
+      "${llama-bin}" --host 127.0.0.1 --port ${PORT}
+      --jinja --slots --metrics
+      -np 1 -lm none -fit off --context-shift
+      --batch-size 2048 --ubatch-size 512
+      -t 6 -tb 6 -Cr 6-11 -Crb 6-11 --cpu-strict 1 --cpu-strict-batch 1
+      ${npu-compact} --cache-ram 2048 --cache-prompt
       -m "${models-dir}\bartowski\Muse-Glimmer-1.5-30B-GGUF\Muse-Glimmer-1.5-30B-Q4_0.gguf"
       --alias "Muse-Glimmer-1.5-30B-Q4_0"
       --ctx-size 65536
-      --temp 0.6
+      --temp 0.3 --top-p 0.9 --min-p 0.05 --repeat-penalty 1.05 --repeat-last-n 256 --presence-penalty 0.2
 
   # 15. SPARK-X2.6 1.7B Q4_0 — ULTRA-COMPATTO SU NPU (0.97 GiB, ~10920 pp / 89.5 tg su HTP0)
   "Spark-X2.6-1.7B-Q4_0":
@@ -282,21 +241,25 @@ models:
       --ctx-size 65536
       --temp 0.4
 
-  # 16. QWEN3.5 0.8B HELPER — MODELLO SECONDARIO ISOLATO SU CPU (fuori da snapdragon-exclusive)
-  # Usato da Hermes Agent per auxiliary/compression senza scaricare Qwen4-35B-A3B-Agent da HTP0
-  "Qwen3.5-0.8B-Helper":
+  # 16. SPARK-X2.6 1.7B HELPER — MODELLO SECONDARIO ISOLATO SU PRIME CORE 12-17 (fuori da snapdragon-exclusive)
+  # Usato da Hermes Agent per title_generation/memory_query_rewrite (e opzionale compression su Muse 6-11)
+  # enable_thinking=false obbligatorio via env LLAMA_ARG_CHAT_TEMPLATE_KWARGS (evita <think> e quoting Windows)
+  # Rimosso -n 2048: evita troncamento finish_reason=length su prompt da ~12-15K token
+  "Spark-X2.6-1.7B-Helper":
     ttl: 120
+    env:
+      - 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"enable_thinking":false}'
     cmd: |
       "${llama-bin}" --host 127.0.0.1 --port ${PORT}
       --jinja --slots --metrics
       -np 1 -lm none -fit off --context-shift
-      --device none -ngl 0 -t 8 -fa on -ctk q8_0 -ctv q8_0
+      --device none -ngl 0 -t 6 -tb 6 -Cr 12-17 -Crb 12-17 --cpu-strict 1 --cpu-strict-batch 1
+      -fa on -ctk q8_0 -ctv q8_0
       --ctx-size 65536 --batch-size 2048 --ubatch-size 512
-      -n 2048
       --reasoning-budget 0
       --temp 0.2 --repeat-penalty 1.1 --repeat-last-n 256 --presence-penalty 0.2
-      -m "${models-dir}\Qwen3.5-0.8B-WSP-Q4_0.gguf"
-      --alias "Qwen3.5-0.8B-Helper"
+      -m "${models-dir}\bartowski\Spark-X2.6-1.7B-GGUF\Spark-X2.6-1.7B-Q4_0.gguf"
+      --alias "Spark-X2.6-1.7B-Helper"
 
 # I modelli pesanti NPU/GPU si alternano tra loro (swap: true),
 # ma non terminano i modelli leggeri su CPU (exclusive: false)
@@ -306,10 +269,7 @@ groups:
     exclusive: false
     members:
       - "Qwen4-35B-A3B-Agent"
-      - "Qwen4-35B-A3B-Uncensored-Q4_0"
-      - "Qwen4-35B-A3B-Vision"
-      - "Qwen4-35B-A3B-Q4_0"
-      - "Qwen4-35B-A3B-Q3_K_S"
+      - "Qwen4-35B-A3B-Agent-128K"
       - "Ornith-1.5-9B-Q4_0"
       - "granite-4.2-8b-Q4_0"
       - "gemma-4-E2B-Q4_0"
@@ -326,4 +286,4 @@ groups:
     swap: false
     exclusive: false
     members:
-      - "Qwen3.5-0.8B-Helper"
+      - "Spark-X2.6-1.7B-Helper"

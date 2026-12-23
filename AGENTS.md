@@ -12,5 +12,6 @@ Queste regole valgono per tutte le sessioni di **Hermes Agent** e per ogni strum
 3. **Limita l'output del terminale:** tronca sempre gli output lunghi in PowerShell (es. `| Select-Object -First 60` o `| Select-Object -Last 60`) per non saturare la finestra di contesto (`65536` token) né invalidare la KV cache del modello primario su `HTP0`.
 
 ## Architettura inferenza locale
-- Modello primario (`Qwen4-35B-A3B-Agent`): `HTP0,GPUOpenCL` (`--ctx-size 65536`, `--cache-ram 0`).
-- Modello secondario (`Qwen3.5-0.8B-Helper`): CPU isolata (`--device none -ngl 0 -t 8`, KV `q8_0`, `--ctx-size 65536`, `ttl 120`), nel gruppo `cpu-helpers` (`swap: false`), **fuori** dal gruppo `snapdragon-exclusive` per evitare ri-prefill del 35B sull'NPU.
+- Modello primario (`Qwen4-35B-A3B-Agent-128K`, mantenuto anche preset `64K` `Qwen4-35B-A3B-Agent`): `HTP0,GPUOpenCL` (`--ctx-size 131072`, `--cache-ram 0`, `compression.threshold_tokens: 96000`, `prepare_ahead: false`); gestisce anche `auxiliary.compression`.
+- Modello alternativo compatto (`Muse-Glimmer-1.5-30B-Q4_0`): `HTP0` (`--ctx-size 65536`, `-b 2048/512`, `-t 6 -Cr 6-11`, `LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"reasoning_effort":"low"}`; limite sicuro prompt `~52K` per corruzione `peg-native` oltre `~54K`).
+- Modello secondario (`Spark-X2.6-1.7B-Helper`): CPU isolata sui Prime core `12-17` (`--device none -ngl 0 -t 6 -Cr 12-17`, KV `q8_0`, `--ctx-size 65536`, senza `-n 2048`, `LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"enable_thinking":false}`, `ttl 120`), nel gruppo `cpu-helpers` (`swap: false`), **fuori** dal gruppo `snapdragon-exclusive` per `title_generation` e `memory_query_rewrite` (e opzionale `compression` con `Muse`).

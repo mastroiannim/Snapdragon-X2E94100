@@ -110,8 +110,8 @@ node dist/cli.js plan --workspace ..\.. --json
 
 - **Nessun database**: lo stato è su file (vedi [ARCHITECTURE.md](ARCHITECTURE.md) §6). Il registry `models-registry.json` è la fonte di verità per i modelli `certified`; l'INI è **generato** (non editarlo a mano: viene riconciliato/sovrascritto da discovery+presets).
 - `llama-swap.yaml` root è **curated/tracciato**: il plugin può rigenerare YAML in workspace (`cli.js llama-swap --write`), ma il file root corrente è mantenuto a mano (commit recenti). Non sovrascriverlo senza consenso.
-- Config Hermes effettiva: `%USERPROFILE%\.hermes\config.yaml` (generata dai template). Routing attuale: `model.default` e `auxiliary.model` = `Qwen4-35B-A3B-Agent`; Helper usato per `compression`, `title_generation`, `memory_query_rewrite` ([hermes/config.yaml](../hermes/config.yaml)).
-- Compressione contesto: `threshold: 0.70`, `threshold_tokens: 45000` (riassunto via `auxiliary.compression: Qwen3.5-0.8B-Helper`); `agent.max_turns: 20` (template default), `delegation.max_iterations: 20`.
+- Config Hermes effettiva: `%USERPROFILE%\.hermes\config.yaml` (generata dai template). Routing attuale: `model.default`, `auxiliary.model` e `auxiliary.compression` = `Qwen4-35B-A3B-Agent-128K` (`context_length: 131072`); Helper `Spark-X2.6-1.7B-Helper` (`-t 6 -Cr 12-17`, senza `-n 2048`) usato per `title_generation` e `memory_query_rewrite` ([hermes/config.yaml](../hermes/config.yaml)).
+- Compressione contesto: `threshold: 0.75`, `threshold_tokens: 96000`, `protect_last_n: 8`, `prepare_ahead: false` (riassunto via `auxiliary.compression: Qwen4-35B-A3B-Agent-128K`); `agent.max_turns: 20` (template default), `delegation.max_iterations: 20`.
 - Cache KV del primario su NPU: non scaricare mai il modello Agent per far posto al Helper (gruppi separati, `exclusive: false`).
 
 ## 5. Gestione errori e logging

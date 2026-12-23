@@ -2,83 +2,85 @@
 # Modello primario su NPU Hexagon + GPUOpenCL (95,5) e helper isolato su CPU
 
 model:
-  default: Qwen4-35B-A3B-Agent
+  default: Qwen4-35B-A3B-Agent-128K
   provider: custom
   base_url: http://127.0.0.1:8080/v1
-  context_length: 65536
+  context_length: 131072
 
 auxiliary:
-  model: Qwen4-35B-A3B-Agent
+  model: Qwen4-35B-A3B-Agent-128K
   provider: custom
   base_url: http://127.0.0.1:8080/v1
   compression:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
-    context_length: 65536
+    model: Qwen4-35B-A3B-Agent-128K
+    context_length: 131072
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   title_generation:
     enabled: true
     model_upgrade_enabled: true
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Spark-X2.6-1.7B-Helper
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   approval:
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   mcp:
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   memory_query_rewrite:
     provider: custom
-    model: Qwen3.5-0.8B-Helper
+    model: Spark-X2.6-1.7B-Helper
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   background_review:
     enabled: false
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   profile_describer:
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   goal_judge:
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   group_router:
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   curator:
     enabled: false
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
   monitor:
     provider: custom
-    model: Qwen4-35B-A3B-Agent
+    model: Qwen4-35B-A3B-Agent-128K
     base_url: http://127.0.0.1:8080/v1
     api_key: sk-local
 
 compression:
   enabled: true
-  threshold: 0.70
-  threshold_tokens: 45000
+  threshold: 0.75
+  threshold_tokens: 96000
+  protect_last_n: 8
+  prepare_ahead: false
 
 delegation:
-  model: Qwen4-35B-A3B-Agent
+  model: Qwen4-35B-A3B-Agent-128K
   provider: custom
   base_url: http://127.0.0.1:8080/v1
   api_key: sk-local

@@ -76,9 +76,9 @@ sequenceDiagram
     Note over S: ttl 900s (Agent) / 120s (Helper):<br/>unload automatico dopo inattività
 ```
 
-- Il modello primario `Qwen4-35B-A3B-Agent` gira ibrido `HTP0,GPUOpenCL -ts 95,5 --poll 100`, embedding su CPU (`-ot`), KV `f16`, `--ctx-size 65536`, `--cache-ram 0`, `--reasoning-budget 0` ([llama-swap.yaml](../llama-swap.yaml):36-50).
-- `Qwen3.5-0.8B-Helper` è **isolato su CPU** (`--device none -ngl 0 -t 8`, KV `q8_0`, ctx 65536, ttl 120) nel gruppo `cpu-helpers` (`swap: false`): non scarica mai il primario dalla NPU ([llama-swap.yaml](../llama-swap.yaml):287-329).
-- Gruppo `snapdragon-exclusive`: `swap: true, exclusive: false` — i 15 modelli pesanti NPU/GPU si alternano tra loro; il Helper CPU resta residente.
+- Il modello primario `Qwen4-35B-A3B-Agent-128K` (mantenuto anche `Qwen4-35B-A3B-Agent` a `64K`) gira ibrido `HTP0,GPUOpenCL -ts 95,5 --poll 100`, embedding su CPU (`-ot`), KV `f16`, `--ctx-size 131072`, `--cache-ram 0`, `--reasoning-budget 0` ([llama-swap.yaml](../llama-swap.yaml)).
+- `Spark-X2.6-1.7B-Helper` è **isolato sui Prime core `12-17`** (`--device none -ngl 0 -t 6 -Cr 12-17`, KV `q8_0`, ctx `65536`, senza `-n 2048`, env `LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"enable_thinking":false}`, ttl `120`) nel gruppo `cpu-helpers` (`swap: false`): non scarica mai il primario dalla NPU né si sovrappone a `Muse-Glimmer-1.5-30B-Q4_0` (`-t 6 -Cr 6-11`).
+- Gruppo `snapdragon-exclusive`: `swap: true, exclusive: false` — i modelli pesanti NPU/GPU si alternano tra loro; il Helper CPU resta residente.
 
 ### Flusso Data (GGUF → configurazione)
 

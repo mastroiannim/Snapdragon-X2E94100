@@ -2,7 +2,7 @@
 
 Local offline inference and coding-agent stack for **Windows 11 ARM64 (Snapdragon X2 Elite)** across Oryon CPU, Adreno GPU (`GPUOpenCL`), and Hexagon NPU (`HTP0`), combining **Hermes Agent** (native Windows ARM64 Python), **`llama-swap`**, and **GenieX (`llama-server.exe`)**.
 
-The runtime planner in [plugins/hexagon-runtime/](plugins/hexagon-runtime/package.json) inspects `.gguf` binary headers against [hardware-policy.json](plugins/hexagon-runtime/assets/hardware-policy.json) to compute optimal hardware allocation without static model lists, while [llama-swap.yaml](llama-swap.yaml) provides curated presets for `Qwen4-35B-A3B-Agent` (NPU/GPU hybrid `95,5`) and `Qwen3.5-0.8B-Helper` (CPU-isolated auxiliary/compression model).
+The runtime planner in [plugins/hexagon-runtime/](plugins/hexagon-runtime/package.json) inspects `.gguf` binary headers against [hardware-policy.json](plugins/hexagon-runtime/assets/hardware-policy.json) to compute optimal hardware allocation without static model lists, while [llama-swap.yaml](llama-swap.yaml) provides curated presets for `Qwen4-35B-A3B-Agent` (NPU/GPU hybrid `95,5`) and `Spark-X2.6-1.7B-Helper` (CPU-isolated auxiliary/compression model).
 
 - **Operational guide (setup, backends, tools, tuning):** [docs/HEXAGON_LOCAL_CODING_AGENT.md](docs/HEXAGON_LOCAL_CODING_AGENT.md)
 - **Hardware compatibility contract & policy:** [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
@@ -32,9 +32,9 @@ The runtime planner in [plugins/hexagon-runtime/](plugins/hexagon-runtime/packag
 .\launch-hermes.ps1
 ```
 
-- **Modello primario (`model.default`):** `Qwen4-35B-A3B-Agent` (`HTP0,GPUOpenCL 95,5`, `--ctx-size 65536`, `--cache-ram 0`, `--jinja` OpenAI tool calling).
-- **Modello secondario (`auxiliary.compression`, `auxiliary.title_generation`, `auxiliary.memory_query_rewrite`):** `Qwen3.5-0.8B-Helper` isolato su CPU (`--device none -ngl 0 -t 8`, KV `q8_0`, `--ctx-size 65536`, `ttl 120`), nel gruppo `cpu-helpers` (`swap: false`), **fuori** dal gruppo `snapdragon-exclusive` per non scaricare mai la KV cache del modello primario dall'NPU. `model.default` e `auxiliary.model` restano `Qwen4-35B-A3B-Agent`.
-- **Compressione automatica:** `compression.enabled: true` con `threshold: 0.70` e `threshold_tokens: 45000`.
+- **Modello primario (`model.default`, `auxiliary.model`, `auxiliary.compression`):** `Qwen4-35B-A3B-Agent-128K` (`HTP0,GPUOpenCL 95,5`, `--ctx-size 131072`, `--cache-ram 0`, `--jinja` OpenAI tool calling). In `llama-swap.yaml` restano disponibili `Qwen4-35B-A3B-Agent` (`64K`) e `Muse-Glimmer-1.5-30B-Q4_0` ottimizzato (`64K`, `HTP0`, `-t 6 -Cr 6-11`, `-b 2048/512`, `reasoning_effort=low`).
+- **Modello secondario (`auxiliary.title_generation`, `auxiliary.memory_query_rewrite`):** `Spark-X2.6-1.7B-Helper` isolato su CPU (`--device none -ngl 0 -t 6 -Cr 12-17`, KV `q8_0`, `--ctx-size 65536`, senza `-n 2048`, `LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"enable_thinking":false}`, `ttl 120`), nel gruppo `cpu-helpers` (`swap: false`), **fuori** dal gruppo `snapdragon-exclusive` per non scaricare mai la KV cache del modello primario dall'NPU.
+- **Compressione automatica:** `compression.enabled: true` con `threshold: 0.75`, `threshold_tokens: 96000`, `protect_last_n: 8` e `prepare_ahead: false` (niente pre-compaction in background sullo slot unico `-np 1` del 35B).
 
 ### Option B — Standalone OpenAI-Compatible Server & Utilities
 
@@ -57,7 +57,7 @@ Hermes Agent (Python ARM64 .venv)
          v
 llama-swap.exe (llama-swap.yaml)
    ├── [snapdragon-exclusive] Qwen4-35B-A3B-Agent -> llama-server.exe (HTP0 + GPUOpenCL)
-   └── [CPU isolated]         Qwen3.5-0.8B-Helper -> llama-server.exe (--device none -ngl 0)
+   └── [CPU isolated]         Spark-X2.6-1.7B-Helper -> llama-server.exe (--device none -ngl 0)
 ```
 
 ## Primary References

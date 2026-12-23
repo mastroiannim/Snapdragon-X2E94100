@@ -222,9 +222,9 @@ if (Test-Path -LiteralPath $SyncScript -PathType Leaf) {
 }
 
 $PrimaryModelPath = Join-Path $ModelsDir "bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
-$HelperModelPath = Join-Path $ModelsDir "Qwen3.5-0.8B-WSP-Q4_0.gguf"
+$HelperModelPath = Join-Path $ModelsDir "bartowski\Spark-X2.6-1.7B-GGUF\Spark-X2.6-1.7B-Q4_0.gguf"
 Report-Check "Modello primario Qwen4-35B-A3B-Agent" (Test-Path -LiteralPath $PrimaryModelPath -PathType Leaf) $PrimaryModelPath
-Report-Check "Modello secondario Qwen3.5-0.8B-Helper" (Test-Path -LiteralPath $HelperModelPath -PathType Leaf) $HelperModelPath
+Report-Check "Modello secondario Spark-X2.6-1.7B-Helper" (Test-Path -LiteralPath $HelperModelPath -PathType Leaf) $HelperModelPath
 
 # 6. Configurazione %USERPROFILE%\.hermes\.env e config.yaml
 $HermesHome = Join-Path $env:USERPROFILE ".hermes"
@@ -268,7 +268,7 @@ if ($VerifyOffline) {
     }
     if (Test-Path -LiteralPath $CfgTarget -PathType Leaf) {
         $cfgRaw = Get-Content -LiteralPath $CfgTarget -Raw -Encoding UTF8
-        if ($cfgRaw -match '0\.0\.0\.0' -or $cfgRaw -notmatch 'Qwen4-35B-A3B-Agent' -or $cfgRaw -notmatch 'Qwen3\.5-0\.8B-Helper') {
+        if ($cfgRaw -match '0\.0\.0\.0' -or $cfgRaw -notmatch 'Qwen4-35B-A3B-Agent-128K' -or $cfgRaw -notmatch 'Spark-X2\.6-1\.7B-Helper') {
             $offlineOk = $false
         }
     } else {
