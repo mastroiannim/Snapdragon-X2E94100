@@ -13,7 +13,7 @@
 | `llama-server.exe` | `%USERPROFILE%\llama-cpp\llama-bin-win-cpu-arm64` | ✔ presente |
 | `llama-swap.exe` | `%LOCALAPPDATA%\Hexagon\llama-swap.exe` | ✔ presente |
 | GenieX CLI | `%LOCALAPPDATA%\GenieX CLI` | ✔ (verificabile con `sync-geniex.ps1 -CheckOnly`) |
-| GGUF | `%USERPROFILE%\.cache\geniex\models` | ✔ (incl. `bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf` e `Qwen3.5-0.8B-WSP-Q4_0.gguf`) |
+| GGUF | `%USERPROFILE%\.cache\geniex\models` | ✔ (incl. `bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q4_0.gguf` e `Qwen3.5-0.8B-WSP-Q4_0.gguf`) |
 | Hermes Agent | repo esterno `hermes-agent` con `pyproject.toml` | ✔ editable da `C:\Users\ioxdu\workspace\hermes-agent` (`hermes-agent==0.0.0`) |
 
 ⚠️ **Execution Policy**: su questa macchina tutti gli scope sono `Undefined` (default Restricted). Gli shim `npm.ps1`/`npx.ps1` sono bloccati → usare **`npm.cmd` / `npx.cmd`**, oppure `powershell -NoProfile -ExecutionPolicy Bypass -File <script.ps1>` (pattern usato dai `.bat`).
@@ -111,7 +111,7 @@ node dist/cli.js plan --workspace ..\.. --json
 - **Nessun database**: lo stato è su file (vedi [ARCHITECTURE.md](ARCHITECTURE.md) §6). Il registry `models-registry.json` è la fonte di verità per i modelli `certified`; l'INI è **generato** (non editarlo a mano: viene riconciliato/sovrascritto da discovery+presets).
 - `llama-swap.yaml` root è **curated/tracciato**: il plugin può rigenerare YAML in workspace (`cli.js llama-swap --write`), ma il file root corrente è mantenuto a mano (commit recenti). Non sovrascriverlo senza consenso.
 - Config Hermes effettiva: `%USERPROFILE%\.hermes\config.yaml` (generata dai template). Routing attuale: `model.default`, `auxiliary.model` e `auxiliary.compression` = `Qwen4-35B-A3B-Agent-128K` (`context_length: 131072`); Helper `Spark-X2.6-1.7B-Helper` (`-t 6 -Cr 12-17`, senza `-n 2048`) usato per `title_generation` e `memory_query_rewrite` ([hermes/config.yaml](../hermes/config.yaml)).
-- Compressione contesto: `threshold: 0.75`, `threshold_tokens: 96000`, `protect_last_n: 8`, `prepare_ahead: false` (riassunto via `auxiliary.compression: Qwen4-35B-A3B-Agent-128K`); `agent.max_turns: 20` (template default), `delegation.max_iterations: 20`.
+- Compressione contesto: `threshold: 0.75`, `threshold_tokens: 96000`, `protect_last_n: 8`, `prepare_ahead: false` (riassunto via `auxiliary.compression: Qwen4-35B-A3B-Agent-128K`); `agent.max_turns: 60`, `delegation.max_iterations: 20`.
 - Cache KV del primario su NPU: non scaricare mai il modello Agent per far posto al Helper (gruppi separati, `exclusive: false`).
 
 ## 5. Gestione errori e logging

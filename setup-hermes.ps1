@@ -221,7 +221,7 @@ if (Test-Path -LiteralPath $SyncScript -PathType Leaf) {
     }
 }
 
-$PrimaryModelPath = Join-Path $ModelsDir "bartowski\OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF\Qwen4-35B-A3B-Uncensored-Q4_0.gguf"
+$PrimaryModelPath = Join-Path $ModelsDir "bartowski\Qwen4-35B-A3B-GGUF\Qwen4-35B-A3B-Q4_0.gguf"
 $HelperModelPath = Join-Path $ModelsDir "bartowski\Spark-X2.6-1.7B-GGUF\Spark-X2.6-1.7B-Q4_0.gguf"
 Report-Check "Modello primario Qwen4-35B-A3B-Agent" (Test-Path -LiteralPath $PrimaryModelPath -PathType Leaf) $PrimaryModelPath
 Report-Check "Modello secondario Spark-X2.6-1.7B-Helper" (Test-Path -LiteralPath $HelperModelPath -PathType Leaf) $HelperModelPath

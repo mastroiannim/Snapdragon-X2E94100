@@ -91,7 +91,7 @@ terminal:
 
 agent:
   tool_calling: openai
-  max_turns: 20
+  max_turns: 60
   reasoning_effort: "low"
 
 telemetry:
