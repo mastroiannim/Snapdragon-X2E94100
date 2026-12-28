@@ -4,6 +4,9 @@ setlocal
 set "SCRIPT_DIR=%~dp0"
 set "SWAP_CFG=%SCRIPT_DIR%llama-swap.yaml"
 set "SWAP_EXE=%LOCALAPPDATA%\Hexagon\llama-swap.exe"
+set "MODELS_D=%LOCALAPPDATA%\Hexagon\models.d"
+set "CFG_DIR_ARG="
+if exist "%MODELS_D%" set "CFG_DIR_ARG=--config-dir "%MODELS_D%""
 set "SYNC_SCRIPT=%SCRIPT_DIR%sync-geniex.ps1"
 if not defined HEXAGON_PORT set "HEXAGON_PORT=8080"
 
@@ -23,9 +26,9 @@ if not exist "%SWAP_CFG%" (
     goto :fail
 )
 
-"%SWAP_EXE%" -validate -config "%SWAP_CFG%"
+"%SWAP_EXE%" -validate -config "%SWAP_CFG%" %CFG_DIR_ARG%
 if errorlevel 1 (
-    echo [ERRORE] Configurazione llama-swap non valida: "%SWAP_CFG%"
+    echo [ERRORE] Configurazione llama-swap non valida: "%SWAP_CFG%" %CFG_DIR_ARG%
     goto :fail
 )
 
@@ -33,7 +36,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $ErrorActionPrefer
 if errorlevel 1 goto :fail
 
 echo [llama-server-all] Avvio orchestratore llama-swap su 127.0.0.1:%HEXAGON_PORT%...
-"%SWAP_EXE%" --config "%SWAP_CFG%" --listen 127.0.0.1:%HEXAGON_PORT% --watch-config %*
+"%SWAP_EXE%" --config "%SWAP_CFG%" %CFG_DIR_ARG% --listen 127.0.0.1:%HEXAGON_PORT% --watch-config %*
 if errorlevel 1 goto :fail
 exit /b 0
 

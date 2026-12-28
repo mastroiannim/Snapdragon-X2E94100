@@ -381,6 +381,10 @@ if (-not $IsOnline) {
 
     Write-Host " * Avvio llama-swap in background su ${BindHost}:${Port}..." -ForegroundColor Cyan
     $swapArgs = @("--config", "`"$SwapConfig`"", "--listen", "${BindHost}:${Port}", "--watch-config")
+    $modelsD = Join-Path $env:LOCALAPPDATA "Hexagon\models.d"
+    if (Test-Path -LiteralPath $modelsD -PathType Container) {
+        $swapArgs += @("--config-dir", "`"$modelsD`"")
+    }
     Start-Process -FilePath $SwapExe -ArgumentList $swapArgs -WindowStyle Minimized | Out-Null
 
     $ready = $false

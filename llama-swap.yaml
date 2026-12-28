@@ -311,7 +311,7 @@ models:
 groups:
   "snapdragon-exclusive":
     swap: true
-    exclusive: false
+    exclusive: true
     members:
       - "Qwen4-35B-A3B-Agent"
       - "Qwen4-35B-A3B-Agent-128K"
@@ -329,7 +329,9 @@ groups:
       - "Spark-X2.6-1.7B-Q4_0"
 
   # Resta sempre residente in RAM su CPU accanto al modello NPU attivo
+  # persistent: true impedisce lo scaricamento da parte di gruppi exclusive (incl. drop-in in models.d)
   "cpu-helpers":
+    persistent: true
     swap: false
     exclusive: false
     members:
